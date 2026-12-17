@@ -1,0 +1,142 @@
+# abs-reader-t5 design
+
+An Audiobookshelf (ABS) ebook reader that runs on its own on the LilyGO T5 E-Paper Pro
+(ESP32-S3R8: 16 MB flash, 8 MB octal PSRAM, 4.7" ED047TC1 960x540 16-grey e-paper, GT911
+touch, microSD on SPI). It signs in to an ABS server over Wi-Fi, lists the ebook libraries,
+downloads EPUBs to the microSD card, renders them itself with adjustable text formatting, and
+keeps the reading position in sync with ABS in both directions, so the ABS web reader and the
+Android abs-reader app pick up where the T5 left off, and the other way round.
+
+No Hardcover or other trackers.
+
+## Sources this is built from
+
+- **Board drivers** come from the owner's Athena PDA firmware (`SDarioosh/Athena`,
+  `firmware/pda`): `t5_pins.h`, `t5_board.*` (I2C bus, PCA9535, PCF8563 RTC, BQ27220 gauge,
+  BQ25896 charger, buttons, front light, power management), `pda_epd.*` (epdiy board v7 +
+  refresh policy), `touch_gt911.*`, `touch_idle.*`, `gesture.*`, `gfx.*`, the Fira Sans UI
+  fonts. They are copied and renamed (`rd_` prefix), BLE and feed code left out.
+- **ABS server calls and sync rules** come from the owner's Android app (`SDarioosh/abs-reader`):
+  `AbsClient.kt` (login with `x-return-tokens`, access/refresh tokens and the 2.26+ refresh
+  flow, legacy tokens, library listing with the `ebooks.<base64("ebook")>` filter, item
+  details, `GET/PATCH/DELETE /api/me/progress`, `GET /api/me`, `GET /api/items/:id/ebook`),
+  `EbookLocationCodec.kt` (epub.js CFIs), `ProgressRepository.kt`/`ProgressMerge`
+  (newest-wins merge with stale-echo protection) and `ServerClock.kt` (all progress times on
+  the server's clock, estimated from the HTTP `Date` header).
+
+## Format choice: EPUB only, converted once on the device
+
+ABS stores ebooks as EPUB, PDF, CBZ/CBR and MOBI/AZW3. On a microcontroller only EPUB (and
+plain text) can be reflowed, which is what text formatting options need: PDF needs a full
+rendering engine (MuPDF-sized) and gives fixed pages, CBZ is images only. So the T5 reads
+**EPUB**; other formats are listed but marked "not supported on this device".
+
+Parsing XHTML on every page turn would be slow, so each book is **converted once**, right
+after the download (Wi-Fi off), into a compact cache on the SD card:
+
+```
+/sdcard/abs-reader/
+  config.json                 Wi-Fi + server settings, written by the owner (see README)
+  ca.pem                      optional CA certificate for a self-signed server
+  books/<itemId>/
+    book.epub                 the downloaded file (kept so the cache can be rebuilt)
+    meta.json                 title, author, ABS ids, size, format, downloaded-at
+    cache/                    made by book/convert.c, deleted and rebuilt on version change
+      book.idx                header, spine table, TOC, chapter sizes
+      ch0000.blk ...          one file per spine item: blocks + inline style runs
+      pages-<hash>.pg         page break table for one settings hash, made lazily
+    progress.json             local reading position + sync state (sync/progress_store.c)
+```
+
+The converter streams each spine item from the zip (central directory + raw inflate with
+miniz's tinfl), runs a small tolerant XHTML tokenizer, and keeps only what a reflowing reader
+needs:
+
+- block elements become blocks: paragraph, heading 1-6, blockquote, list item, preformatted,
+  horizontal rule, image placeholder ("[image]" plus alt text in v1);
+- inline `<b>/<strong>`, `<i>/<em>/<cite>`, `<sup>/<sub>` (drawn smaller), `<br>`, `&nbsp;`,
+  soft hyphens and HTML entities become style runs inside the block's UTF-8 text;
+- `text-align:center` on a block (inline style or the common `.center` / `<center>` cases) is
+  kept as a flag; the rest of CSS is ignored, so the owner's formatting choices always win;
+- every block records the **epub.js CFI element path** of its element (`/4/2/10`: steps of
+  2 x child index from `<html>`), so a page's first block gives the CFI the ABS web reader
+  understands, and a CFI from the web reader finds its block again.
+
+Text that falls outside Latin-1 + general punctuation (the font coverage) is drawn with the
+font's fallback glyph; the font converter can widen coverage later.
+
+## Pagination and formatting options
+
+`book/layout.c` lays a chapter out for one settings set and writes the page break table
+(`block, byte offset` per page) to `pages-<hash>.pg`, so the next open is instant. Settings
+(kept in NVS, shared by all books):
+
+| Setting | Values |
+|---|---|
+| Font | Serif (Literata) or Sans (Fira Sans), each regular/bold/italic/bold-italic |
+| Size | 5 steps |
+| Line spacing | 100 %, 115 %, 130 %, 150 %, 175 % |
+| Margins | small / medium / large (16 / 32 / 56 px each side) |
+| Alignment | left or justified |
+| Paragraphs | first-line indent or a blank line between paragraphs |
+| Hyphenation | soft hyphens from the book only (no dictionary in v1) |
+
+Fonts are epdiy compressed 4-bit fonts compiled into the app (`main/fonts/`, generated by
+`tools/make_fonts.sh` with epdiy's `fontconvert.py`; both families are SIL OFL).
+
+The reading position is **(spine index, block index, byte offset in the block)**, which is
+independent of the settings: changing the font size keeps the first word of the page on
+screen. Overall progress (`ebookProgress`) = (sum of the text sizes of earlier chapters +
+offset in this chapter) / total text size, which is what epub.js approximates.
+
+## Sync with Audiobookshelf
+
+Same rules as the Android app (`ProgressMerge`), ported to C in `sync/merge.c` with the same
+tests:
+
+- every page turn is saved locally first (`progress.json`, written at most every 10 s and on
+  close/sleep), marked dirty, stamped on the server's clock (device time + offset from the
+  `Date` header of the last server response, kept in NVS);
+- pushes use `PATCH /api/me/progress/<itemId>` with `{ebookLocation: CFI, ebookProgress,
+  isFinished, hideFromContinueListening:false}`;
+- on opening a book and on "Sync now" the T5 pulls `GET /api/me/progress/<itemId>`; the
+  library screen pulls `GET /api/me` (whole list). Newest wins; the server echoing a page this
+  T5 already left (StaleEcho) keeps the local page and pushes again;
+- a remote CFI is mapped to a block through its spine step and element path; if the path
+  doesn't match a block (another app's CFI), the block is found from `ebookProgress` inside
+  that chapter;
+- reaching the last page offers "Mark as finished" (`isFinished:true`).
+
+Wi-Fi is switched on only for server work (list, download, sync) and off again after
+30 s idle, so reading stays on battery like the PDA.
+
+## Tokens and credentials
+
+`config.json` holds the server URL, username and password (and Wi-Fi networks). After the
+first successful login the access and refresh tokens go into NVS and the firmware rewrites
+`config.json` without the password (unless `"keep_password": true`), so the password does
+not stay on a removable card. Nothing is hard-coded or committed.
+
+HTTPS uses the ESP-IDF certificate bundle; a self-signed server works by putting its CA (or
+the certificate itself) in `ca.pem`. Plain `http://` works for a LAN server.
+
+## Module map
+
+```
+main/
+  app_main.c            boot: board, SD, display, settings, UI loop
+  board/                T5 drivers from Athena (rd_board, rd_epd, rd_touch, gesture, gfx)
+  storage/              SD card (SDSPI, FAT, mounted at /sdcard), small file helpers
+  net/                  Wi-Fi station, esp_http_client transport (rd_http_ops_t)
+  abs/                  ABS client (pure C over rd_http_ops_t), JSON models, config.json
+  sync/                 progress store, merge rules, clock offset, sync engine
+  book/                 zip + tinfl, OPF/NCX/nav, XHTML -> blocks converter, layout, render
+  ui/                   screens: setup, libraries, books, book detail, reader, menus
+  fonts/                epdiy fonts (UI: Fira Sans; reading: Literata, Fira Sans)
+test/                   host tests (CMake + ctest, no ESP-IDF): abs, sync, book, layout
+tools/                  font generator, test-EPUB generator, host ABS CLI for live testing
+```
+
+Pure modules (`abs/`, `sync/`, `book/`) build on the host and are unit-tested in CI; the
+ABS client is also exercised end to end against a real Audiobookshelf container by
+`tools/abs_live_test` (host build with libcurl).

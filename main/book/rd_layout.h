@@ -1,0 +1,69 @@
+/* Text layout: chapter blocks -> pages for one set of formatting options, and drawing a page
+ * into the epdiy framebuffer. Pure C over epdiy's font structs (EpdFont); on the host the
+ * tests use test/host/epdiy.h (a stand-in, as in Athena's PDA tests) and render pages to PNG.
+ *
+ * Page tables are cached per chapter and settings hash in the book's cache dir
+ * ("pages-<hash>-<spine>.pg"), so reopening a book or turning back a chapter is instant. */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "epdiy.h"
+#include "rd_book.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum { RD_FONT_SERIF = 0, RD_FONT_SANS = 1 } rd_font_family_t;
+#define RD_FONT_SIZES 5
+
+typedef struct {
+    uint8_t family;        /* rd_font_family_t */
+    uint8_t size;          /* 0..RD_FONT_SIZES-1 */
+    uint8_t line_spacing;  /* percent: 100, 115, 130, 150, 175 */
+    uint8_t margin;        /* 0 small, 1 medium, 2 large */
+    bool justify;
+    bool para_spacing;     /* true: blank line between paragraphs, false: first-line indent */
+} rd_layout_settings_t;
+
+void rd_layout_settings_default(rd_layout_settings_t *s);
+uint32_t rd_layout_settings_hash(const rd_layout_settings_t *s);
+
+/* The four styles of one family at one size (main/fonts/reader_fonts.c). */
+typedef struct {
+    const EpdFont *regular, *bold, *italic, *bold_italic;
+} rd_font_set_t;
+/* Supplied by the font table (device: compiled-in fonts; host: test fonts). */
+const rd_font_set_t *rd_reader_fonts(uint8_t family, uint8_t size);
+
+/* The text area: the page minus margins and the footer line (book progress). */
+typedef struct {
+    int width, height;     /* screen in pixels, portrait 540 x 960 */
+    int footer_height;     /* reserved at the bottom for page number / percent */
+} rd_page_geom_t;
+
+/* A page starts at a position; the last page of a chapter ends at the chapter's end. */
+typedef struct {
+    rd_pos_t *starts;      /* page i starts at starts[i] (spine is the chapter) */
+    int npages;
+} rd_chapter_pages_t;
+
+/* Paginate chapter `spine` (loading cache if present, else laying out and saving it). */
+int rd_layout_chapter(rd_book_t *b, const char *cache_dir, int spine, const rd_layout_settings_t *s,
+                      const rd_page_geom_t *g, rd_chapter_pages_t *out);
+void rd_layout_pages_free(rd_chapter_pages_t *p);
+/* Page index in a paginated chapter that contains pos (the last page starting at or before). */
+int rd_layout_page_of(const rd_chapter_pages_t *p, const rd_pos_t *pos);
+
+/* Draw page `page` of chapter `spine` into fb (epdiy 4-bit framebuffer, already cleared,
+ * drawn in the rotated portrait frame through epdiy's draw calls). footer: drawn as
+ * given at the bottom (e.g. "Chapter 3 · 42%"), NULL for none. */
+int rd_layout_render(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int page,
+                     const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb,
+                     const char *footer);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,26 @@
+# Host tests for the pure parts of the firmware (no ESP-IDF needed):
+#   cmake -S test -B build-host && cmake --build build-host -j && ctest --test-dir build-host --output-on-failure
+cmake_minimum_required(VERSION 3.16)
+project(abs_reader_t5_host C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Debug)
+endif()
+add_compile_options(-Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer)
+add_link_options(-fsanitize=address,undefined)
+add_compile_definitions(_DEFAULT_SOURCE _POSIX_C_SOURCE=200809L)
+
+set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../main)
+set(COMP ${CMAKE_CURRENT_SOURCE_DIR}/../components)
+
+add_library(cjson STATIC ${COMP}/cjson/cJSON.c)
+target_include_directories(cjson PUBLIC ${COMP}/cjson)
+target_compile_options(cjson PRIVATE -w)
+
+enable_testing()
+# ABS client, config.json, sync (owner: main/abs, main/sync)
+add_subdirectory(sync)
+# EPUB conversion, positions, CFIs, layout (owner: main/book)
+add_subdirectory(book)

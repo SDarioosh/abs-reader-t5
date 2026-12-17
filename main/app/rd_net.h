@@ -1,0 +1,72 @@
+/* The network task: every server call, download and conversion runs here, one job at a
+ * time, so the UI never waits on the network (docs/DESIGN.md "Sync with Audiobookshelf").
+ * Each job switches Wi-Fi on (rd_wifi_acquire) and lets it go when done; the radio goes
+ * off RD_WIFI_IDLE_MS later. Results come back to the UI task as RD_EV_JOB events, with
+ * RD_EV_PROGRESS events during downloads and conversions. */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "abs_client.h"
+#include "rd_sync.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    RD_JOB_SIGN_IN,     /* /status + /login; stores tokens, strips the password from config.json */
+    RD_JOB_LIBRARIES,   /* GET /api/libraries */
+    RD_JOB_ITEMS,       /* one page of a library's ebook items */
+    RD_JOB_SYNC_ALL,    /* push dirty books, GET /api/me, merge into every downloaded book */
+    RD_JOB_DOWNLOAD,    /* download item.id to the card, write meta.json, convert */
+    RD_JOB_CONVERT,     /* (re)build a downloaded book's cache */
+    RD_JOB_PUSH,        /* push the open book if dirty */
+    RD_JOB_PULL,        /* pull the open book; result.changed + result.remote when it moved */
+    RD_JOB_SYNC_BOOK,   /* "Sync now": push, pull, push again on a stale echo */
+    RD_JOB_MARK_REMOTE, /* finished (flag) / unread for a book that isn't on the card */
+    RD_JOB_COUNT
+} rd_job_kind_t;
+
+typedef struct {
+    rd_job_kind_t kind;
+    char id[ABS_ID_LEN];  /* library id (ITEMS) or item id */
+    int page, limit;      /* ITEMS: 0-based page of `limit` items */
+    uint8_t sort;         /* ITEMS: abs_sort_t */
+    bool desc;
+    bool flag;            /* MARK_REMOTE: true = finished, false = unread */
+    int wifi_ms;          /* how long to wait for Wi-Fi; 0 = 20 s */
+    abs_item_t item;      /* DOWNLOAD: what the library listed (title, author, format, size) */
+} rd_job_t;
+
+typedef struct {
+    rd_job_kind_t kind;
+    int err;              /* abs_err_t; ABS_ERR_NETWORK also when Wi-Fi didn't come up */
+    char detail[160];     /* one line for the screen when err != ABS_OK */
+    char id[ABS_ID_LEN];
+    int count, total, page;
+    abs_library_t *libs;  /* LIBRARIES (count) */
+    abs_item_t *items;    /* ITEMS (count of total) */
+    bool changed;         /* PULL / SYNC_BOOK: the server has another, newer position */
+    rd_progress_t remote; /* ... merged record to jump to (its locator is empty) */
+} rd_job_result_t;
+
+void rd_job_result_free(rd_job_result_t *r);
+const char *rd_job_name(rd_job_kind_t k);
+
+void rd_net_start(void);
+/* Queue a job; false when the queue is full. */
+bool rd_net_submit(const rd_job_t *job);
+/* Cancel the running download or conversion (and drop queued downloads). */
+void rd_net_cancel(void);
+/* A job is running or queued. */
+bool rd_net_busy(void);
+/* A download or conversion is running (the sleep timer waits for it). */
+bool rd_net_long_job(void);
+/* "12:03 pushed 1 book" etc.: the last sync's outcome, for the Status screen. */
+void rd_net_last_sync(char *out, size_t len);
+
+#ifdef __cplusplus
+}
+#endif

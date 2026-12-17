@@ -1,0 +1,711 @@
+/* Reader: one chapter paginated at a time (rd_layout caches page tables on the card), pages
+ * drawn by rd_layout_render. Tap the right two thirds for the next page, the left third for
+ * the previous one, the top strip or the centre for the menu; swipe left/right turns too.
+ * Every turn is a local change of the shared progress record (saved at most every 10 s,
+ * pushed on close, every 5 minutes while dirty, and before deep sleep). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "gfx.h"
+#include "rd_app.h"
+#include "rd_book.h"
+#include "rd_layout.h"
+#include "rd_sd.h"
+#include "rd_sync.h"
+#include "ui_layout.h"
+#include "ui_screens.h"
+#include "ui_widgets.h"
+
+static const char *TAG = "reader";
+
+#define FOOTER_H 40
+#define TOP_STRIP 90
+#define PUSH_EVERY_MS (5 * 60 * 1000)
+#define PULL_ASK_WINDOW_MS 30000 /* a late answer (slow Wi-Fi) doesn't interrupt reading */
+
+enum { A_RETRY = 1, A_BACK };
+
+static struct {
+    bool open;          /* a book is the reader's (record open in rd_app) */
+    bool ready;         /* book and chapter loaded */
+    bool converting;
+    char id[ABS_ID_LEN];
+    char cache[200];
+    char title[160];
+    char err[200];
+    long conv_done, conv_total;
+    rd_book_t *book;
+    int nspine;
+    int spine, page;
+    rd_chapter_pages_t pages;
+    char chapter[160];
+    bool at_end_asked;
+    int64_t opened_ms, pushed_ms;
+    int turns;          /* since open */
+    bool pull_pending;
+} R;
+
+static const rd_page_geom_t GEOM = {.width = W, .height = H, .footer_height = FOOTER_H};
+
+static int64_t mono_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+/* ---- chapters and positions ---- */
+
+static void chapter_title(int spine)
+{
+    const rd_toc_entry_t *toc = NULL;
+    const int n = rd_book_toc(R.book, &toc);
+    R.chapter[0] = '\0';
+    for (int i = 0; i < n; i++) {
+        if (toc[i].spine_index <= spine) {
+            snprintf(R.chapter, sizeof(R.chapter), "%s", toc[i].title);
+        } else if (toc[i].spine_index > spine) {
+            break;
+        }
+    }
+}
+
+/* Load (paginate) a chapter; false when it has no pages (empty or non-linear). */
+static bool load_chapter(int spine)
+{
+    rd_layout_pages_free(&R.pages);
+    memset(&R.pages, 0, sizeof(R.pages));
+    if (spine < 0 || spine >= R.nspine) {
+        return false;
+    }
+    const int rc = rd_layout_chapter(R.book, R.cache, spine, &rd_app()->layout, &GEOM, &R.pages);
+    if (rc != 0 || R.pages.npages <= 0) {
+        rd_layout_pages_free(&R.pages);
+        memset(&R.pages, 0, sizeof(R.pages));
+        return false;
+    }
+    R.spine = spine;
+    chapter_title(spine);
+    return true;
+}
+
+/* Go to a position: its chapter (or the next one with pages) and the page holding it. */
+static bool go_to(rd_pos_t pos)
+{
+    if (pos.spine < 0) {
+        pos.spine = 0;
+    }
+    for (int s = pos.spine; s < R.nspine; s++) {
+        if (load_chapter(s)) {
+            R.page = s == pos.spine ? rd_layout_page_of(&R.pages, &pos) : 0;
+            if (R.page < 0) {
+                R.page = 0;
+            }
+            if (R.page >= R.pages.npages) {
+                R.page = R.pages.npages - 1;
+            }
+            return true;
+        }
+    }
+    /* nothing from there to the end: the last chapter with pages */
+    for (int s = pos.spine - 1; s >= 0; s--) {
+        if (load_chapter(s)) {
+            R.page = R.pages.npages - 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+static rd_pos_t cur_pos(void)
+{
+    return R.pages.starts[R.page];
+}
+
+/* The record's position in this book: our exact locator, else ABS's CFI, else percent. */
+static rd_pos_t pos_of_record(const rd_progress_t *p)
+{
+    rd_pos_t pos = {0};
+    if (p->locator[0] && rd_pos_parse(p->locator, &pos)) {
+        return pos;
+    }
+    if (p->ebook_location[0] && rd_book_pos_of_cfi(R.book, p->ebook_location, p->progress, &pos)) {
+        return pos;
+    }
+    if (p->progress > 0) {
+        return rd_book_pos_at_progress(R.book, p->progress);
+    }
+    return pos;
+}
+
+static void record_position(bool finished)
+{
+    const rd_pos_t pos = cur_pos();
+    char locator[RD_LOCATOR_LEN], cfi[ABS_CFI_LEN];
+    rd_pos_format(&pos, locator, sizeof(locator));
+    rd_book_cfi_of(R.book, &pos, cfi, sizeof(cfi));
+    const double progress = finished ? 1.0 : rd_book_progress_of(R.book, &pos);
+    rd_app_book_local_change(locator, cfi, progress, finished);
+}
+
+/* ---- opening ---- */
+
+static void push_now(void)
+{
+    if (!rd_app()->signed_in || !R.open) {
+        return;
+    }
+    rd_job_t j = {.kind = RD_JOB_PUSH};
+    snprintf(j.id, sizeof(j.id), "%s", R.id);
+    if (rd_net_submit(&j)) {
+        R.pushed_ms = mono_ms();
+    }
+}
+
+static void finish_open(void)
+{
+    R.book = rd_book_open(R.cache);
+    if (!R.book) {
+        snprintf(R.err, sizeof(R.err), "This book's prepared pages can't be read. Delete it from the "
+                                       "card and download it again.");
+        return;
+    }
+    R.nspine = rd_book_spine_count(R.book);
+    if (rd_book_title(R.book) && rd_book_title(R.book)[0]) {
+        snprintf(R.title, sizeof(R.title), "%s", rd_book_title(R.book));
+    }
+    rd_progress_t p;
+    if (!rd_app_book_snapshot(R.id, &p, NULL)) {
+        memset(&p, 0, sizeof(p));
+    }
+    if (!go_to(pos_of_record(&p))) {
+        snprintf(R.err, sizeof(R.err), "This book has no text to show.");
+        return;
+    }
+    R.ready = true;
+    R.opened_ms = mono_ms();
+    R.pushed_ms = R.opened_ms;
+    R.turns = 0;
+    /* Pull: another device may be further on. Wi-Fi gets 5 s; offline reading starts at once. */
+    if (rd_app()->signed_in) {
+        rd_job_t j = {.kind = RD_JOB_PULL, .wifi_ms = 5000};
+        snprintf(j.id, sizeof(j.id), "%s", R.id);
+        R.pull_pending = rd_net_submit(&j);
+    }
+    ESP_LOGI(TAG, "opened %s at %d:%d", R.id, R.spine, R.page);
+}
+
+static void read_title_from_meta(void)
+{
+    snprintf(R.title, sizeof(R.title), "%s", R.id);
+    char path[200];
+    rd_app_book_path(R.id, "meta.json", path, sizeof(path));
+    char *txt = rd_fs_read_all(path, 8192, NULL);
+    if (!txt) {
+        return;
+    }
+    /* "title":"..." without a JSON parse; the book's own title replaces it once open */
+    const char *t = strstr(txt, "\"title\"");
+    if (t && (t = strchr(t + 7, '"')) != NULL) {
+        t++;
+        size_t n = 0;
+        while (t[n] && t[n] != '"' && n < sizeof(R.title) - 1) {
+            n++;
+        }
+        memcpy(R.title, t, n);
+        R.title[n] = '\0';
+    }
+    free(txt);
+}
+
+static void close_book_internals(void)
+{
+    rd_layout_pages_free(&R.pages);
+    memset(&R.pages, 0, sizeof(R.pages));
+    if (R.book) {
+        rd_book_close(R.book);
+        R.book = NULL;
+    }
+    R.ready = false;
+}
+
+void ui_reader_open(const char *item_id)
+{
+    if (R.open && strcmp(R.id, item_id) != 0) {
+        ui_reader_close();
+    }
+    if (rd_sd_state() != RD_SD_OK) {
+        ui_toast("%s", rd_sd_state_text(rd_sd_state()));
+        return;
+    }
+    char epub[200];
+    rd_app_book_path(item_id, "book.epub", epub, sizeof(epub));
+    if (!rd_fs_exists(epub)) {
+        rd_settings_set_str("last_book", "");
+        ui_toast("That book isn't on the card any more");
+        return;
+    }
+    if (!R.open) {
+        close_book_internals();
+        memset(&R, 0, sizeof(R));
+        snprintf(R.id, sizeof(R.id), "%s", item_id);
+        rd_app_book_path(item_id, "cache", R.cache, sizeof(R.cache));
+        read_title_from_meta();
+        rd_app_book_open(item_id, NULL);
+        R.open = true;
+        rd_settings_set_str("last_book", item_id);
+    }
+    if (!R.ready) {
+        R.err[0] = '\0';
+        if (rd_book_cache_ok(R.cache)) {
+            finish_open();
+        } else if (!R.converting) {
+            rd_job_t j = {.kind = RD_JOB_CONVERT};
+            snprintf(j.id, sizeof(j.id), "%s", item_id);
+            R.converting = rd_net_submit(&j);
+            R.conv_done = 0;
+            R.conv_total = 0;
+            if (!R.converting) {
+                snprintf(R.err, sizeof(R.err), "Busy: try again in a moment.");
+            }
+        }
+    }
+    if (ui_top() != &ui_reader_screen) {
+        if (ui_in_stack(&ui_reader_screen)) {
+            while (ui_top() != &ui_reader_screen) {
+                ui_pop();
+            }
+        } else {
+            ui_push(&ui_reader_screen);
+        }
+    }
+    ui_invalidate_clean();
+}
+
+bool ui_reader_is_open(void)
+{
+    return R.open;
+}
+
+const char *ui_reader_title(void)
+{
+    return R.title;
+}
+
+double ui_reader_progress(void)
+{
+    if (!R.ready) {
+        return 0;
+    }
+    const rd_pos_t pos = cur_pos();
+    return rd_book_progress_of(R.book, &pos);
+}
+
+void ui_reader_close(void)
+{
+    if (!R.open) {
+        return;
+    }
+    if (R.converting) {
+        rd_net_cancel();
+    }
+    close_book_internals();
+    rd_app_book_close(); /* saves progress.json */
+    const bool dirty_push = rd_app()->signed_in;
+    char id[ABS_ID_LEN];
+    snprintf(id, sizeof(id), "%s", R.id);
+    R.open = false;
+    R.converting = false;
+    if (dirty_push) {
+        rd_job_t j = {.kind = RD_JOB_PUSH};
+        snprintf(j.id, sizeof(j.id), "%s", id);
+        rd_net_submit(&j); /* a closed book: pushed from its progress.json, if dirty */
+    }
+    rd_settings_set_int("resume", 0);
+    ui_library_card_changed();
+    ui_library_show(false);
+}
+
+/* ---- drawing ---- */
+
+static void rd_draw(void)
+{
+    if (!R.ready) {
+        ui_header(R.title, R.converting ? "Preparing the book" : "");
+        if (R.converting) {
+            char line[96];
+            snprintf(line, sizeof(line), "Preparing the pages\xe2\x80\xa6 %ld of %ld chapters",
+                     R.conv_done, R.conv_total);
+            gfx_text(TEXT, MARGIN, 440, line, GFX_INK);
+            ui_progress_bar((EpdRect){MARGIN, 460, LIST_W, 36}, R.conv_done, R.conv_total);
+            ui_paragraph(TEXT, 560, "This happens once per book (and after an update of the reader).", 3);
+        } else {
+            ui_paragraph(TEXT, TOP + 60, R.err[0] ? R.err : "Opening\xe2\x80\xa6", 8);
+            ui_button((EpdRect){MARGIN, ROW_Y, 160, ROW_H - 8}, "Library", A_BACK, 0, false);
+            if (R.err[0]) {
+                ui_button((EpdRect){W - MARGIN - 160, ROW_Y, 160, ROW_H - 8}, "Retry", A_RETRY, 0, true);
+            }
+        }
+        return;
+    }
+    const rd_pos_t pos = cur_pos();
+    char footer[220];
+    const int pct = (int)(rd_book_progress_of(R.book, &pos) * 100);
+    if (R.chapter[0]) {
+        /* a long chapter title is cut; the percent always shows */
+        snprintf(footer, sizeof(footer), "%.100s \xc2\xb7 %d%%", R.chapter, pct);
+    } else {
+        snprintf(footer, sizeof(footer), "%d%%", pct);
+    }
+    if (rd_layout_render(R.book, &R.pages, R.spine, R.page, &rd_app()->layout, &GEOM, rd_epd_fb(),
+                         footer) != 0) {
+        gfx_text(TEXT, MARGIN, 100, "This page can't be drawn.", GFX_INK);
+    }
+}
+
+/* ---- turning pages ---- */
+
+static void end_of_book(int choice, void *ctx)
+{
+    (void)ctx;
+    if (choice == 0) {
+        ui_reader_mark_finished();
+    }
+}
+
+static void turn(int dir)
+{
+    if (!R.ready) {
+        return;
+    }
+    if (dir > 0) {
+        if (R.page + 1 < R.pages.npages) {
+            R.page++;
+        } else {
+            int s = R.spine + 1;
+            while (s < R.nspine && !load_chapter(s)) {
+                s++;
+            }
+            if (s >= R.nspine) {
+                /* the end: back to the last page we had, and ask once */
+                load_chapter(R.spine);
+                R.page = R.pages.npages - 1;
+                if (!R.at_end_asked) {
+                    R.at_end_asked = true;
+                    ui_dialog("The end", "Mark this book as finished? It shows as finished on your "
+                              "other devices too.", "Mark finished", "Not now", end_of_book, NULL);
+                }
+                return;
+            }
+            R.page = 0;
+        }
+    } else {
+        if (R.page > 0) {
+            R.page--;
+        } else {
+            int s = R.spine - 1;
+            while (s >= 0 && !load_chapter(s)) {
+                s--;
+            }
+            if (s < 0) {
+                load_chapter(R.spine);
+                R.page = 0;
+                return;
+            }
+            R.page = R.pages.npages - 1;
+        }
+    }
+    R.turns++;
+    record_position(false);
+    ui_invalidate_page();
+}
+
+static bool rd_gesture(gesture_kind_t k, int x, int y)
+{
+    if (!R.ready) {
+        return false;
+    }
+    switch (k) {
+    case GESTURE_TAP:
+        if (y < TOP_STRIP || (x > W / 3 && x < W * 2 / 3 && y > H / 3 && y < H * 2 / 3)) {
+            ui_reader_menu_open();
+        } else if (x >= W / 3) {
+            turn(1);
+        } else {
+            turn(-1);
+        }
+        return true;
+    case GESTURE_LONG:
+    case GESTURE_SWIPE_DOWN:
+        ui_reader_menu_open();
+        return true;
+    case GESTURE_SWIPE_LEFT:
+    case GESTURE_SWIPE_UP:
+        turn(1);
+        return true;
+    case GESTURE_SWIPE_RIGHT:
+        turn(-1);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void rd_hit(int id, int arg, bool lng)
+{
+    (void)arg;
+    (void)lng;
+    if (id == A_BACK) {
+        ui_reader_close();
+    } else if (id == A_RETRY) {
+        char id_copy[ABS_ID_LEN];
+        snprintf(id_copy, sizeof(id_copy), "%s", R.id);
+        ui_reader_open(id_copy);
+    }
+}
+
+static bool rd_back(void)
+{
+    ui_reader_close(); /* BOOT short: back to the library */
+    return true;
+}
+
+static void rd_tick(void)
+{
+    if (!R.open) {
+        return;
+    }
+    rd_app_book_save(false);
+    if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy()) {
+        push_now();
+    }
+}
+
+/* ---- sync results ---- */
+
+static rd_progress_t s_remote;
+
+static void jump_answer(int choice, void *ctx)
+{
+    (void)ctx;
+    if (!R.ready) {
+        return;
+    }
+    if (choice == 0) {
+        rd_progress_t r = s_remote;
+        r.locator[0] = '\0';
+        const rd_pos_t pos = pos_of_record(&r);
+        if (go_to(pos)) {
+            const rd_pos_t p = cur_pos();
+            rd_pos_format(&p, r.locator, sizeof(r.locator));
+            r.dirty = false; /* the server's own position: nothing to push */
+            rd_app_book_replace(&r, true);
+            ui_invalidate_clean();
+        }
+    } else {
+        /* Stay: this page becomes the newest position and is pushed. */
+        record_position(false);
+        push_now();
+    }
+}
+
+static void offer_jump(const rd_progress_t *remote)
+{
+    s_remote = *remote;
+    rd_progress_t tmp = *remote;
+    tmp.locator[0] = '\0';
+    const rd_pos_t pos = pos_of_record(&tmp);
+    char where[200] = "";
+    const rd_toc_entry_t *toc = NULL;
+    const int n = rd_book_toc(R.book, &toc);
+    for (int i = 0; i < n && toc[i].spine_index <= pos.spine; i++) {
+        snprintf(where, sizeof(where), "%s, ", toc[i].title);
+    }
+    char text[320];
+    if (remote->is_finished) {
+        snprintf(text, sizeof(text), "Another device marked this book as finished. Jump to %s%d%%?",
+                 where, (int)(remote->progress * 100 + 0.5));
+    } else {
+        snprintf(text, sizeof(text), "Jump to %s%d%% from another device?", where,
+                 (int)(remote->progress * 100 + 0.5));
+    }
+    ui_dialog("Further on elsewhere", text, "Jump", "Stay", jump_answer, NULL);
+}
+
+static void rd_job(const rd_job_result_t *r)
+{
+    if (!R.open || strcmp(r->id, R.id) != 0) {
+        return;
+    }
+    switch (r->kind) {
+    case RD_JOB_CONVERT:
+        R.converting = false;
+        if (r->err == ABS_OK) {
+            finish_open();
+        } else {
+            snprintf(R.err, sizeof(R.err), "Couldn't prepare the book: %s", r->detail);
+        }
+        if (ui_top() == &ui_reader_screen) {
+            ui_invalidate_clean();
+        }
+        break;
+    case RD_JOB_PULL:
+    case RD_JOB_SYNC_BOOK: {
+        const bool asked = r->kind == RD_JOB_SYNC_BOOK;
+        if (r->kind == RD_JOB_PULL) {
+            R.pull_pending = false;
+        }
+        if (r->err != ABS_OK) {
+            if (asked) {
+                ui_toast("Sync failed: %s", r->detail[0] ? r->detail : abs_err_str((abs_err_t)r->err));
+            }
+            break;
+        }
+        if (r->changed && R.ready) {
+            if (asked || (mono_ms() - R.opened_ms < PULL_ASK_WINDOW_MS && R.turns <= 3)) {
+                offer_jump(&r->remote);
+            }
+        } else if (asked) {
+            ui_toast("In sync");
+        }
+        break;
+    }
+    case RD_JOB_PUSH:
+        if (r->err != ABS_OK && r->err != ABS_ERR_NETWORK) {
+            ESP_LOGW(TAG, "push: %s", abs_err_str((abs_err_t)r->err));
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void rd_progress_ev(int kind, int phase, int done, int total)
+{
+    (void)phase;
+    if (kind != RD_JOB_CONVERT || !R.converting) {
+        return;
+    }
+    R.conv_done = done;
+    R.conv_total = total;
+    if (ui_top() == &ui_reader_screen) {
+        ui_invalidate_area((EpdRect){0, 400, W, 110});
+    }
+}
+
+const ui_screen_t ui_reader_screen = {
+    .name = "reader",
+    .draw = rd_draw,
+    .on_hit = rd_hit,
+    .on_gesture = rd_gesture,
+    .on_job = rd_job,
+    .on_progress = rd_progress_ev,
+    .on_tick = rd_tick,
+    .on_back = rd_back,
+};
+
+/* ---- called by the menu ---- */
+
+static void back_to_reader(void)
+{
+    if (!ui_in_stack(&ui_reader_screen)) {
+        return;
+    }
+    while (ui_top() != &ui_reader_screen) {
+        ui_pop();
+    }
+}
+
+void ui_reader_goto_progress(double p)
+{
+    if (!R.ready) {
+        return;
+    }
+    if (p < 0) {
+        p = 0;
+    }
+    if (p > 1) {
+        p = 1;
+    }
+    if (go_to(rd_book_pos_at_progress(R.book, p))) {
+        record_position(false);
+    }
+    back_to_reader();
+    ui_invalidate_clean();
+}
+
+void ui_reader_goto_toc(int index)
+{
+    if (!R.ready) {
+        return;
+    }
+    const rd_toc_entry_t *toc = NULL;
+    const int n = rd_book_toc(R.book, &toc);
+    if (index < 0 || index >= n) {
+        return;
+    }
+    const rd_pos_t pos = {.spine = toc[index].spine_index, .block = toc[index].block, .offset = 0};
+    if (go_to(pos)) {
+        record_position(false);
+    }
+    back_to_reader();
+    ui_invalidate_clean();
+}
+
+int ui_reader_toc(const rd_toc_entry_t **out)
+{
+    if (!R.ready) {
+        return 0;
+    }
+    return rd_book_toc(R.book, out);
+}
+
+int ui_reader_spine(void)
+{
+    return R.ready ? R.spine : -1;
+}
+
+void ui_reader_relayout(void)
+{
+    if (!R.ready) {
+        return;
+    }
+    const rd_pos_t pos = cur_pos(); /* the first word on screen stays on screen */
+    if (!go_to(pos)) {
+        snprintf(R.err, sizeof(R.err), "This book has no text to show.");
+        R.ready = false;
+    }
+    back_to_reader();
+    ui_invalidate_clean();
+}
+
+void ui_reader_mark_finished(void)
+{
+    if (!R.ready) {
+        return;
+    }
+    record_position(true);
+    rd_app_book_save(true);
+    push_now();
+    back_to_reader();
+    ui_toast("Marked as finished");
+}
+
+void ui_reader_sync_now(void)
+{
+    if (!R.open) {
+        return;
+    }
+    if (!rd_app()->signed_in) {
+        ui_toast("Not signed in: positions are kept on the card");
+        return;
+    }
+    rd_app_book_save(true);
+    rd_job_t j = {.kind = RD_JOB_SYNC_BOOK};
+    snprintf(j.id, sizeof(j.id), "%s", R.id);
+    if (rd_net_submit(&j)) {
+        ui_toast("Syncing\xe2\x80\xa6");
+    }
+    back_to_reader();
+}

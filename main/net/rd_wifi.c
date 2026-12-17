@@ -1,0 +1,299 @@
+#include "rd_wifi.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include "esp_pm.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/semphr.h"
+#include "rd_board.h"
+#include "rd_time.h"
+
+static const char *TAG = "wifi";
+
+#define BIT_GOT_IP BIT0
+#define BIT_FAILED BIT1
+/* One network gets at most this long before the next is tried. */
+#define PER_NET_MS 12000
+
+static rd_wifi_net_t s_nets[RD_CFG_MAX_WIFI];
+static int s_nnets;
+static SemaphoreHandle_t s_lock;
+static EventGroupHandle_t s_ev;
+static esp_netif_t *s_netif;
+static bool s_inited, s_started, s_sntp;
+static volatile rd_wifi_state_t s_state = RD_WIFI_OFF;
+static int s_holders;
+static int64_t s_idle_since_ms;
+static char s_ssid[33];
+static char s_err[96] = "";
+static volatile bool s_synced;
+static int s_last_reason;
+/* Server work holds the CPU at full speed and out of light sleep: downloads and TLS
+ * handshakes are CPU-bound, and automatic light sleep between packets slows them down. */
+static esp_pm_lock_handle_t s_pm_cpu, s_pm_nosleep;
+
+static int64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *d = data;
+        s_last_reason = d ? d->reason : 0;
+        xEventGroupClearBits(s_ev, BIT_GOT_IP);
+        xEventGroupSetBits(s_ev, BIT_FAILED);
+        if (s_state == RD_WIFI_UP) {
+            s_state = RD_WIFI_CONNECTING; /* the next acquire reconnects */
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        xEventGroupSetBits(s_ev, BIT_GOT_IP);
+    }
+}
+
+static void on_time_sync(struct timeval *tv)
+{
+    s_synced = true;
+    /* Keep the RTC right: the clock comes back from it after deep sleep. */
+    if (rd_time_is_plausible(tv->tv_sec)) {
+        t5_rtc_set(tv->tv_sec);
+    }
+    ESP_LOGI(TAG, "SNTP: clock set");
+}
+
+void rd_wifi_init(void)
+{
+    if (s_inited) {
+        return;
+    }
+    s_lock = xSemaphoreCreateRecursiveMutex();
+    s_ev = xEventGroupCreate();
+    ESP_ERROR_CHECK(esp_netif_init());
+    esp_err_t err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_ERROR_CHECK(err);
+    }
+    s_netif = esp_netif_create_default_wifi_sta();
+    const wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    /* Credentials come from config.json every boot; nothing to keep in flash. */
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
+    esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "wifi_cpu", &s_pm_cpu);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "wifi_on", &s_pm_nosleep);
+    s_inited = true;
+}
+
+void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n)
+{
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    s_nnets = n < 0 ? 0 : n > RD_CFG_MAX_WIFI ? RD_CFG_MAX_WIFI : n;
+    memcpy(s_nets, nets, sizeof(rd_wifi_net_t) * (size_t)s_nnets);
+    xSemaphoreGiveRecursive(s_lock);
+}
+
+static const char *reason_text(int r)
+{
+    switch (r) {
+    case WIFI_REASON_NO_AP_FOUND: return "network not found";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "wrong password?";
+    case WIFI_REASON_ASSOC_FAIL: return "association failed";
+    default: return "disconnected";
+    }
+}
+
+static bool try_network(const rd_wifi_net_t *n, int timeout_ms)
+{
+    wifi_config_t wc = {0};
+    /* Byte arrays, not strings: a 32-byte SSID or a 64-character key fills them with no NUL. */
+    memcpy(wc.sta.ssid, n->ssid, strnlen(n->ssid, sizeof(wc.sta.ssid)));
+    memcpy(wc.sta.password, n->password, strnlen(n->password, sizeof(wc.sta.password)));
+    /* Accept whatever the network offers (open, WPA2, WPA3): the SSID chooses it. */
+    wc.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    wc.sta.pmf_cfg.capable = true;
+    wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_FAILED);
+    s_last_reason = 0;
+    snprintf(s_ssid, sizeof(s_ssid), "%s", n->ssid);
+    s_state = RD_WIFI_CONNECTING;
+    ESP_LOGI(TAG, "connecting to \"%s\"", n->ssid);
+    if (esp_wifi_connect() != ESP_OK) {
+        return false;
+    }
+    const EventBits_t b = xEventGroupWaitBits(s_ev, BIT_GOT_IP | BIT_FAILED, pdFALSE, pdFALSE,
+                                              pdMS_TO_TICKS(timeout_ms));
+    if (b & BIT_GOT_IP) {
+        return true;
+    }
+    snprintf(s_err, sizeof(s_err), "\"%s\": %s", n->ssid,
+             (b & BIT_FAILED) ? reason_text(s_last_reason) : "no answer");
+    esp_wifi_disconnect();
+    return false;
+}
+
+static void start_sntp(void)
+{
+    if (s_sntp) {
+        return;
+    }
+    esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    cfg.sync_cb = on_time_sync;
+    if (esp_netif_sntp_init(&cfg) == ESP_OK) {
+        s_sntp = true;
+    }
+}
+
+bool rd_wifi_acquire(int timeout_ms)
+{
+    if (!s_inited) {
+        snprintf(s_err, sizeof(s_err), "Wi-Fi not initialised");
+        return false;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (s_holders++ == 0) {
+        if (s_pm_cpu) {
+            esp_pm_lock_acquire(s_pm_cpu);
+            esp_pm_lock_acquire(s_pm_nosleep);
+        }
+    }
+    bool ok = s_state == RD_WIFI_UP && (xEventGroupGetBits(s_ev) & BIT_GOT_IP);
+    if (!ok) {
+        if (s_nnets == 0) {
+            snprintf(s_err, sizeof(s_err), "no Wi-Fi network in config.json");
+        } else {
+            if (!s_started) {
+                if (esp_wifi_start() == ESP_OK) {
+                    s_started = true;
+                }
+            }
+            const int64_t deadline = now_ms() + timeout_ms;
+            for (int i = 0; i < s_nnets && !ok; i++) {
+                const int64_t left = deadline - now_ms();
+                if (left <= 300) {
+                    if (!s_err[0] || i == 0) {
+                        snprintf(s_err, sizeof(s_err), "Wi-Fi timed out");
+                    }
+                    break;
+                }
+                ok = try_network(&s_nets[i], (int)(left < PER_NET_MS ? left : PER_NET_MS));
+            }
+        }
+        if (ok) {
+            s_state = RD_WIFI_UP;
+            s_err[0] = '\0';
+            esp_netif_ip_info_t ip;
+            if (esp_netif_get_ip_info(s_netif, &ip) == ESP_OK) {
+                ESP_LOGI(TAG, "up: \"%s\", " IPSTR, s_ssid, IP2STR(&ip.ip));
+            }
+            start_sntp();
+        } else {
+            s_state = s_started ? RD_WIFI_CONNECTING : RD_WIFI_OFF;
+            ESP_LOGW(TAG, "no network: %s", s_err);
+        }
+    }
+    if (!ok) {
+        /* not held: the caller gets false and doesn't release */
+        if (--s_holders == 0) {
+            s_idle_since_ms = now_ms();
+            if (s_pm_cpu) {
+                esp_pm_lock_release(s_pm_cpu);
+                esp_pm_lock_release(s_pm_nosleep);
+            }
+        }
+    }
+    xSemaphoreGiveRecursive(s_lock);
+    return ok;
+}
+
+void rd_wifi_release(void)
+{
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (s_holders > 0 && --s_holders == 0) {
+        s_idle_since_ms = now_ms();
+        if (s_pm_cpu) {
+            esp_pm_lock_release(s_pm_cpu);
+            esp_pm_lock_release(s_pm_nosleep);
+        }
+    }
+    xSemaphoreGiveRecursive(s_lock);
+}
+
+void rd_wifi_stop(void)
+{
+    if (!s_inited) {
+        return;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (s_started) {
+        esp_wifi_disconnect();
+        esp_wifi_stop();
+        s_started = false;
+        ESP_LOGI(TAG, "off");
+    }
+    s_state = RD_WIFI_OFF;
+    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_FAILED);
+    xSemaphoreGiveRecursive(s_lock);
+}
+
+void rd_wifi_poll_idle(void)
+{
+    if (!s_inited) {
+        return;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    const bool idle = s_started && s_holders == 0 && now_ms() - s_idle_since_ms >= RD_WIFI_IDLE_MS;
+    xSemaphoreGiveRecursive(s_lock);
+    if (idle) {
+        rd_wifi_stop();
+    }
+}
+
+rd_wifi_state_t rd_wifi_state(void)
+{
+    return s_state;
+}
+
+void rd_wifi_describe(char *out, size_t len)
+{
+    const rd_wifi_state_t st = s_state;
+    if (st == RD_WIFI_OFF) {
+        snprintf(out, len, "off (on for server work)");
+        return;
+    }
+    if (st == RD_WIFI_CONNECTING) {
+        snprintf(out, len, "connecting to %s", s_ssid);
+        return;
+    }
+    esp_netif_ip_info_t ip = {0};
+    esp_netif_get_ip_info(s_netif, &ip);
+    wifi_ap_record_t ap;
+    const int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+    snprintf(out, len, "%s, " IPSTR ", %d dBm", s_ssid, IP2STR(&ip.ip), rssi);
+}
+
+const char *rd_wifi_last_error(void)
+{
+    return s_err[0] ? s_err : "no network";
+}
+
+bool rd_wifi_time_synced(void)
+{
+    return s_synced;
+}

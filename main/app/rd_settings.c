@@ -1,0 +1,253 @@
+#include "rd_settings.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "settings";
+#define NS "rd"
+
+void rd_settings_init(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS %s: erased (tokens and settings reset)", esp_err_to_name(err));
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+}
+
+static bool get_blob(const char *key, void *out, size_t len)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    size_t n = len;
+    const esp_err_t err = nvs_get_blob(h, key, out, &n);
+    nvs_close(h);
+    return err == ESP_OK && n == len;
+}
+
+static void set_blob(const char *key, const void *data, size_t len)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_blob(h, key, data, len) == ESP_OK) {
+        nvs_commit(h);
+    }
+    nvs_close(h);
+}
+
+static bool get_str(nvs_handle_t h, const char *key, char *out, size_t len)
+{
+    size_t n = len;
+    if (nvs_get_str(h, key, out, &n) != ESP_OK) {
+        if (len) {
+            out[0] = '\0';
+        }
+        return false;
+    }
+    return true;
+}
+
+void rd_settings_load_prefs(rd_prefs_t *p)
+{
+    const rd_prefs_t def = RD_PREFS_DEFAULT;
+    if (!get_blob("prefs", p, sizeof(*p))) {
+        *p = def;
+    }
+    if (p->clean_every < 1 || p->clean_every > 50) {
+        p->clean_every = def.clean_every;
+    }
+    if (p->sleep_min < 1 || p->sleep_min > 120) {
+        p->sleep_min = def.sleep_min;
+    }
+    if (p->sort > ABS_SORT_ADDED) {
+        p->sort = ABS_SORT_TITLE;
+    }
+    if (p->light > 100) {
+        p->light = 0;
+    }
+    if (p->light_on < 1 || p->light_on > 100) {
+        p->light_on = def.light_on;
+    }
+}
+
+void rd_settings_save_prefs(const rd_prefs_t *p)
+{
+    set_blob("prefs", p, sizeof(*p));
+}
+
+void rd_settings_load_layout(rd_layout_settings_t *s)
+{
+    if (!get_blob("layout", s, sizeof(*s)) || s->family > RD_FONT_SANS ||
+        s->size >= RD_FONT_SIZES || s->margin > 2 || s->line_spacing < 100 ||
+        s->line_spacing > 200) {
+        rd_layout_settings_default(s);
+    }
+}
+
+void rd_settings_save_layout(const rd_layout_settings_t *s)
+{
+    set_blob("layout", s, sizeof(*s));
+}
+
+bool rd_settings_load_tokens(abs_tokens_t *t)
+{
+    memset(t, 0, sizeof(*t));
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    get_str(h, "tok_a", t->access, sizeof(t->access));
+    get_str(h, "tok_r", t->refresh, sizeof(t->refresh));
+    nvs_close(h);
+    return t->access[0] != '\0';
+}
+
+void rd_settings_save_tokens(const abs_tokens_t *t)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGE(TAG, "NVS unavailable: tokens not kept");
+        return;
+    }
+    /* ABS rotates the refresh token on every refresh: losing the new one loses the session,
+     * so commit at once. */
+    nvs_set_str(h, "tok_a", t->access);
+    nvs_set_str(h, "tok_r", t->refresh);
+    if (nvs_commit(h) != ESP_OK) {
+        ESP_LOGE(TAG, "tokens not committed");
+    }
+    nvs_close(h);
+}
+
+bool rd_settings_load_account(char *server, size_t server_len, char *username, size_t user_len,
+                              char *user_id, size_t id_len)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        server[0] = username[0] = user_id[0] = '\0';
+        return false;
+    }
+    const bool ok = get_str(h, "acc_srv", server, server_len) &&
+                    get_str(h, "acc_user", username, user_len);
+    get_str(h, "acc_id", user_id, id_len);
+    nvs_close(h);
+    return ok;
+}
+
+void rd_settings_save_account(const char *server, const char *username, const char *user_id)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_str(h, "acc_srv", server);
+    nvs_set_str(h, "acc_user", username);
+    nvs_set_str(h, "acc_id", user_id ? user_id : "");
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+void rd_settings_sign_out(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    static const char *const keys[] = {"tok_a", "tok_r", "acc_srv", "acc_user", "acc_id"};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        nvs_erase_key(h, keys[i]);
+    }
+    nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "signed out: tokens erased");
+}
+
+typedef struct {
+    int64_t offset_ms;
+    uint8_t known;
+} clock_blob_t;
+
+bool rd_settings_load_clock(rd_clock_t *c)
+{
+    clock_blob_t b;
+    if (!get_blob("clock", &b, sizeof(b))) {
+        c->offset_ms = 0;
+        c->known = false;
+        return false;
+    }
+    c->offset_ms = b.offset_ms;
+    c->known = b.known != 0;
+    return true;
+}
+
+void rd_settings_save_clock(const rd_clock_t *c)
+{
+    const clock_blob_t b = {.offset_ms = c->offset_ms, .known = c->known};
+    set_blob("clock", &b, sizeof(b));
+}
+
+void rd_settings_get_str(const char *key, char *out, size_t len)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        if (len) {
+            out[0] = '\0';
+        }
+        return;
+    }
+    get_str(h, key, out, len);
+    nvs_close(h);
+}
+
+void rd_settings_set_str(const char *key, const char *value)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    char cur[128];
+    size_t n = sizeof(cur);
+    /* Skip identical writes: every flash write wears the NVS sectors. */
+    if (nvs_get_str(h, key, cur, &n) != ESP_OK || strcmp(cur, value ? value : "") != 0) {
+        nvs_set_str(h, key, value ? value : "");
+        nvs_commit(h);
+    }
+    nvs_close(h);
+}
+
+int rd_settings_get_int(const char *key, int def)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        return def;
+    }
+    int32_t v = def;
+    if (nvs_get_i32(h, key, &v) != ESP_OK) {
+        v = def;
+    }
+    nvs_close(h);
+    return (int)v;
+}
+
+void rd_settings_set_int(const char *key, int value)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    int32_t cur = 0;
+    if (nvs_get_i32(h, key, &cur) != ESP_OK || cur != value) {
+        nvs_set_i32(h, key, value);
+        nvs_commit(h);
+    }
+    nvs_close(h);
+}
