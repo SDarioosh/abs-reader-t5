@@ -79,6 +79,11 @@ static bool load_chapter(int spine)
     if (spine < 0 || spine >= R.nspine) {
         return false;
     }
+    /* a linear chapter without text (an empty file, a missing one): the layout gives it one
+     * blank page, which reading skips */
+    if (rd_book_spine_linear(R.book, spine) && rd_book_spine_size(R.book, spine) == 0) {
+        return false;
+    }
     const int rc = rd_layout_chapter(R.book, R.cache, spine, &rd_app()->layout, &GEOM, &R.pages);
     if (rc != 0 || R.pages.npages <= 0) {
         rd_layout_pages_free(&R.pages);

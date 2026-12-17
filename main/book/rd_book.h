@@ -82,6 +82,7 @@ const char *rd_book_author(const rd_book_t *b);
 int rd_book_spine_count(const rd_book_t *b);
 /* Text bytes of a spine item (0 for an empty or non-linear one): overall progress weights. */
 uint32_t rd_book_spine_size(const rd_book_t *b, int spine);
+bool rd_book_spine_linear(const rd_book_t *b, int spine); /* false: linear="no" in the OPF */
 const char *rd_book_spine_idref(const rd_book_t *b, int spine); /* for the CFI id assertion */
 int rd_book_toc(const rd_book_t *b, const rd_toc_entry_t **out); /* returns count */
 

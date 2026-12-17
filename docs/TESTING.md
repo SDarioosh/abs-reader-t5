@@ -184,7 +184,7 @@ the tasks' stack high-water marks) for the leak check.
 | `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |
 | `drm_book` | a DRM-marked EPUB downloads and is refused with the converter's reason, not an SD card error |
 | `leave_during_download` | leaving the book screen mid-download and opening it again shows the download, and only one download runs |
-| `reader_edges` | before the first page stays; the end asks once; Go to 0 % and 100 % |
+| `reader_edges` | before the first page stays; the empty chapter is skipped both ways; the end asks once; Go to 0 % and 100 % |
 | `text_extremes` | every text setting at both ends and back: after each relayout the page still starts at or before the first word |
 | `token_refresh` | a 401 on an expired access token: one `/auth/refresh`, the call retried |
 | `offline_then_sync` | Sync with the server gone says so; the position lands after it is back |

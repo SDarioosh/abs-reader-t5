@@ -402,6 +402,7 @@ class Scenarios(walk.Walk):
         self.shot("end-dialog")
         self.check(end, "no end of book after 80 turns")
         spines = sorted({p.split(":")[0] for p in pages})
+        self.check("1" not in spines, "the empty chapter got a page")
         self.tap(STAY, quiet=2)                          # Not now
         m = e.mark()
         self.poke(walk.NEXT)                             # the end again: no second dialog
@@ -427,7 +428,7 @@ class Scenarios(walk.Walk):
             if back[-1].startswith("0:"):
                 break
         bs = [b.split(":")[0] for b in back]
-        self.check(bs and bs[-1] == "0",
+        self.check(bs and bs[-1] == "0" and "1" not in bs,
                    f"going back from the end: chapters {sorted(set(bs))}")
         # mid-book again for the next scenarios
         self.tap(walk.MENU)

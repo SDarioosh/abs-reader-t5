@@ -141,7 +141,6 @@ const rd_chapter_t *rd_book_chapter(rd_book_t *b, int spine);
 const char *rd_book_cache_dir(const rd_book_t *b);
 /* Cumulative text offset of each block in a spine item (n = block count), from book.idx. */
 const uint32_t *rd_book_block_starts(const rd_book_t *b, int spine, int *n);
-bool rd_book_spine_linear(const rd_book_t *b, int spine);
 /* Block of spine item `spine` at overall progress 0..1, clamped into that item. */
 int rd_book_block_at_progress_in(rd_book_t *b, int spine, double progress);
 
