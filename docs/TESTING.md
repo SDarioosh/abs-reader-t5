@@ -178,6 +178,7 @@ the tasks' stack high-water marks) for the leak check.
 |---|---|
 | `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in; the library config.json names opens, not the account's default |
 | `paging` | 61 items: the second chunk loads while paging, the last page, a swipe past it does nothing |
+| `sort_spam` | Sort tapped twice while the first list is still loading (slow server): the list ends in the order the label says |
 | `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
 | `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
 | `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |

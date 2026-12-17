@@ -639,6 +639,7 @@ static void run(const rd_job_t *j)
         return;
     }
     r->kind = j->kind;
+    r->tag = j->tag;
     snprintf(r->id, sizeof(r->id), "%s", j->id);
     s_cancel = false;
     s_long = j->kind == RD_JOB_DOWNLOAD || j->kind == RD_JOB_CONVERT;

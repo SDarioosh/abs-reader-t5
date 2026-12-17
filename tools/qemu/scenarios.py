@@ -234,6 +234,30 @@ class Scenarios(walk.Walk):
             self.act("swipe down", quiet=2)
         return f"{n} items: chunk 2 fetched, {pages + 1} pages"
 
+    def sc_sort_spam(self):
+        """Sort tapped twice while the first answer is still on its way (slow server)."""
+        e = self.e
+        rule = self.proxy.add("GET", r"/api/libraries/.*/items", "delay", arg=4)
+        m = e.mark()
+        e.cmd(f"tap {SORT[0]} {SORT[1]}")
+        time.sleep(1.0)
+        e.cmd(f"tap {SORT[0]} {SORT[1]}")       # title -> author -> added
+        time.sleep(12)
+        e.settle(4, 60)
+        rule.count = 0
+        self.shot("after-two-sorts")
+        acc = self.log_since(m, r"library: items \d+ of \d+ \(sort")
+        sorts = [int(re.search(r"sort (\d)", x).group(1)) for x in acc]
+        reqs = self.proxy.requests(path=r"/api/libraries/.*/items")
+        last = reqs[-1][2]
+        # back to title order for the rest
+        m2 = e.mark()
+        self.tap(SORT, wait=r"library: items \d+ of \d+", timeout=60)
+        self.check(acc, "the list never loaded after the sort taps (stuck on Loading)")
+        self.check("addedAt" in last or "sort=addedAt" in last,
+                   f"the last list request isn't sorted by date added: {last}")
+        return f"lists accepted with sort {sorts}; last request {last.split('?')[1][:60]}"
+
     def sc_server_errors(self):
         """500, garbage JSON and a dropped connection on Refresh; then a clean Refresh."""
         e = self.e
@@ -582,6 +606,7 @@ class Scenarios(walk.Walk):
         names = [
             "down_at_boot",
             "paging",
+            "sort_spam",
             "server_errors",
             "detail_edge",
             "chunked",

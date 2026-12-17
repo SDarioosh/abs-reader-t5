@@ -57,6 +57,10 @@ static struct {
     abs_library_t libs[MAX_LIBS];
     int nlibs;
     bool libs_loaded, loading, want_sync;
+    /* The list's generation: a new sort, library or refresh starts a new one, and answers to
+     * requests of an older one are dropped without holding up the new request. */
+    uint32_t gen, loading_gen;
+    rd_job_kind_t loading_kind;
     char lib_id[ABS_ID_LEN], lib_name[96];
     abs_item_t *items;
     int nitems, total, cap;
@@ -194,15 +198,34 @@ static bool online(void)
 
 static void request_chunk(int chunk)
 {
-    if (L.loading || !online() || !L.lib_id[0]) {
+    if ((L.loading && L.loading_gen == L.gen) || !online() || !L.lib_id[0]) {
         return;
     }
     rd_job_t j = {.kind = RD_JOB_ITEMS, .page = chunk, .limit = CHUNK, .sort = rd_app()->prefs.sort,
-                  .desc = rd_app()->prefs.sort == ABS_SORT_ADDED};
+                  .desc = rd_app()->prefs.sort == ABS_SORT_ADDED, .tag = L.gen};
     snprintf(j.id, sizeof(j.id), "%s", L.lib_id);
     if (rd_net_submit(&j)) {
         L.loading = true;
+        L.loading_gen = L.gen;
+        L.loading_kind = RD_JOB_ITEMS;
     }
+}
+
+/* The answer to the request that `loading` stands for has come. */
+static void loading_done(const rd_job_result_t *r)
+{
+    if (L.loading && L.loading_gen == r->tag && L.loading_kind == r->kind) {
+        L.loading = false;
+    }
+}
+
+/* The list starts again (sort, library, refresh): what is on its way is for the old one. */
+static void new_list(void)
+{
+    L.gen++;
+    L.nitems = 0;
+    L.total = 0;
+    L.page[0] = 0;
 }
 
 static void refresh_server(void)
@@ -211,14 +234,14 @@ static void refresh_server(void)
         return;
     }
     L.err[0] = '\0';
-    L.nitems = 0;
-    L.total = 0;
-    L.page[0] = 0;
+    new_list();
     covers_page_changed();
     if (!L.libs_loaded) {
-        const rd_job_t j = {.kind = RD_JOB_LIBRARIES};
+        const rd_job_t j = {.kind = RD_JOB_LIBRARIES, .tag = L.gen};
         if (rd_net_submit(&j)) {
             L.loading = true;
+            L.loading_gen = L.gen;
+            L.loading_kind = RD_JOB_LIBRARIES;
         }
     } else {
         request_chunk(0);
@@ -557,9 +580,22 @@ static void lib_job(const rd_job_result_t *r)
         }
         return;
     }
+    if ((r->kind == RD_JOB_LIBRARIES || r->kind == RD_JOB_ITEMS) && r->tag != L.gen) {
+        /* for a list that was replaced meanwhile: its own request may still be wanted */
+        loading_done(r);
+        if (r->kind == RD_JOB_ITEMS || r->err != ABS_OK) {
+            if (L.libs_loaded && L.nitems == 0) {
+                request_chunk(0);
+            }
+            if (ui_top() == &ui_library_screen) {
+                ui_invalidate();
+            }
+            return;
+        }
+    }
     switch (r->kind) {
     case RD_JOB_LIBRARIES:
-        L.loading = false;
+        loading_done(r);
         if (r->err != ABS_OK) {
             snprintf(L.err, sizeof(L.err), "%s: %s", abs_err_str((abs_err_t)r->err), r->detail);
             break;
@@ -572,10 +608,12 @@ static void lib_job(const rd_job_result_t *r)
         }
         L.libs_loaded = true;
         choose_library();
-        request_chunk(0);
+        if (L.nitems == 0) {
+            request_chunk(0);
+        }
         break;
     case RD_JOB_ITEMS:
-        L.loading = false;
+        loading_done(r);
         if (r->err != ABS_OK) {
             snprintf(L.err, sizeof(L.err), "%s: %s", abs_err_str((abs_err_t)r->err), r->detail);
             break;
@@ -681,10 +719,8 @@ static void pick_hit(int id, int arg, bool lng)
     snprintf(L.lib_id, sizeof(L.lib_id), "%s", L.libs[arg].id);
     snprintf(L.lib_name, sizeof(L.lib_name), "%s", L.libs[arg].name);
     rd_settings_set_str("lib_id", L.lib_id);
-    L.nitems = 0;
-    L.total = 0;
-    L.page[0] = 0;
-    L.loading = false;
+    new_list();
+    covers_page_changed();
     request_chunk(0);
     ui_pop();
 }

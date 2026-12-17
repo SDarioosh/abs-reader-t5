@@ -46,6 +46,7 @@ typedef struct {
                               * (the caller does when rd_net_submit returns false) */
     int nids;
     uint32_t seq;         /* set by rd_net_submit */
+    uint32_t tag;         /* the caller's, copied to the result (which request it answers) */
 } rd_job_t;
 
 typedef struct {
@@ -54,6 +55,7 @@ typedef struct {
     char detail[160];     /* one line for the screen when err != ABS_OK */
     char id[ABS_ID_LEN];
     int count, total, page;
+    uint32_t tag;         /* the job's tag */
     abs_library_t *libs;  /* LIBRARIES (count) */
     abs_item_t *items;    /* ITEMS (count of total) */
     bool changed;         /* PULL / SYNC_BOOK: the server has another, newer position */
