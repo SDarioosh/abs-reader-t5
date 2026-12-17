@@ -87,7 +87,11 @@ static void draw_bar(void)
 
 static void det_draw(void)
 {
-    ui_header("Book", D.on_card ? "On the SD card" : "On the server");
+    /* A download in progress may already have made the book's folder: say what is happening. */
+    ui_header("Book", D.busy && D.phase == 1 ? "Downloading"
+                      : D.busy && D.phase == 2 ? "Preparing"
+                      : D.on_card              ? "On the SD card"
+                                               : "On the server");
     ui_cover_draw(D.it.id, RD_COVER_DETAIL, COVER_BOX);
     int y = TOP + 50;
     y = TOP + 20 + gfx_wrap(BIG, COL_X, y, COL_W, D.it.title, GFX_INK, 0, 4) * gfx_line(BIG);
