@@ -528,7 +528,8 @@ static void job_push(const rd_job_t *j, rd_job_result_t *r)
         set_last_sync("push failed");
         return;
     }
-    set_last_sync("pushed the open book");
+    /* Also runs for a closed book (pushed on close, marked finished on the detail screen). */
+    set_last_sync("progress pushed");
     r->err = ABS_OK;
 }
 
