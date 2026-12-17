@@ -418,6 +418,7 @@ static void turn(int dir)
     }
     R.turns++;
     record_position(false);
+    ESP_LOGI(TAG, "page %d:%d of %d", R.spine, R.page, R.pages.npages);
     ui_invalidate_page();
 }
 
@@ -675,6 +676,10 @@ void ui_reader_relayout(void)
     if (!go_to(pos)) {
         snprintf(R.err, sizeof(R.err), "This book has no text to show.");
         R.ready = false;
+    } else {
+        const rd_pos_t now = cur_pos();
+        ESP_LOGI(TAG, "relayout: %d:%d:%u now on the page from %d:%d:%u", pos.spine, pos.block,
+                 (unsigned)pos.offset, now.spine, now.block, (unsigned)now.offset);
     }
     back_to_reader();
     ui_invalidate_clean();

@@ -314,6 +314,7 @@ static void det_job(const rd_job_result_t *r)
         } else {
             snprintf(D.msg, sizeof(D.msg), "%s: %s", abs_err_str((abs_err_t)r->err), r->detail);
         }
+        ESP_LOGI(TAG, "%s result: %s", D.it.id, D.msg);
     } else if (r->kind == RD_JOB_MARK_REMOTE) {
         if (r->err != ABS_OK) {
             ui_toast("Not changed: %s", abs_err_str((abs_err_t)r->err));
@@ -354,6 +355,7 @@ void ui_detail_open(const abs_item_t *item)
     memset(&D, 0, sizeof(D));
     D.it = *item;
     look_at_card();
+    ESP_LOGI(TAG, "%s: %s", D.it.id, D.busy ? "downloading" : D.on_card ? "on the card" : "on the server");
     ui_push(&ui_detail_screen_def);
     request_cover();
 }

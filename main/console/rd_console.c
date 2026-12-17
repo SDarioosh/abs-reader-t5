@@ -12,9 +12,12 @@
 #include <unistd.h>
 
 #include "esp_console.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_crc.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mbedtls/base64.h"
 #include "rd_app.h"
 #include "rd_board.h"
@@ -290,6 +293,29 @@ static int cmd_sleep(int argc, char **argv)
     return 0;
 }
 
+static int cmd_heap(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    printf("heap: internal free %u min %u largest %u, psram free %u min %u largest %u\n",
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    static const char *const tasks[] = {"ui", "net", "touch", "buttons"};
+    printf("stack left:");
+    for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); i++) {
+        TaskHandle_t t = xTaskGetHandle(tasks[i]);
+        if (t) {
+            printf(" %s %u", tasks[i], (unsigned)uxTaskGetStackHighWaterMark(t));
+        }
+    }
+    printf(" bytes\n");
+    return 0;
+}
+
 static int cmd_reboot(int argc, char **argv)
 {
     (void)argc;
@@ -340,6 +366,7 @@ void rd_console_start(void)
     reg("batt", "Battery gauge", cmd_batt);
     reg("light", "light [0-100]: front light level", cmd_light);
     reg("sleep", "Deep sleep now (BOOT wakes)", cmd_sleep);
+    reg("heap", "Free heap (internal, PSRAM) and the tasks' stack high-water marks", cmd_heap);
     reg("reboot", "Restart", cmd_reboot);
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 }

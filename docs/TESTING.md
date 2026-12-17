@@ -153,3 +153,39 @@ Not covered by the emulator, so still checked on the T5: the Wi-Fi radio and its
 saving, the SD card over SPI, the panel's waveforms, refresh timing and ghosting, the GT911
 touch driver and gestures, PCA9535 buttons, the I2C chips, light sleep, real deep sleep and
 the EXT0 wake, the front light, SNTP, and HTTPS to a real server.
+
+### Emulator scenarios: faults and edge cases
+
+```sh
+python3 tools/qemu/scenarios.py --out /tmp/scen     # build, flash, server, all scenarios, tear down
+python3 tools/qemu/scenarios.py --no-build --only sort_spam,chunked
+```
+
+`scenarios.py` reuses `walk.py`'s set-up, but the device reaches the server through
+`tools/qemu/faultproxy.py` (port 13379), which can drop the connection, answer 401/500 or
+garbage, delay an answer, cut a download short (with its real `Content-Length`, or chunked
+before the last chunk) or send it chunked. The server has 61 items: walk.py's three books,
+one with no cover and awkward chapters under a title with accents, CJK and an emoji (an empty
+chapter, one long paragraph with a 420-letter word and a long URL, a table, nested lists,
+non-Latin text; `abs_live_epub.py --edge`), one with a very long title and author, a
+PDF and 55 small fillers. `config.json` carries an unknown field. Every scenario saves its screens as `<scenario>-<what>.png`; one failing
+doesn't stop the others. The console has a `heap` command (free internal RAM and PSRAM,
+the tasks' stack high-water marks) for the leak check.
+
+| Scenario | Checks |
+|---|---|
+| `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in |
+| `paging` | 61 items: the second chunk loads while paging, the last page, a swipe past it does nothing |
+| `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
+| `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
+| `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |
+| `reader_edges` | before the first page stays; the end asks once; Go to 0 % and 100 % |
+| `text_extremes` | every text setting at both ends and back: after each relayout the page still starts at or before the first word |
+| `token_refresh` | a 401 on an expired access token: one `/auth/refresh`, the call retried |
+| `offline_then_sync` | Sync with the server gone says so; the position lands after it is back |
+| `server_conflicts` | marked finished on the server: the device asks, Stay pushes its page; progress deleted on the server: pushed again |
+| `heap` | free internal RAM and PSRAM over three rounds of page turns and syncs: no steady loss |
+| `sleep_cycles` | three sleep/wake cycles in the reader: the same page each time |
+| `sleep_during_download` | sleep while a download runs: no `.part` left |
+| `delete_last_then_sleep` | the last read book deleted: the Asleep screen falls back to text |
+| `token_dead` | tokens revoked (refresh rejected): signed out with a message |

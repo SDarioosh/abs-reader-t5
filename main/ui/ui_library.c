@@ -603,6 +603,7 @@ static void lib_job(const rd_job_result_t *r)
         }
         L.total = r->total;
         L.err[0] = '\0';
+        ESP_LOGI(TAG, "items %d of %d (sort %d)", L.nitems, L.total, rd_app()->prefs.sort);
         break;
     case RD_JOB_SYNC_ALL:
         if (r->err == ABS_OK) {
