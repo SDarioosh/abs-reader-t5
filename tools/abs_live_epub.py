@@ -1,36 +1,48 @@
 #!/usr/bin/env python3
 """Writes a tiny 3-chapter EPUB (fictional test text) for the live ABS test.
 
-usage: abs_live_epub.py OUT.epub [TITLE] [AUTHOR] [--grey]
+usage: abs_live_epub.py OUT.epub [TITLE] [AUTHOR] [--grey] [--jpeg] [--style=N]
 The mimetype entry is stored first and uncompressed, as the EPUB container spec requires.
 The book has a generated 600 x 900 PNG cover (a gradient, stripes and a disc; drawn here,
 no image library needed), marked both the EPUB 3 way (properties="cover-image") and the
 EPUB 2 way (<meta name="cover">), so Audiobookshelf extracts it when it scans the book.
---grey makes the cover a one-channel greyscale PNG.
+--grey makes the cover a one-channel greyscale PNG. --jpeg stores the cover as a baseline
+JPEG instead (needs Pillow): Audiobookshelf then serves 4:2:0 covers, which the T5 decodes
+with the ROM decoder, while a PNG source takes its fallback decoder. --style=1 or 2 draws
+the cover in other colours with the disc moved, so several test books look different.
 """
 import struct
 import sys
+import uuid
 import zipfile
 import zlib
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 grey = "--grey" in sys.argv[1:]
+jpeg = "--jpeg" in sys.argv[1:]
+style = next((int(a.split("=", 1)[1]) for a in sys.argv[1:] if a.startswith("--style=")), 0)
 out = args[0]
 title = args[1] if len(args) > 1 else "Lantern Test Book"
 author = args[2] if len(args) > 2 else "Test Author"
 
 
-def cover_png(w=600, h=900, grey=False):
+def cover_rows(w=600, h=900, grey=False, style=0):
     """A test cover: a dark-to-light gradient, diagonal stripes at the top and a lit disc."""
     rows = []
+    disc_x = (w // 2, w // 3, 2 * w // 3)[style % 3]
+    disc_y = (int(h * 0.55), int(h * 0.4), int(h * 0.7))[style % 3]
     for y in range(h):
-        row = bytearray([0])  # filter type None
+        row = bytearray()
         for x in range(w):
             t = y / (h - 1)
             r, g, b = int(20 + 200 * t), int(40 + 120 * t), int(90 + 60 * (1 - t))
-            if y < 160 and ((x + y) // 24) % 2 == 0:
+            if style % 3 == 1:
+                r, g, b = b, r, g
+            elif style % 3 == 2:
+                r, g, b = g, b // 2, r
+            if y < 160 and ((x + (y if style % 2 == 0 else -y)) // 24) % 2 == 0:
                 r, g, b = 240, 200, 60
-            dx, dy = x - w // 2, y - int(h * 0.55)
+            dx, dy = x - disc_x, y - disc_y
             if dx * dx + dy * dy < 150 * 150:
                 r, g, b = 250, 235, 180
             if grey:
@@ -38,6 +50,22 @@ def cover_png(w=600, h=900, grey=False):
             else:
                 row += bytes((r, g, b))
         rows.append(bytes(row))
+    return rows
+
+
+def cover_jpeg(w=600, h=900, grey=False, style=0):
+    import io
+
+    from PIL import Image  # only for --jpeg
+
+    img = Image.frombytes("L" if grey else "RGB", (w, h), b"".join(cover_rows(w, h, grey, style)))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90)  # baseline, 4:2:0
+    return buf.getvalue()
+
+
+def cover_png(w=600, h=900, grey=False, style=0):
+    rows = [b"\0" + r for r in cover_rows(w, h, grey, style)]  # filter type None
 
     def chunk(kind, data):
         c = kind + data
@@ -65,10 +93,11 @@ for n in range(1, 4):
 {paras}
 </body></html>""")
 
+cover_name, cover_type = ("cover.jpg", "image/jpeg") if jpeg else ("cover.png", "image/png")
 opf = f"""<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="uid">urn:uuid:5d8a3c2e-0000-4000-8000-abcdefabcdef</dc:identifier>
+    <dc:identifier id="uid">urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, "abs-reader-test/" + title)}</dc:identifier>
     <dc:title>{title}</dc:title>
     <dc:creator>{author}</dc:creator>
     <dc:language>en</dc:language>
@@ -76,7 +105,7 @@ opf = f"""<?xml version="1.0" encoding="UTF-8"?>
     <meta name="cover" content="cover-img"/>
   </metadata>
   <manifest>
-    <item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="cover-img" href="{cover_name}" media-type="{cover_type}" properties="cover-image"/>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
     <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
@@ -100,4 +129,5 @@ with zipfile.ZipFile(out, "w") as z:
     z.writestr("OEBPS/nav.xhtml", nav, compress_type=zipfile.ZIP_DEFLATED)
     for n, ch in enumerate(chapters, 1):
         z.writestr(f"OEBPS/ch{n}.xhtml", ch, compress_type=zipfile.ZIP_DEFLATED)
-    z.writestr("OEBPS/cover.png", cover_png(grey=grey), compress_type=zipfile.ZIP_STORED)
+    cover = cover_jpeg(grey=grey, style=style) if jpeg else cover_png(grey=grey, style=style)
+    z.writestr("OEBPS/" + cover_name, cover, compress_type=zipfile.ZIP_STORED)

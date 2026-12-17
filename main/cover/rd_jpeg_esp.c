@@ -120,11 +120,14 @@ int rd_jpeg_decode_grey(const uint8_t *jpg, size_t len, int box_w, int box_h, rd
     if (rd_jpeg_rom_compatible(&info)) {
         const int r = decode_rom(jpg, len, box_w, box_h, out);
         if (r == RD_JPEG_OK || r == RD_JPEG_E_NOMEM) {
+            ESP_LOGD(TAG, "%dx%d JPEG: ROM decoder: %s", info.width, info.height, rd_jpeg_err_str(r));
             return r;
         }
         ESP_LOGI(TAG, "ROM decoder refused a %dx%d JPEG (%s); trying the built-in one", info.width,
                  info.height, rd_jpeg_err_str(r));
     }
 #endif
-    return rd_jpeg_decode_builtin(jpg, len, box_w, box_h, out);
+    const int r = rd_jpeg_decode_builtin(jpg, len, box_w, box_h, out);
+    ESP_LOGD(TAG, "%dx%d JPEG: built-in decoder: %s", info.width, info.height, rd_jpeg_err_str(r));
+    return r;
 }
