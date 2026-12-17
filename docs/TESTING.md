@@ -168,13 +168,15 @@ before the last chunk) or send it chunked. The server has 61 items: walk.py's th
 one with no cover and awkward chapters under a title with accents, CJK and an emoji (an empty
 chapter, one long paragraph with a 420-letter word and a long URL, a table, nested lists,
 non-Latin text; `abs_live_epub.py --edge`), one with a very long title and author, a
-PDF and 55 small fillers. `config.json` carries an unknown field. Every scenario saves its screens as `<scenario>-<what>.png`; one failing
+PDF and 55 small fillers, in a "Books" library behind an empty
+"Audio" library that is the account's default. `config.json` names "Books" and carries an
+unknown field. Every scenario saves its screens as `<scenario>-<what>.png`; one failing
 doesn't stop the others. The console has a `heap` command (free internal RAM and PSRAM,
 the tasks' stack high-water marks) for the leak check.
 
 | Scenario | Checks |
 |---|---|
-| `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in |
+| `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in; the library config.json names opens, not the account's default |
 | `paging` | 61 items: the second chunk loads while paging, the last page, a swipe past it does nothing |
 | `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
 | `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |

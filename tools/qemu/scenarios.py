@@ -86,6 +86,17 @@ class Scenarios(walk.Walk):
         lib = next(x for x in walk.api("GET", "/api/libraries", self.token)["libraries"]
                    if x["name"] == "Books")
         self.lib = lib["id"]
+        # An empty "Audio" library ahead of "Books": the account's default library is then
+        # not the one config.json names ("library": "Books"), which must still open first.
+        os.makedirs(os.path.join(data, "metadata", "audio-empty"), exist_ok=True)
+        audio = walk.api("POST", "/api/libraries", self.token,
+                         {"name": "Audio", "mediaType": "book",
+                          "folders": [{"fullPath": "/metadata/audio-empty"}]})["id"]
+        walk.api("POST", "/api/libraries/order", self.token,
+                 [{"id": audio, "newOrder": 1}, {"id": self.lib, "newOrder": 2}])
+        default = walk.api("POST", "/login", body={"username": walk.ABS_USER,
+                                                    "password": walk.ABS_PASSWORD})["userDefaultLibraryId"]
+        print(f"default library: {'Audio' if default == audio else default}", flush=True)
         want = len(walk.BOOKS) + len(EXTRA) + len(FILLERS) + 1
         for _ in range(90):
             res = walk.api("GET", f"/api/libraries/{self.lib}/items?limit=200", self.token)["results"]

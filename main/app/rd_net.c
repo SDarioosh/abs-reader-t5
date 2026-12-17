@@ -217,9 +217,11 @@ static void job_sign_in(rd_job_result_t *r)
     }
     rd_app_set_signed_in(user_id);
     ESP_LOGI(TAG, "signed in to ABS %s", ver);
+    /* The account's default library opens first, unless config.json names one ("library"):
+     * the library list picks that by name (README). */
     char cur[ABS_ID_LEN];
     rd_settings_get_str("lib_id", cur, sizeof(cur));
-    if (!cur[0] && lib[0]) {
+    if (!cur[0] && lib[0] && !a->cfg.library[0]) {
         rd_settings_set_str("lib_id", lib);
     }
     /* Don't leave the password on a removable card (docs/DESIGN.md). */
