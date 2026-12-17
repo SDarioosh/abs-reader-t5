@@ -113,6 +113,26 @@ void rd_app_files_unlock(void);
 /* books/<id>/... paths */
 void rd_app_book_path(const char *item_id, const char *leaf, char *out, size_t len);
 
+/* ---- cover art (docs/DESIGN.md "Cover art"; files in rd_cover.h's .rdc format) ---------- */
+
+typedef enum {
+    RD_COVER_THUMB,  /* covers/<id>-t.rdc: the library row's thumbnail */
+    RD_COVER_DETAIL, /* covers/<id>-d.rdc: the book screen's cover */
+    RD_COVER_SLEEP,  /* books/<id>/sleep.rdc: the Asleep screen (downloaded books only) */
+} rd_cover_kind_t;
+
+/* The boxes the renditions are fitted into (aspect kept), and the widths asked of ABS. */
+#define RD_THUMB_W 48
+#define RD_THUMB_H 72
+#define RD_DETAIL_COVER_W 200
+#define RD_DETAIL_COVER_H 300
+#define RD_SLEEP_COVER_W 540 /* the whole portrait screen */
+#define RD_SLEEP_COVER_H 960
+#define RD_THUMB_REQ_W 96    /* GET /api/items/:id/cover?width=96&format=jpeg */
+#define RD_COVER_REQ_W 540   /* detail + sleep images from one download */
+
+void rd_app_cover_path(const char *item_id, rd_cover_kind_t kind, char *out, size_t len);
+
 /* ---- input activity and the front light (Athena's rules) -------------------------------- */
 
 #define RD_LIGHT_IDLE_MS 60000

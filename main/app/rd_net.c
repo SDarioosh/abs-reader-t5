@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "cJSON.h"
 #include "esp_log.h"
@@ -13,6 +14,7 @@
 #include "freertos/task.h"
 #include "rd_app.h"
 #include "rd_book.h"
+#include "rd_cover.h"
 #include "rd_http_esp.h"
 #include "rd_sd.h"
 #include "rd_wifi.h"
@@ -25,6 +27,9 @@ static const char *TAG = "net";
 #define DEFAULT_WIFI_MS 20000
 #define MAX_LIBS 16
 #define PROGRESS_EVERY_MS 600
+/* Covers are a nicety: a short wait for Wi-Fi, and no retry of a known miss. */
+#define COVER_WIFI_MS 8000
+#define NOCOVER_N 256
 
 static QueueHandle_t s_q;
 static volatile bool s_running, s_long, s_cancel;
@@ -33,14 +38,52 @@ static rd_push_log_t s_log;
 static char s_log_item[ABS_ID_LEN];
 static char s_last_sync[96] = "not yet";
 static int64_t s_last_progress_ms;
+/* Hashes of item ids whose cover the server doesn't have (or sent one we can't decode). */
+static volatile uint32_t s_nocover[NOCOVER_N];
+static unsigned s_nocover_next;
+static volatile uint32_t s_covers_submitted, s_covers_stop;
+
+static abs_err_t cover_big(const char *id);
 
 const char *rd_job_name(rd_job_kind_t k)
 {
     static const char *const names[RD_JOB_COUNT] = {
         "sign-in", "libraries", "items", "sync all", "download", "convert", "push", "pull",
-        "sync book", "mark",
+        "sync book", "mark", "covers", "cover",
     };
     return (unsigned)k < RD_JOB_COUNT ? names[k] : "?";
+}
+
+static uint32_t id_hash(const char *s)
+{
+    uint32_t h = 2166136261u; /* FNV-1a */
+    while (*s) {
+        h = (h ^ (uint8_t)*s++) * 16777619u;
+    }
+    return h | 1; /* 0 marks an empty slot */
+}
+
+bool rd_net_no_cover(const char *item_id)
+{
+    const uint32_t h = id_hash(item_id);
+    for (int i = 0; i < NOCOVER_N; i++) {
+        if (s_nocover[i] == h) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void nocover_add(const char *item_id)
+{
+    if (!rd_net_no_cover(item_id)) {
+        s_nocover[s_nocover_next++ % NOCOVER_N] = id_hash(item_id);
+    }
+}
+
+void rd_net_covers_abandon(void)
+{
+    s_covers_stop = s_covers_submitted;
 }
 
 void rd_job_result_free(rd_job_result_t *r)
@@ -307,9 +350,137 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r)
         return;
     }
     write_meta(&j->item, dir);
+    /* The covers (book screen, Asleep screen, thumbnail) while Wi-Fi is up: a failure only
+     * means the placeholder, and the next open or sync tries again. */
+    cover_big(j->id);
     /* Converted right away, still holding the CPU at full speed (the Wi-Fi hold); the
      * radio idles and goes off 30 s after the job. */
     convert(RD_JOB_DOWNLOAD, j->id, r);
+}
+
+/* ---- covers (docs/DESIGN.md "Cover art") ---- */
+
+/* GET the cover as a JPEG width px wide into covers/<id>.jpg, render the targets from it,
+ * delete the JPEG. Wi-Fi held, client prepared. ABS_ERR_NOT_FOUND: no cover on the server;
+ * ABS_ERR_PARSE: a JPEG we can't decode (progressive): both remembered for the session. */
+static abs_err_t cover_fetch(const char *id, int width, const rd_cover_target_t *t, int n)
+{
+    char jpg[200];
+    snprintf(jpg, sizeof(jpg), "%s/%s.jpg", RD_SD_COVERS_DIR, id);
+    rd_fs_mkdirs(RD_SD_COVERS_DIR);
+    const int64_t t0 = mono_ms();
+    abs_err_t e = abs_download_cover(&s_client, id, width, jpg);
+    if (e != ABS_OK) {
+        if (e == ABS_ERR_NOT_FOUND) {
+            nocover_add(id);
+        }
+        unlink(jpg);
+        return e;
+    }
+    const int64_t t1 = mono_ms();
+    const int ce = rd_cover_make_file(jpg, t, n);
+    unlink(jpg);
+    if (ce != RD_COVER_OK) {
+        ESP_LOGW(TAG, "cover %s: %s", id, rd_cover_err_str(ce));
+        if (ce != RD_COVER_E_IO && ce != RD_JPEG_E_NOMEM) {
+            nocover_add(id);
+        }
+        return ce == RD_COVER_E_IO ? ABS_ERR_STORAGE : ce == RD_JPEG_E_NOMEM ? ABS_ERR_NOMEM : ABS_ERR_PARSE;
+    }
+    ESP_LOGI(TAG, "cover %s (%d px): fetched in %lld ms, %d image(s) made in %lld ms", id, width,
+             (long long)(t1 - t0), n, (long long)(mono_ms() - t1));
+    return ABS_OK;
+}
+
+/* The big renditions of one book from a single 540 px download: the book screen's image, the
+ * Asleep image when the book is on the card, the thumbnail when it's missing. */
+static abs_err_t cover_big(const char *id)
+{
+    char detail[200], sleep[200], thumb[200], epub[200];
+    rd_app_cover_path(id, RD_COVER_DETAIL, detail, sizeof(detail));
+    rd_app_cover_path(id, RD_COVER_SLEEP, sleep, sizeof(sleep));
+    rd_app_cover_path(id, RD_COVER_THUMB, thumb, sizeof(thumb));
+    rd_app_book_path(id, "book.epub", epub, sizeof(epub));
+    rd_cover_target_t t[3];
+    int n = 0;
+    t[n++] = (rd_cover_target_t){detail, RD_DETAIL_COVER_W, RD_DETAIL_COVER_H};
+    if (rd_fs_exists(epub)) {
+        t[n++] = (rd_cover_target_t){sleep, RD_SLEEP_COVER_W, RD_SLEEP_COVER_H};
+    }
+    if (!rd_fs_exists(thumb)) {
+        t[n++] = (rd_cover_target_t){thumb, RD_THUMB_W, RD_THUMB_H};
+    }
+    return cover_fetch(id, RD_COVER_REQ_W, t, n);
+}
+
+/* A downloaded book without its Asleep image (downloaded before covers existed, or the
+ * server was slow then): make it while Wi-Fi is up anyway. */
+static void ensure_sleep_cover(const char *id)
+{
+    char path[200];
+    rd_app_cover_path(id, RD_COVER_SLEEP, path, sizeof(path));
+    if (!id[0] || rd_fs_exists(path) || rd_net_no_cover(id)) {
+        return;
+    }
+    rd_app_book_path(id, "book.epub", path, sizeof(path));
+    if (rd_fs_exists(path)) {
+        cover_big(id);
+    }
+}
+
+static bool cover_online(bool *held)
+{
+    if (*held) {
+        return true;
+    }
+    if (!rd_app()->signed_in) {
+        return false;
+    }
+    *held = rd_wifi_acquire(COVER_WIFI_MS);
+    if (*held) {
+        client_prepare();
+    }
+    return *held;
+}
+
+static void job_covers(const rd_job_t *j, rd_job_result_t *r, bool *held)
+{
+    r->err = ABS_OK;
+    for (int i = 0; i < j->nids && j->ids; i++) {
+        if ((int32_t)(j->seq - s_covers_stop) <= 0) {
+            r->err = ABS_ERR_CANCELLED; /* the list moved on */
+            snprintf(r->detail, sizeof(r->detail), "cancelled");
+            return;
+        }
+        const char *id = j->ids[i];
+        char path[200];
+        rd_app_cover_path(id, RD_COVER_THUMB, path, sizeof(path));
+        if (!id[0] || rd_net_no_cover(id) || rd_fs_exists(path)) {
+            continue;
+        }
+        if (!cover_online(held)) {
+            r->err = rd_app()->signed_in ? ABS_ERR_NETWORK : ABS_ERR_UNAUTHORIZED;
+            snprintf(r->detail, sizeof(r->detail), "Wi-Fi: %s", rd_wifi_last_error());
+            return;
+        }
+        const rd_cover_target_t t = {path, RD_THUMB_W, RD_THUMB_H};
+        const abs_err_t e = cover_fetch(id, RD_THUMB_REQ_W, &t, 1);
+        if (e == ABS_OK) {
+            r->count++;
+        } else if (e != ABS_ERR_NOT_FOUND && e != ABS_ERR_PARSE && e != ABS_ERR_HTTP) {
+            fail(r, e, NULL); /* network, signed out, card: the rest would fail too */
+            return;
+        }
+    }
+}
+
+static void job_cover(const rd_job_t *j, rd_job_result_t *r)
+{
+    const abs_err_t e = cover_big(j->id);
+    if (e == ABS_OK) {
+        r->count = 1;
+    }
+    r->err = e;
 }
 
 static void reset_log_for(const char *item_id)
@@ -454,13 +625,14 @@ static void job_mark_remote(const rd_job_t *j, rd_job_result_t *r)
 
 static bool needs_wifi(rd_job_kind_t k)
 {
-    return k != RD_JOB_CONVERT;
+    return k != RD_JOB_CONVERT && k != RD_JOB_COVERS; /* COVERS: only when a cover is missing */
 }
 
 static void run(const rd_job_t *j)
 {
     rd_job_result_t *r = calloc(1, sizeof(*r));
     if (!r) {
+        free(j->ids);
         return;
     }
     r->kind = j->kind;
@@ -469,6 +641,7 @@ static void run(const rd_job_t *j)
     s_long = j->kind == RD_JOB_DOWNLOAD || j->kind == RD_JOB_CONVERT;
     const int64_t t0 = mono_ms();
     bool held = false;
+    char cover_after[ABS_ID_LEN] = ""; /* a book whose Asleep image to make after the result */
     if (needs_wifi(j->kind)) {
         if (!rd_app()->signed_in && j->kind != RD_JOB_SIGN_IN) {
             r->err = ABS_ERR_UNAUTHORIZED;
@@ -494,21 +667,36 @@ static void run(const rd_job_t *j)
     case RD_JOB_PULL: job_pull(j, r); break;
     case RD_JOB_SYNC_BOOK: job_sync_book(j, r); break;
     case RD_JOB_MARK_REMOTE: job_mark_remote(j, r); break;
+    case RD_JOB_COVERS: job_covers(j, r, &held); break;
+    case RD_JOB_COVER: job_cover(j, r); break;
     default: r->err = ABS_ERR_HTTP; break;
+    }
+    if (held && r->err == ABS_OK) {
+        /* Opening or syncing a book (and syncing the list, for the last read one) also makes
+         * a missing Asleep image, after the result is out so the reader doesn't wait. */
+        if (j->kind == RD_JOB_PULL || j->kind == RD_JOB_SYNC_BOOK) {
+            snprintf(cover_after, sizeof(cover_after), "%s", j->id);
+        } else if (j->kind == RD_JOB_SYNC_ALL) {
+            rd_settings_get_str("last_book", cover_after, sizeof(cover_after));
+        }
+    }
+done:
+    s_long = false;
+    ESP_LOGI(TAG, "%s %s: %s (%lld ms)", rd_job_name(j->kind), j->id,
+             r->err == ABS_OK ? "ok" : abs_err_str((abs_err_t)r->err), (long long)(mono_ms() - t0));
+    free(j->ids);
+    const rd_ev_t ev = {.type = RD_EV_JOB, .arg = j->kind, .arg2 = r->err, .data = r};
+    if (!rd_app_post(&ev)) {
+        rd_job_result_free(r);
+    }
+    if (cover_after[0]) {
+        ensure_sleep_cover(cover_after);
     }
     if (held) {
         rd_wifi_release();
     }
     /* Never let a token reach the log or the screen through the error text. */
     memset(&s_client.tokens, 0, sizeof(s_client.tokens));
-done:
-    s_long = false;
-    ESP_LOGI(TAG, "%s %s: %s (%lld ms)", rd_job_name(j->kind), j->id,
-             r->err == ABS_OK ? "ok" : abs_err_str((abs_err_t)r->err), (long long)(mono_ms() - t0));
-    const rd_ev_t ev = {.type = RD_EV_JOB, .arg = j->kind, .arg2 = r->err, .data = r};
-    if (!rd_app_post(&ev)) {
-        rd_job_result_free(r);
-    }
 }
 
 static void net_task(void *arg)
@@ -534,7 +722,11 @@ void rd_net_start(void)
 
 bool rd_net_submit(const rd_job_t *job)
 {
-    if (!s_q || xQueueSend(s_q, job, 0) != pdTRUE) {
+    rd_job_t j = *job;
+    if (j.kind == RD_JOB_COVERS) {
+        j.seq = ++s_covers_submitted; /* only the UI task submits */
+    }
+    if (!s_q || xQueueSend(s_q, &j, 0) != pdTRUE) {
         ESP_LOGW(TAG, "job queue full: %s dropped", rd_job_name(job->kind));
         return false;
     }

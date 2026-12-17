@@ -65,8 +65,13 @@ To sign in again later (another account, or the server signed you out and the pa
 no longer in the file): put `password` back into `config.json` and tap Retry, or restart.
 Changing `server` or `username` in the file signs the old session out automatically.
 
-The card holds everything else under `/abs-reader/books/<item id>/`: the EPUB, `meta.json`,
-the converted `cache/` and `progress.json` (the local position and sync state).
+The card holds everything else under `/abs-reader/`:
+
+- `books/<item id>/`: the EPUB, `meta.json`, the converted `cache/`, `progress.json` (the
+  local position and sync state) and `sleep.rdc` (the book's cover, ready for the sleep
+  screen).
+- `covers/`: the cover thumbnails of the library list (`<item id>-t.rdc`) and the larger
+  cover of the book screen (`<item id>-d.rdc`). Safe to delete; they are fetched again.
 
 ## Build
 
@@ -82,7 +87,8 @@ idf.py build
 No component registry access is needed: epdiy, cJSON and miniz's inflater are in
 `components/`.
 
-Host tests (sync, ABS client, config, book conversion and layout; plain CMake, no ESP-IDF):
+Host tests (sync, ABS client, config, book conversion and layout, cover art; plain CMake, no
+ESP-IDF; needs libpng, zlib, libjpeg and libcurl development packages):
 
 ```bash
 cmake -S test -B build-host && cmake --build build-host && ctest --test-dir build-host
@@ -110,12 +116,14 @@ A board that doesn't show up as a serial port: hold **BOOT**, tap **RST**, relea
 
 **Library.** Two tabs: *Library* (the server's ebooks, needs Wi-Fi) and *Downloaded* (what is
 on the card, works offline). Swipe up/down or use the arrows to page, swipe left/right to
-switch tabs. Each book shows its title, author and format; books on the card are marked
+switch tabs. Each book shows its cover, title, author and format; covers are fetched in the
+background while a page is shown and cached on the card (a plain frame stands in until one
+arrives, or when the book has none); books on the card are marked
 "On card" with their progress; non-EPUB books say "PDF: not supported" (or their format).
 *Sort* cycles title, author, date added. Tap the library name at the top to pick another
 library. *Refresh* reloads the list and syncs the positions of all downloaded books.
 
-**Book.** Tap a book: *Download* (a progress bar for the download, then for "preparing the
+**Book.** Tap a book: its cover, title and author, and *Download* (a progress bar for the download, then for "preparing the
 book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Mark unread*
 (also for books that aren't downloaded: then only the server is told).
 
@@ -128,7 +136,7 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 | tap the top strip or the centre, long press, swipe down | menu |
 | swipe left / right | next / previous page |
 | BOOT short | back to the library (position saved and pushed) |
-| BOOT held 1 s | deep sleep (the screen shows the book and "Asleep, press BOOT") |
+| BOOT held 1 s | deep sleep (the screen shows the book's cover) |
 | side button short | front light on / off |
 | side button held 1 s | clean refresh (clears ghosting) |
 
@@ -145,8 +153,12 @@ the page on screen.
 the screen does one clean refresh to clear ghosting. The side button held does one on demand.
 
 **Sleep.** After 10 minutes without a touch (adjustable) the reader saves, pushes the
-position if Wi-Fi connects within a few seconds, shows the book's title with "Asleep, press
-BOOT" and goes into deep sleep. BOOT wakes it on the same page.
+position if Wi-Fi connects within a few seconds and goes into deep sleep. The sleep screen
+shows the cover of the last book read, full screen with its aspect kept, and a strip with
+"Press BOOT to wake" and the battery; this works from the library too. The image is prepared
+when the book is downloaded (or at the next open or sync while online), so no Wi-Fi is
+needed at sleep time. Without a cover the screen shows the book's title with "Asleep, press
+BOOT" as before. BOOT wakes it on the same page.
 
 **Status** (from the library): Wi-Fi, server, the signed-in user, battery, SD card space,
 firmware version, rotation (*Turn 180*), front light level, clean refresh, the last sync,
@@ -173,7 +185,7 @@ Wi-Fi is only on while something needs the server and goes off 30 s later.
 any font size, but PDF would need a full rendering engine and fixed pages that are too small
 on a 4.7" screen, and comics (CBZ/CBR) are images. MOBI/AZW3 are not supported either.
 Those books are listed, marked as not supported. EPUBs with DRM cannot be read. Images
-inside books are shown as "[image]" for now.
+inside books are shown as "[image]" for now (only the cover is drawn).
 
 Each EPUB is converted once after download into a compact cache on the card (this takes
 seconds to a minute for a long book), so page turns don't parse XHTML.

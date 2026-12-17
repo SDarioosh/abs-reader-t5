@@ -17,6 +17,8 @@ extern "C" {
 #define RD_SD_MOUNT "/sdcard"
 #define RD_SD_APP_DIR RD_SD_MOUNT "/abs-reader"
 #define RD_SD_BOOKS_DIR RD_SD_APP_DIR "/books"
+/* Cover thumbnails and detail images of any book the library showed (rd_app_cover_path). */
+#define RD_SD_COVERS_DIR RD_SD_APP_DIR "/covers"
 #define RD_SD_CONFIG RD_SD_APP_DIR "/config.json"
 #define RD_SD_CA_PEM RD_SD_APP_DIR "/ca.pem"
 

@@ -120,6 +120,46 @@ not stay on a removable card. Nothing is hard-coded or committed.
 HTTPS uses the ESP-IDF certificate bundle; a self-signed server works by putting its CA (or
 the certificate itself) in `ca.pem`. Plain `http://` works for a LAN server.
 
+## Cover art
+
+Covers come from ABS's `GET /api/items/:id/cover?width=W&format=jpeg` (without `format=jpeg`
+ABS sends WebP). They are decoded once, at download or fetch time, into small ready-to-blit
+images on the SD card, so neither the list nor the sleep screen decodes a JPEG.
+
+**Pipeline** (`main/cover/`): probe the JPEG header, decode to 8-bit grey at the largest
+1/2/4/8 reduction that still covers the target box, stretch the tone (0.5 % black and white
+points, gamma 0.85, for the e-paper's flat mid-tones), resample with area averaging, then
+Floyd-Steinberg (serpentine) to the panel's 16 grey levels. Big buffers come from PSRAM.
+
+**Decoders.** The device uses the ESP32-S3's ROM TJpgDec when the probe says it can (baseline,
+three components, luma sampling 1x1, 2x1 or 2x2), with its built-in scaling. ABS resizes
+covers with ffmpeg, which keeps a PNG source's full chroma and writes every component with
+sampling 1x2; TJpgDec rejects that. So there is also a small built-in baseline decoder
+(`rd_jpeg.c`, luma only: it Huffman-decodes every block but transforms only Y), used for
+those files and whenever TJpgDec fails. JPEG-sourced covers come out 4:2:0 and take the ROM
+path. Progressive or 12-bit files are refused cleanly and the book keeps the placeholder;
+ABS's resize always writes baseline. Host tests use libjpeg behind the same
+`rd_jpeg_decode_grey()` and check the built-in decoder against it.
+
+**File format** (`.rdc`): a 12-byte header (`"RDC4"`, width and height as u16 little-endian,
+version 1, bits per pixel 4, two reserved bytes), then rows of `(w+1)/2` bytes in epdiy's
+nibble order (even x in the low nibble, 0xF white; an odd row's last nibble is 0xF). Written
+to `.tmp` and renamed.
+
+| File | Box | Made |
+|---|---|---|
+| `covers/<id>-t.rdc` | 48 x 72 | library rows, from a 96 px download, a page at a time |
+| `covers/<id>-d.rdc` | 200 x 300 | book screen, from a 540 px download |
+| `books/<id>/sleep.rdc` | 540 x 960 | at download, or the next open or sync while online |
+
+The library asks the net task for the shown page's missing thumbnails (`RD_JOB_COVERS`)
+after drawing it; paging abandons the job, a known miss (404, undecodable) is not asked
+again until restart, and the results arrive as one fast area update of the thumbnail column.
+Sleep reads `last_book` and draws its `sleep.rdc` centred with white bars (black if the
+cover's edges are dark), a strip with "Press BOOT to wake" and the battery when the bar is at
+least 44 px, and falls back to the text screen when there is no image. The sleep screen uses
+a clean (GC16) refresh.
+
 ## Module map
 
 ```
@@ -131,12 +171,13 @@ main/
   abs/                  ABS client (pure C over rd_http_ops_t), JSON models, config.json
   sync/                 progress store, merge rules, clock offset, sync engine
   book/                 zip + tinfl, OPF/NCX/nav, XHTML -> blocks converter, layout, render
-  ui/                   screens: setup, libraries, books, book detail, reader, menus
+  cover/                JPEG probe/decoders (ROM TJpgDec, built-in), grey/dither, .rdc files
+  ui/                   screens: setup, libraries, books, book detail, reader, menus, sleep
   fonts/                epdiy fonts (UI: Fira Sans; reading: Literata, Fira Sans)
-test/                   host tests (CMake + ctest, no ESP-IDF): abs, sync, book, layout
+test/                   host tests (CMake + ctest, no ESP-IDF): abs, sync, book, layout, cover
 tools/                  font generator, test-EPUB generator, host ABS CLI for live testing
 ```
 
-Pure modules (`abs/`, `sync/`, `book/`) build on the host and are unit-tested in CI; the
+Pure modules (`abs/`, `sync/`, `book/`, `cover/`) build on the host and are unit-tested in CI; the
 ABS client is also exercised end to end against a real Audiobookshelf container by
 `tools/abs_live_test` (host build with libcurl).

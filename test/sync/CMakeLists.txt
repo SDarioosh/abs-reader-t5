@@ -29,7 +29,7 @@ if(CURL_FOUND)
     add_executable(abs_live_test ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/abs_live_test.c
                                  ${CMAKE_CURRENT_SOURCE_DIR}/../host/rd_http_curl.c)
     target_include_directories(abs_live_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../host)
-    target_link_libraries(abs_live_test PRIVATE rd_sync_core CURL::libcurl)
+    target_link_libraries(abs_live_test PRIVATE rd_sync_core rd_cover_core CURL::libcurl)
     set_target_properties(abs_live_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tools)
 else()
     message(STATUS "libcurl not found: tools/abs_live_test not built")

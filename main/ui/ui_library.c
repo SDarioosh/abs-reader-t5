@@ -1,7 +1,12 @@
 /* Library: the server's ebook items of one library (paged, sorted, "On card" marks,
  * unsupported formats marked), and a Downloaded tab read from the card that works offline.
  * Swipe up/down pages, left/right switches the tab. Refreshing from the server also runs
- * rd_sync_all (positions of every downloaded book). */
+ * rd_sync_all (positions of every downloaded book).
+ *
+ * Each row has a cover thumbnail from the card. The page draws at once with placeholders for
+ * the missing ones; one RD_JOB_COVERS job fetches them, and when it ends with new ones only
+ * the thumbnail column is updated (one light partial update per page, not one per cover).
+ * Paging on abandons the job, so the list never waits for covers of a page it left. */
 #include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -14,6 +19,7 @@
 #include "gfx.h"
 #include "rd_app.h"
 #include "rd_sd.h"
+#include "ui_cover.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
 #include "ui_widgets.h"
@@ -29,6 +35,11 @@ static const char *TAG = "library";
 #define LIST_Y (TAB_Y + TAB_H + 6)
 #define ITEM_H 88
 #define ROWS ((LIST_BOTTOM - LIST_Y) / ITEM_H)
+/* The thumbnail at the left of each row, the text right of it. */
+#define THUMB_X MARGIN
+#define THUMB_DY ((ITEM_H - RD_THUMB_H) / 2)
+#define TEXT_X (THUMB_X + RD_THUMB_W + 14)
+#define TEXT_W (W - MARGIN - TEXT_X)
 
 enum { A_TAB = 1, A_SORT, A_ROW, A_PREV, A_NEXT, A_STATUS, A_REFRESH, A_LIBS, A_PICK, A_RESUME };
 
@@ -54,7 +65,12 @@ static struct {
     dl_t *dl;
     int ndl;
     bool dl_stale;
+    /* covers */
+    bool covers_pending; /* an RD_JOB_COVERS job is queued or running */
+    bool covers_off;     /* it failed for the network: not again until the page changes */
 } L = {.dl_stale = true};
+
+static void covers_page_changed(void);
 
 static bool is_epub(const abs_item_t *it)
 {
@@ -198,6 +214,7 @@ static void refresh_server(void)
     L.nitems = 0;
     L.total = 0;
     L.page[0] = 0;
+    covers_page_changed();
     if (!L.libs_loaded) {
         const rd_job_t j = {.kind = RD_JOB_LIBRARIES};
         if (rd_net_submit(&j)) {
@@ -271,11 +288,12 @@ static void draw_row(int y, const abs_item_t *it, int idx, const dl_t *dl)
     } else {
         snprintf(right, sizeof(right), "EPUB");
     }
+    ui_cover_draw(it->id, RD_COVER_THUMB, (EpdRect){THUMB_X, y + THUMB_DY, RD_THUMB_W, RD_THUMB_H});
     /* Unsupported books: Regular weight (grey doesn't show on this panel) and the note. */
-    gfx_text_fit(ok ? TEXT_B : TEXT, MARGIN, y + 34, LIST_W, it->title, GFX_INK);
+    gfx_text_fit(ok ? TEXT_B : TEXT, TEXT_X, y + 34, TEXT_W, it->title, GFX_INK);
     const int rw = gfx_text_width(ok && dl ? TEXT_B : TEXT, right);
     gfx_text(ok && dl ? TEXT_B : TEXT, W - MARGIN - rw, y + 70, right, GFX_INK);
-    gfx_text_fit(TEXT, MARGIN, y + 70, LIST_W - rw - 16, it->author, GFX_INK);
+    gfx_text_fit(TEXT, TEXT_X, y + 70, TEXT_W - rw - 16, it->author, GFX_INK);
     gfx_hline(MARGIN, y + ITEM_H - 1, LIST_W, 0x00);
     ui_hit((EpdRect){0, y, W, ITEM_H}, A_ROW, idx, true);
 }
@@ -308,6 +326,55 @@ static int pages_of(int n)
 static void draw_message(const char *msg)
 {
     gfx_wrap(TEXT, MARGIN, LIST_Y + 50, LIST_W, msg, GFX_INK, 0, 8);
+}
+
+/* Row i of the page shown (server or card), or NULL. */
+static const abs_item_t *page_item(int i)
+{
+    if (L.tab == 0) {
+        const int k = L.page[0] * ROWS + i;
+        return online() && k < L.nitems ? &L.items[k] : NULL;
+    }
+    const int k = L.page[1] * ROWS + i;
+    return k < L.ndl ? &L.dl[k].it : NULL;
+}
+
+/* Ask for the thumbnails the page lacks (one job at a time; known misses skipped). */
+static void request_covers(void)
+{
+    if (!online() || L.covers_pending || L.covers_off || rd_sd_state() != RD_SD_OK) {
+        return;
+    }
+    char (*ids)[ABS_ID_LEN] = NULL;
+    int n = 0;
+    for (int i = 0; i < ROWS; i++) {
+        const abs_item_t *it = page_item(i);
+        if (!it || !it->id[0] || rd_net_no_cover(it->id) || ui_cover_have(it->id, RD_COVER_THUMB)) {
+            continue;
+        }
+        if (!ids && !(ids = calloc(ROWS, ABS_ID_LEN))) {
+            return;
+        }
+        snprintf(ids[n++], ABS_ID_LEN, "%s", it->id);
+    }
+    if (!n) {
+        return;
+    }
+    const rd_job_t j = {.kind = RD_JOB_COVERS, .ids = ids, .nids = n};
+    if (rd_net_submit(&j)) {
+        L.covers_pending = true;
+    } else {
+        free(ids);
+    }
+}
+
+/* The page changed: the running cover job is for a page no longer shown. */
+static void covers_page_changed(void)
+{
+    L.covers_off = false;
+    if (L.covers_pending) {
+        rd_net_covers_abandon();
+    }
 }
 
 static void lib_draw(void)
@@ -378,6 +445,7 @@ static void lib_draw(void)
         ui_button((EpdRect){W - MARGIN - bw, ROW_Y, bw, bh}, "Resume", A_RESUME, 0, false);
     }
     ui_pager(L.page[L.tab], pages, A_PREV, A_NEXT);
+    request_covers();
 }
 
 /* ---- input ---- */
@@ -391,6 +459,7 @@ static void go_page(int delta)
         return;
     }
     L.page[L.tab] = p;
+    covers_page_changed();
     if (L.tab == 0 && (p + 1) * ROWS > L.nitems && L.nitems < L.total) {
         request_chunk(L.nitems / CHUNK); /* the next chunk, in order */
     }
@@ -403,6 +472,7 @@ static void lib_hit(int id, int arg, bool lng)
     switch (id) {
     case A_TAB:
         L.tab = arg;
+        covers_page_changed();
         if (L.tab == 1) {
             L.dl_stale = true;
         }
@@ -458,6 +528,7 @@ static bool lib_gesture(gesture_kind_t k, int x, int y)
     case GESTURE_SWIPE_LEFT:
     case GESTURE_SWIPE_RIGHT:
         L.tab = 1 - L.tab;
+        covers_page_changed();
         if (L.tab == 1) {
             L.dl_stale = true;
         }
@@ -469,6 +540,23 @@ static bool lib_gesture(gesture_kind_t k, int x, int y)
 
 static void lib_job(const rd_job_result_t *r)
 {
+    if (r->kind == RD_JOB_COVERS) {
+        L.covers_pending = false;
+        if (r->err != ABS_OK && r->err != ABS_ERR_CANCELLED) {
+            L.covers_off = true; /* offline: placeholders until the page changes */
+        }
+        if (ui_top() != &ui_library_screen) {
+            return;
+        }
+        if (r->count > 0) {
+            /* Only the thumbnail column: a light partial update that doesn't count towards
+             * the clean refresh budget. Its draw asks for anything still missing. */
+            ui_invalidate_area((EpdRect){0, LIST_Y, TEXT_X - 4, ROWS * ITEM_H});
+        } else if (r->err == ABS_ERR_CANCELLED) {
+            request_covers(); /* the page that is shown now */
+        }
+        return;
+    }
     switch (r->kind) {
     case RD_JOB_LIBRARIES:
         L.loading = false;

@@ -13,10 +13,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Host libraries (PNG for the page renders, libcurl for the live-test tool)
+      - name: Host libraries (PNG for the page renders, libjpeg for the cover tests, libcurl for the live-test tool)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libpng-dev zlib1g-dev libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends libpng-dev zlib1g-dev libjpeg-dev libcurl4-openssl-dev
       - name: Configure
         run: cmake -S test -B build-host
       - name: Build

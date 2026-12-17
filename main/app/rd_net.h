@@ -26,6 +26,10 @@ typedef enum {
     RD_JOB_PULL,        /* pull the open book; result.changed + result.remote when it moved */
     RD_JOB_SYNC_BOOK,   /* "Sync now": push, pull, push again on a stale echo */
     RD_JOB_MARK_REMOTE, /* finished (flag) / unread for a book that isn't on the card */
+    RD_JOB_COVERS,      /* thumbnails of ids[] not on the card yet; result.count = made. Wi-Fi only
+                           if one is missing; stops early after rd_net_covers_abandon() */
+    RD_JOB_COVER,       /* one book's big cover (id): the book screen's image, the Asleep image
+                           when the book is on the card, the thumbnail if missing; count = 1 */
     RD_JOB_COUNT
 } rd_job_kind_t;
 
@@ -38,6 +42,10 @@ typedef struct {
     bool flag;            /* MARK_REMOTE: true = finished, false = unread */
     int wifi_ms;          /* how long to wait for Wi-Fi; 0 = 20 s */
     abs_item_t item;      /* DOWNLOAD: what the library listed (title, author, format, size) */
+    char (*ids)[ABS_ID_LEN]; /* COVERS: nids item ids, malloc'd; the network task frees them
+                              * (the caller does when rd_net_submit returns false) */
+    int nids;
+    uint32_t seq;         /* set by rd_net_submit */
 } rd_job_t;
 
 typedef struct {
@@ -64,6 +72,10 @@ void rd_net_cancel(void);
 bool rd_net_busy(void);
 /* A download or conversion is running (the sleep timer waits for it). */
 bool rd_net_long_job(void);
+/* The server has no cover for this item (asked this session): don't ask again. */
+bool rd_net_no_cover(const char *item_id);
+/* The list moved on: queued and running RD_JOB_COVERS jobs stop before their next cover. */
+void rd_net_covers_abandon(void);
 /* "12:03 pushed 1 book" etc.: the last sync's outcome, for the Status screen. */
 void rd_net_last_sync(char *out, size_t len);
 

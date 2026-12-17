@@ -12,12 +12,14 @@
 #include "gfx.h"
 #include "rd_app.h"
 #include "rd_board.h"
+#include "rd_cover.h"
 #include "rd_http_esp.h"
 #include "rd_sd.h"
 #include "rd_touch.h"
 #include "rd_wifi.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
+#include "ui_sleep.h"
 #include "ui_widgets.h"
 
 static const char *TAG = "ui";
@@ -436,27 +438,32 @@ void ui_flow_signed_in(void)
 
 /* ---- deep sleep ---- */
 
+/* The Asleep screen (ui_sleep.c): the last read book's cover when its Asleep image is on the
+ * card (made at download time, or on the next open or sync while online), else text. Read
+ * from the card only: no Wi-Fi involved. Works from any screen, reader open or not. */
+_Static_assert(UI_SLEEP_W == W && UI_SLEEP_H == H, "the Asleep screen is the portrait screen");
+_Static_assert(RD_SLEEP_COVER_W == UI_SLEEP_COVER_W && RD_SLEEP_COVER_H == UI_SLEEP_COVER_H,
+               "sleep.rdc is rendered for the Asleep screen's box");
+
 static void draw_asleep(const char *title)
 {
     gfx_begin(rd_epd_fb());
     rd_epd_clear_fb();
-    const int tw = gfx_text_width(HUGE, "Asleep");
-    gfx_text(HUGE, (W - tw) / 2, 330, "Asleep", GFX_INK);
-    const char *hint = "Press BOOT to wake";
-    gfx_text(TEXT, (W - gfx_text_width(TEXT, hint)) / 2, 380, hint, GFX_INK);
-    if (title && *title) {
-        gfx_hline(MARGIN, 450, LIST_W, 0x00);
-        gfx_hline(MARGIN, 451, LIST_W, 0x00);
-        gfx_wrap(BIG, MARGIN, 510, LIST_W, title, GFX_INK, 0, 3);
+    char id[ABS_ID_LEN];
+    rd_settings_get_str("last_book", id, sizeof(id));
+    rd_cover_img_t cover = {0};
+    bool have = false;
+    if (id[0] && rd_sd_state() == RD_SD_OK) {
+        char path[200];
+        rd_app_cover_path(id, RD_COVER_SLEEP, path, sizeof(path));
+        const int64_t t0 = mono_ms();
+        have = rd_cover_load(path, &cover) == RD_COVER_OK;
+        ESP_LOGI(TAG, "Asleep screen: %s (%lld ms)", have ? "cover" : "text", (long long)(mono_ms() - t0));
     }
     bool chg = false;
     const int pct = ui_battery_percent(&chg);
-    if (pct >= 0) {
-        char t[16];
-        snprintf(t, sizeof(t), "%d%%", pct);
-        gfx_battery_icon(MARGIN, H - 40, pct);
-        gfx_text(TEXT, MARGIN + GFX_BATTERY_W + 10, H - 40, t, GFX_INK);
-    }
+    ui_sleep_draw(have ? &cover : NULL, title, pct, chg);
+    rd_cover_free(&cover);
 }
 
 /* Wait for the result of the last push; other events are dropped (we're going to sleep). */

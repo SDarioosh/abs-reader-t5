@@ -192,6 +192,15 @@ void rd_app_book_path(const char *item_id, const char *leaf, char *out, size_t l
              leaf ? leaf : "");
 }
 
+void rd_app_cover_path(const char *item_id, rd_cover_kind_t kind, char *out, size_t len)
+{
+    switch (kind) {
+    case RD_COVER_THUMB: snprintf(out, len, "%s/%s-t.rdc", RD_SD_COVERS_DIR, item_id); break;
+    case RD_COVER_DETAIL: snprintf(out, len, "%s/%s-d.rdc", RD_SD_COVERS_DIR, item_id); break;
+    default: rd_app_book_path(item_id, "sleep.rdc", out, len); break;
+    }
+}
+
 void rd_app_book_open(const char *item_id, rd_progress_t *loaded)
 {
     xSemaphoreTake(s_book_lock, portMAX_DELAY);

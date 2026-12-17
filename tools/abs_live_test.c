@@ -4,6 +4,8 @@
  *   abs_live_test <url> <user> [password]     (or ABS_TEST_URL / ABS_TEST_USER / ABS_TEST_PASSWORD)
  *
  * Use a test server: it writes and deletes reading progress for the first EPUB it finds.
+ * It also fetches that book's cover the way the T5 does (540 px and 96 px JPEGs) and runs it
+ * through the cover pipeline (main/cover), comparing the built-in decoder with libjpeg.
  * "Device A" is the T5 code path (rd_sync_*); "device B" is a second login standing in for
  * the web reader or the Android app. */
 #include <stdarg.h>
@@ -15,6 +17,7 @@
 #include <unistd.h>
 
 #include "abs_client.h"
+#include "rd_cover.h"
 #include "rd_http_curl.h"
 #include "rd_sync.h"
 
@@ -202,6 +205,77 @@ int main(int argc, char **argv)
     EXPECT(abs_download_ebook(&a, "00000000-0000-0000-0000-000000000000", missing, NULL, NULL) == ABS_ERR_NOT_FOUND &&
                access(missing, F_OK) != 0,
            "unknown item: NOT_FOUND, no file");
+
+    section("cover art");
+    char cjpg[480], csleep[480], cdetail[480], cthumb[480], tjpg[480];
+    snprintf(cjpg, sizeof(cjpg), "%s/cover.jpg", bookdir);
+    snprintf(csleep, sizeof(csleep), "%s/sleep.rdc", bookdir);
+    snprintf(cdetail, sizeof(cdetail), "%s/cover-d.rdc", bookdir);
+    snprintf(cthumb, sizeof(cthumb), "%s/cover-t.rdc", bookdir);
+    snprintf(tjpg, sizeof(tjpg), "%s/thumb.jpg", bookdir);
+    e = abs_download_cover(&a, item->id, 540, cjpg);
+    EXPECT(e == ABS_OK, "GET /api/items/:id/cover?width=540&format=jpeg (%s)", abs_err_str(e));
+    size_t clen = 0;
+    uint8_t *cbuf = NULL;
+    f = fopen(cjpg, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        clen = (size_t)ftell(f);
+        fseek(f, 0, SEEK_SET);
+        cbuf = malloc(clen ? clen : 1);
+        if (!cbuf || fread(cbuf, 1, clen, f) != clen) clen = 0;
+        fclose(f);
+    }
+    rd_jpeg_info_t ci;
+    const int pe = cbuf ? rd_jpeg_probe(cbuf, clen, &ci) : RD_JPEG_E_FORMAT;
+    EXPECT(pe == RD_JPEG_OK && !ci.progressive && ci.width == 540,
+           "a baseline JPEG, %dx%d, %d components, sampling %02x %02x %02x (%zu bytes)", ci.width, ci.height,
+           ci.ncomp, ci.sampling[0], ci.sampling[1], ci.sampling[2], clen);
+    printf("        the device decodes it with the %s decoder\n",
+           rd_jpeg_rom_compatible(&ci) ? "ROM (TJpgDec)" : "built-in");
+    if (cbuf && pe == RD_JPEG_OK) {
+        rd_grey_t mine, ref;
+        const int e1 = rd_jpeg_decode_builtin(cbuf, clen, 540, 960, &mine);
+        const int e2 = rd_jpeg_decode_grey(cbuf, clen, 540, 960, &ref);
+        double d = 999;
+        if (!e1 && !e2 && mine.w == ref.w && mine.h == ref.h) {
+            d = 0;
+            for (int i = 0; i < mine.w * mine.h; i++) d += abs((int)mine.px[i] - (int)ref.px[i]);
+            d /= (double)mine.w * mine.h;
+        }
+        EXPECT(d < 0.5, "built-in decoder matches libjpeg on the server's JPEG (mean difference %.3f)", d);
+        rd_grey_free(&mine);
+        rd_grey_free(&ref);
+    }
+    free(cbuf);
+    const rd_cover_target_t ct[2] = {{cdetail, 200, 300}, {csleep, 540, 960}};
+    const int me = rd_cover_make_file(cjpg, ct, 2);
+    rd_cover_img_t cimg = {0};
+    int le = rd_cover_load(csleep, &cimg);
+    EXPECT(me == RD_COVER_OK && le == RD_COVER_OK && cimg.w <= 540 && cimg.h <= 960 && (cimg.w == 540 || cimg.h == 960),
+           "Asleep image fitted to the screen: %dx%d (%s)", cimg.w, cimg.h, rd_cover_err_str(me));
+    rd_cover_free(&cimg);
+    le = rd_cover_load(cdetail, &cimg);
+    EXPECT(le == RD_COVER_OK && (cimg.w == 200 || cimg.h == 300),
+           "book screen image: %dx%d", cimg.w, cimg.h);
+    rd_cover_free(&cimg);
+    e = abs_download_cover(&a, item->id, 96, tjpg);
+    const rd_cover_target_t tt = {cthumb, 48, 72};
+    const int te = e == ABS_OK ? rd_cover_make_file(tjpg, &tt, 1) : -100;
+    le = rd_cover_load(cthumb, &cimg);
+    EXPECT(te == RD_COVER_OK && le == RD_COVER_OK && (cimg.w == 48 || cimg.h == 72),
+           "96 px JPEG -> thumbnail %dx%d", cimg.w, cimg.h);
+    rd_cover_free(&cimg);
+    char nocover[480];
+    snprintf(nocover, sizeof(nocover), "%s/none.jpg", bookdir);
+    EXPECT(abs_download_cover(&a, "00000000-0000-0000-0000-000000000000", 96, nocover) == ABS_ERR_NOT_FOUND &&
+               access(nocover, F_OK) != 0,
+           "unknown item: cover NOT_FOUND, no file");
+    remove(cjpg);
+    remove(tjpg);
+    remove(csleep);
+    remove(cdetail);
+    remove(cthumb);
 
     section("push and read back (device A = T5 code)");
     rd_sync_t sa = {.client = &a, .clock = &clock_a, .now_ms = now_ms, .books_dir = books};

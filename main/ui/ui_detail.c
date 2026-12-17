@@ -1,6 +1,8 @@
-/* Book detail: one item from the library. Download (a progress bar for the transfer, then
- * for the conversion), Open, Delete from card, Mark finished / unread. The screen never waits
- * on the network: jobs report back through on_progress / on_job. */
+/* Book detail: one item from the library, its cover at the top left (fetched in the
+ * background the first time: RD_JOB_COVER, which also makes the Asleep image of a downloaded
+ * book). Download (a progress bar for the transfer, then for the conversion), Open, Delete
+ * from card, Mark finished / unread. The screen never waits on the network: jobs report back
+ * through on_progress / on_job. */
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -10,6 +12,7 @@
 #include "rd_app.h"
 #include "rd_sd.h"
 #include "rd_sync.h"
+#include "ui_cover.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
 #include "ui_widgets.h"
@@ -22,6 +25,10 @@ extern const ui_screen_t ui_detail_screen_def;
 
 #define BAR_Y 520
 #define BAR_H 36
+/* The cover at the top left, the title and facts in a column right of it. */
+#define COVER_BOX ((EpdRect){MARGIN, TOP + 16, RD_DETAIL_COVER_W, RD_DETAIL_COVER_H})
+#define COL_X (MARGIN + RD_DETAIL_COVER_W + 20)
+#define COL_W (W - MARGIN - COL_X)
 
 static struct {
     abs_item_t it;
@@ -81,11 +88,12 @@ static void draw_bar(void)
 static void det_draw(void)
 {
     ui_header("Book", D.on_card ? "On the SD card" : "On the server");
+    ui_cover_draw(D.it.id, RD_COVER_DETAIL, COVER_BOX);
     int y = TOP + 50;
-    y = TOP + 20 + gfx_wrap(BIG, MARGIN, y, LIST_W, D.it.title, GFX_INK, 0, 4) * gfx_line(BIG);
+    y = TOP + 20 + gfx_wrap(BIG, COL_X, y, COL_W, D.it.title, GFX_INK, 0, 4) * gfx_line(BIG);
     if (D.it.author[0]) {
-        gfx_text_fit(TEXT, MARGIN, y + 20, LIST_W, D.it.author, GFX_INK);
-        y += 50;
+        const int lines = gfx_wrap(TEXT, COL_X, y + 20, COL_W, D.it.author, GFX_INK, 0, 2);
+        y += 50 + (lines > 1 ? LH : 0);
     }
     char size[32] = "";
     if (D.it.ebook_size > 0) {
@@ -94,16 +102,16 @@ static void det_draw(void)
     char line[160];
     snprintf(line, sizeof(line), "Format: %s%s%s", D.it.ebook_format[0] ? D.it.ebook_format : "none",
              size[0] ? " \xc2\xb7 " : "", size);
-    gfx_text(TEXT, MARGIN, y + 20, line, GFX_INK);
+    gfx_text_fit(TEXT, COL_X, y + 20, COL_W, line, GFX_INK);
     y += 44;
     if (D.have_progress) {
         if (D.p.is_finished) {
             snprintf(line, sizeof(line), "Finished");
         } else {
             snprintf(line, sizeof(line), "Read: %d%%%s", (int)(D.p.progress * 100 + 0.5),
-                     D.p.dirty ? " (not synced yet)" : "");
+                     D.p.dirty ? ", not synced" : "");
         }
-        gfx_text(TEXT, MARGIN, y + 20, line, GFX_INK);
+        gfx_text_fit(TEXT, COL_X, y + 20, COL_W, line, GFX_INK);
         y += 44;
     }
 
@@ -269,9 +277,29 @@ static void det_progress(int kind, int phase, int done, int total)
     }
 }
 
+/* The cover isn't on the card yet (or a downloaded book lacks its Asleep image). */
+static void request_cover(void)
+{
+    if (!rd_app()->signed_in || rd_sd_state() != RD_SD_OK || rd_net_no_cover(D.it.id)) {
+        return;
+    }
+    if (ui_cover_have(D.it.id, RD_COVER_DETAIL) && (!D.on_card || ui_cover_have(D.it.id, RD_COVER_SLEEP))) {
+        return;
+    }
+    rd_job_t j = {.kind = RD_JOB_COVER, .wifi_ms = 8000};
+    snprintf(j.id, sizeof(j.id), "%s", D.it.id);
+    rd_net_submit(&j);
+}
+
 static void det_job(const rd_job_result_t *r)
 {
     if (strcmp(r->id, D.it.id) != 0) {
+        return;
+    }
+    if (r->kind == RD_JOB_COVER) {
+        if (r->count > 0 && ui_top() == &ui_detail_screen_def) {
+            ui_invalidate_area(COVER_BOX); /* a light partial update of the cover alone */
+        }
         return;
     }
     if (r->kind == RD_JOB_DOWNLOAD && D.busy == RD_JOB_DOWNLOAD) {
@@ -327,4 +355,5 @@ void ui_detail_open(const abs_item_t *item)
     D.it = *item;
     look_at_card();
     ui_push(&ui_detail_screen_def);
+    request_cover();
 }

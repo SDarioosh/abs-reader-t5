@@ -27,9 +27,13 @@ it is not a ctest because it needs a server) signs in, lists libraries and ebook
 an EPUB, pushes a position and reads it back, has a second login ("device B") move the
 position and checks the T5 code takes it, reproduces a stale echo (a slow push landing after
 a page turn back), runs `rd_sync_all` (merge and reset of a discarded record), marks the book
-unread (DELETE) and exercises the refresh-token flow (forced 401 and explicit refresh).
+unread (DELETE) and exercises the refresh-token flow (forced 401 and explicit refresh). Its
+cover section downloads the book's cover at 540 and 96 px, reports which decoder the device
+would use, compares the built-in decoder with libjpeg on it, makes and reloads the sleep,
+detail and thumbnail images, and checks an unknown item's cover is a 404.
 
-A throwaway server with one generated test EPUB (`tools/abs_live_epub.py`, fictional text):
+A throwaway server with one generated test EPUB (`tools/abs_live_epub.py`, fictional text
+and a generated PNG cover; `--grey` makes the cover greyscale):
 
 ```sh
 tools/abs_live_server.sh up          # docker container "abs-test" on localhost:13378
@@ -80,6 +84,23 @@ trips, and prints timings. Keep the book outside the repo:
 With Standard Ebooks' Pride and Prejudice (65 spine items, 694 KB of text) on an x86 host
 with ASan: conversion 125 ms, all 1130 pages paginated in 28 ms, 5 ms to render a page.
 Device timings are still to be measured.
+
+## Cover art (main/cover, main/ui/ui_sleep.c)
+
+`test/cover` (ctest `cover`, needs libjpeg's dev headers) builds the cover pipeline with the
+host decoder (libjpeg, `test/host/rd_jpeg_libjpeg.c`) and test JPEGs generated in memory:
+
+| Part | What it checks |
+|---|---|
+| fit and scale | box fitting keeps the aspect ratio; the chosen 1/2/4/8 reduction never drops below the box |
+| decoders agree | the built-in decoder against libjpeg for grey, 4:4:4, 4:2:2, 4:2:0, 4:4:0, ffmpeg's 1x2 layout, restart markers and odd sizes, at four box sizes |
+| bad input | progressive, truncated and bit-flipped files, a PNG and NULLs fail with an error, never crash |
+| render | output size and aspect, every pixel on the 16 levels, tone stretch |
+| file format | `.rdc` header, nibble order, odd widths, round trip, damaged files rejected |
+| make | JPEG file to `.rdc` for each kind |
+| sleep screen | `gfx_image4` nibble order; renders the sleep screen (light, dark, square, tall cover, and the text fallback) to PNGs in `build-host/cover/render` and checks bars, the strip and centring |
+
+Look at the PNGs after changing the tone curve or the sleep layout.
 
 ### Fonts
 

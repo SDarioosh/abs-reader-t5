@@ -377,6 +377,24 @@ void gfx_hline(int x, int y, int w, uint8_t color)
     epd_draw_hline(x, y, w, color, s_fb);
 }
 
+void gfx_image4(int x, int y, int w, int h, const uint8_t *px)
+{
+    if (!px || w <= 0 || h <= 0) {
+        return;
+    }
+    const int stride = (w + 1) / 2;
+    /* Through epd_draw_pixel, which applies the screen rotation and drops pixels off the
+     * panel: a full-screen cover is ~0.5 M calls, well under the refresh time. */
+    for (int j = 0; j < h; j++) {
+        const uint8_t *row = px + (size_t)j * stride;
+        for (int i = 0; i < w; i++) {
+            const uint8_t b = row[i / 2];
+            const uint8_t v = (i & 1) ? (uint8_t)(b >> 4) : (uint8_t)(b & 0x0F);
+            epd_draw_pixel(x + i, y + j, (uint8_t)(v << 4 | v), s_fb);
+        }
+    }
+}
+
 void gfx_fill(EpdRect r, uint8_t color)
 {
     epd_fill_rect(r, color, s_fb);
@@ -386,6 +404,11 @@ void gfx_frame(EpdRect r, uint8_t color)
 {
     epd_draw_rect(r, color, s_fb);
     epd_draw_rect((EpdRect){r.x + 1, r.y + 1, r.width - 2, r.height - 2}, color, s_fb);
+}
+
+void gfx_frame1(EpdRect r, uint8_t color)
+{
+    epd_draw_rect(r, color, s_fb);
 }
 
 void gfx_button(EpdRect r, const char *label, bool inverted)

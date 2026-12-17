@@ -1,10 +1,10 @@
-# Every .c under main/ (board, storage, net, abs, sync, book, ui, app, fonts, console): new
+# Every .c under main/ (board, storage, net, abs, sync, book, ui, app, fonts, console, cover): new
 # files need no edit here, but re-run cmake (idf.py reconfigure) after adding one.
 file(GLOB_RECURSE MAIN_SRCS "${CMAKE_CURRENT_LIST_DIR}/*.c")
 
 idf_component_register(
     SRCS ${MAIN_SRCS}
-    INCLUDE_DIRS "." "board" "storage" "net" "abs" "sync" "book" "ui" "app" "fonts" "console"
+    INCLUDE_DIRS "." "board" "storage" "net" "abs" "sync" "book" "ui" "app" "fonts" "console" "cover"
     REQUIRES
         epdiy cjson miniz
         esp_http_client esp-tls mbedtls esp_wifi esp_netif esp_event lwip

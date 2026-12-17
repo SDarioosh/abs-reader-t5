@@ -59,8 +59,14 @@ int gfx_battery(int x_right, int y, int percent, bool charging);
 /* A framed button with a centred SemiBold label; inverted = filled black. */
 void gfx_button(EpdRect r, const char *label, bool inverted);
 void gfx_hline(int x, int y, int w, uint8_t color);
+/* A packed 4-bit grey image (rows of (w + 1) / 2 bytes, the left pixel of each pair in the
+ * low nibble, 0 black .. 15 white: the .rdc cover format of rd_cover.h) with its top-left
+ * corner at x, y in screen coordinates; clipped to the screen. */
+void gfx_image4(int x, int y, int w, int h, const uint8_t *px);
 void gfx_fill(EpdRect r, uint8_t color);
 void gfx_frame(EpdRect r, uint8_t color);
+/* A 1-pixel frame. */
+void gfx_frame1(EpdRect r, uint8_t color);
 
 #ifdef __cplusplus
 }
