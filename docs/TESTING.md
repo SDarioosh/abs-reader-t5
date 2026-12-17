@@ -182,6 +182,7 @@ the tasks' stack high-water marks) for the leak check.
 | `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
 | `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
 | `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |
+| `leave_during_download` | leaving the book screen mid-download and opening it again shows the download, and only one download runs |
 | `reader_edges` | before the first page stays; the end asks once; Go to 0 % and 100 % |
 | `text_extremes` | every text setting at both ends and back: after each relayout the page still starts at or before the first word |
 | `token_refresh` | a 401 on an expired access token: one `/auth/refresh`, the call retried |

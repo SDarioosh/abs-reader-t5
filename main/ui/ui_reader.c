@@ -308,7 +308,7 @@ void ui_reader_close(void)
         return;
     }
     if (R.converting) {
-        rd_net_cancel();
+        rd_net_cancel_item(R.id); /* this book's conversion, not another book's download */
     }
     close_book_internals();
     rd_app_book_close(); /* saves progress.json */

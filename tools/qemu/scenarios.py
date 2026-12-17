@@ -333,6 +333,31 @@ class Scenarios(walk.Walk):
         e.settle(3)
         return f"cut: {cut.split(': ', 2)[-1]}; whole: ok"
 
+    def sc_leave_during_download(self):
+        """Back out of the book screen mid-download and come back to it."""
+        e = self.e
+        item = self.ids["Harbour Ledger"]
+        self.home()
+        self.open_detail("Harbour Ledger")
+        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=10, count=1)
+        m = e.mark()
+        self.tap(walk.BOTTOM, quiet=1)
+        time.sleep(2)
+        self.act("button boot", quiet=2)               # back to the library
+        state = self.open_detail("Harbour Ledger")       # the same book again
+        e.settle(2)
+        self.shot("reopened-mid-download")
+        self.tap(walk.BOTTOM, quiet=2)                   # Download again (or Cancel)
+        e.wait_for(rf"net: download {item}: ", 120, since=m)
+        time.sleep(8)
+        e.settle(4, 120)
+        rule.count = 0
+        runs = self.log_since(m, rf"net: download {item}: ")
+        self.check(state == "downloading", f"the book screen showed '{state}' during its download")
+        self.check(len(runs) == 1, f"{len(runs)} download jobs ran for one book")
+        self.shot("after")
+        return f"reopened screen: {state}; jobs: {[r.split(': ', 2)[-1] for r in runs]}"
+
     def sc_reader_edges(self):
         """Edge book: the huge paragraph, the empty chapter skipped both ways, the end
         dialog, before the first page, Go to 0 % and 100 %."""
@@ -610,6 +635,7 @@ class Scenarios(walk.Walk):
             "server_errors",
             "detail_edge",
             "chunked",
+            "leave_during_download",
             "reader_edges",
             "text_extremes",
             "token_refresh",

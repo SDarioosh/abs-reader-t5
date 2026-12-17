@@ -160,7 +160,8 @@ static void start_download(void)
     }
     rd_job_t j = {.kind = RD_JOB_DOWNLOAD, .item = D.it};
     snprintf(j.id, sizeof(j.id), "%s", D.it.id);
-    if (rd_net_submit(&j)) {
+    /* Already on its way (this screen was left during the download and opened again). */
+    if (rd_net_downloading(D.it.id) || rd_net_submit(&j)) {
         D.busy = RD_JOB_DOWNLOAD;
         D.phase = 1;
         D.done = 0;
@@ -240,7 +241,7 @@ static void det_hit(int id, int arg, bool lng)
     switch (id) {
     case A_DOWNLOAD: start_download(); break;
     case A_CANCEL:
-        rd_net_cancel();
+        rd_net_cancel_item(D.it.id);
         snprintf(D.msg, sizeof(D.msg), "Cancelling\xe2\x80\xa6");
         break;
     case A_OPEN:
@@ -355,6 +356,12 @@ void ui_detail_open(const abs_item_t *item)
     memset(&D, 0, sizeof(D));
     D.it = *item;
     look_at_card();
+    if (rd_net_downloading(D.it.id)) {
+        /* left during its download: show the download again, not a second Download button */
+        D.busy = RD_JOB_DOWNLOAD;
+        D.phase = 1;
+        D.total = D.it.ebook_size > 0 ? (long)(D.it.ebook_size / 1024) : 0;
+    }
     ESP_LOGI(TAG, "%s: %s", D.it.id, D.busy ? "downloading" : D.on_card ? "on the card" : "on the server");
     ui_push(&ui_detail_screen_def);
     request_cover();

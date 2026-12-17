@@ -68,8 +68,12 @@ const char *rd_job_name(rd_job_kind_t k);
 void rd_net_start(void);
 /* Queue a job; false when the queue is full. */
 bool rd_net_submit(const rd_job_t *job);
-/* Cancel the running download or conversion (and drop queued downloads). */
+/* Cancel the running download or conversion and drop queued ones (going to sleep). */
 void rd_net_cancel(void);
+/* Cancel this book's download or conversion, running or queued; other books' jobs go on. */
+void rd_net_cancel_item(const char *item_id);
+/* A download of this book is queued or running (and not cancelled). */
+bool rd_net_downloading(const char *item_id);
 /* A job is running or queued. */
 bool rd_net_busy(void);
 /* A download or conversion is running (the sleep timer waits for it). */

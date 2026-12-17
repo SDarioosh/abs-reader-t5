@@ -42,6 +42,16 @@ static int64_t s_last_progress_ms;
 static volatile uint32_t s_nocover[NOCOVER_N];
 static unsigned s_nocover_next;
 static volatile uint32_t s_covers_submitted, s_covers_stop;
+/* Downloads and conversions queued or running, so the book screen can find its download
+ * again after the reader left it, and a cancel reaches only the book it was meant for. */
+typedef struct {
+    bool used, cancelled;
+    rd_job_kind_t kind;
+    char id[ABS_ID_LEN];
+} long_job_t;
+static long_job_t s_longs[QUEUE_LEN + 1];
+static int s_cur_long = -1; /* index in s_longs of the running one */
+static portMUX_TYPE s_longs_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static abs_err_t cover_big(const char *id);
 
@@ -626,6 +636,52 @@ static void job_mark_remote(const rd_job_t *j, rd_job_result_t *r)
     r->err = ABS_OK;
 }
 
+static bool is_long(rd_job_kind_t k)
+{
+    return k == RD_JOB_DOWNLOAD || k == RD_JOB_CONVERT;
+}
+
+static int long_add(const rd_job_t *j)
+{
+    int slot = -1;
+    portENTER_CRITICAL(&s_longs_mux);
+    for (int i = 0; i < QUEUE_LEN + 1 && slot < 0; i++) {
+        if (!s_longs[i].used) {
+            slot = i;
+            s_longs[i] = (long_job_t){.used = true, .kind = j->kind};
+            memcpy(s_longs[i].id, j->id, sizeof(s_longs[i].id));
+        }
+    }
+    portEXIT_CRITICAL(&s_longs_mux);
+    return slot;
+}
+
+static void long_remove(int slot)
+{
+    if (slot >= 0) {
+        portENTER_CRITICAL(&s_longs_mux);
+        s_longs[slot].used = false;
+        portEXIT_CRITICAL(&s_longs_mux);
+    }
+}
+
+/* The slot of a queued long job (the oldest), and whether it was cancelled while queued. */
+static int long_find(const rd_job_t *j, bool *cancelled)
+{
+    int slot = -1;
+    portENTER_CRITICAL(&s_longs_mux);
+    for (int i = 0; i < QUEUE_LEN + 1 && slot < 0; i++) {
+        if (s_longs[i].used && i != s_cur_long && s_longs[i].kind == j->kind &&
+            strcmp(s_longs[i].id, j->id) == 0) {
+            slot = i;
+            *cancelled = s_longs[i].cancelled;
+            s_cur_long = i;
+        }
+    }
+    portEXIT_CRITICAL(&s_longs_mux);
+    return slot;
+}
+
 static bool needs_wifi(rd_job_kind_t k)
 {
     return k != RD_JOB_CONVERT && k != RD_JOB_COVERS; /* COVERS: only when a cover is missing */
@@ -633,19 +689,30 @@ static bool needs_wifi(rd_job_kind_t k)
 
 static void run(const rd_job_t *j)
 {
+    bool cancelled = false;
+    const int slot = is_long(j->kind) ? long_find(j, &cancelled) : -1;
     rd_job_result_t *r = calloc(1, sizeof(*r));
     if (!r) {
+        portENTER_CRITICAL(&s_longs_mux);
+        s_cur_long = -1;
+        portEXIT_CRITICAL(&s_longs_mux);
+        long_remove(slot);
         free(j->ids);
         return;
     }
     r->kind = j->kind;
     r->tag = j->tag;
     snprintf(r->id, sizeof(r->id), "%s", j->id);
-    s_cancel = false;
-    s_long = j->kind == RD_JOB_DOWNLOAD || j->kind == RD_JOB_CONVERT;
+    s_cancel = cancelled;
+    s_long = is_long(j->kind);
     const int64_t t0 = mono_ms();
     bool held = false;
     char cover_after[ABS_ID_LEN] = ""; /* a book whose Asleep image to make after the result */
+    if (cancelled) {
+        r->err = ABS_ERR_CANCELLED; /* cancelled before it started */
+        snprintf(r->detail, sizeof(r->detail), "cancelled");
+        goto done;
+    }
     if (needs_wifi(j->kind)) {
         if (!rd_app()->signed_in && j->kind != RD_JOB_SIGN_IN) {
             r->err = ABS_ERR_UNAUTHORIZED;
@@ -686,6 +753,10 @@ static void run(const rd_job_t *j)
     }
 done:
     s_long = false;
+    portENTER_CRITICAL(&s_longs_mux);
+    s_cur_long = -1;
+    portEXIT_CRITICAL(&s_longs_mux);
+    long_remove(slot);
     ESP_LOGI(TAG, "%s %s: %s (%lld ms)", rd_job_name(j->kind), j->id,
              r->err == ABS_OK ? "ok" : abs_err_str((abs_err_t)r->err), (long long)(mono_ms() - t0));
     free(j->ids);
@@ -730,7 +801,9 @@ bool rd_net_submit(const rd_job_t *job)
     if (j.kind == RD_JOB_COVERS) {
         j.seq = ++s_covers_submitted; /* only the UI task submits */
     }
-    if (!s_q || xQueueSend(s_q, &j, 0) != pdTRUE) {
+    const int slot = is_long(j.kind) ? long_add(&j) : -1;
+    if (!s_q || (is_long(j.kind) && slot < 0) || xQueueSend(s_q, &j, 0) != pdTRUE) {
+        long_remove(slot);
         ESP_LOGW(TAG, "job queue full: %s dropped", rd_job_name(job->kind));
         return false;
     }
@@ -739,7 +812,38 @@ bool rd_net_submit(const rd_job_t *job)
 
 void rd_net_cancel(void)
 {
+    portENTER_CRITICAL(&s_longs_mux);
+    for (int i = 0; i < QUEUE_LEN + 1; i++) {
+        s_longs[i].cancelled = s_longs[i].used;
+    }
+    portEXIT_CRITICAL(&s_longs_mux);
     s_cancel = true;
+}
+
+void rd_net_cancel_item(const char *item_id)
+{
+    portENTER_CRITICAL(&s_longs_mux);
+    for (int i = 0; i < QUEUE_LEN + 1; i++) {
+        if (s_longs[i].used && strcmp(s_longs[i].id, item_id) == 0) {
+            s_longs[i].cancelled = true;
+            if (i == s_cur_long) {
+                s_cancel = true;
+            }
+        }
+    }
+    portEXIT_CRITICAL(&s_longs_mux);
+}
+
+bool rd_net_downloading(const char *item_id)
+{
+    bool found = false;
+    portENTER_CRITICAL(&s_longs_mux);
+    for (int i = 0; i < QUEUE_LEN + 1 && !found; i++) {
+        found = s_longs[i].used && !s_longs[i].cancelled && s_longs[i].kind == RD_JOB_DOWNLOAD &&
+                strcmp(s_longs[i].id, item_id) == 0;
+    }
+    portEXIT_CRITICAL(&s_longs_mux);
+    return found;
 }
 
 bool rd_net_busy(void)
