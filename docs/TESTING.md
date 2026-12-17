@@ -105,3 +105,51 @@ Look at the PNGs after changing the tone curve or the sleep layout.
 ### Fonts
 
 `tools/make_fonts.sh` regenerates the reader fonts; see `main/fonts/README.md`.
+
+## Emulator run (main/qemu, tools/qemu)
+
+The whole firmware also runs in Espressif's QEMU (`qemu-system-xtensa` esp_develop_9.2.2,
+shipped in the `espressif/idf:v5.5.2` image), as one app: start-up, sign-in, library with
+covers, download, reading, text settings, sync both ways, sleep and wake. It is a separate
+build variant, `CONFIG_RD_TARGET_QEMU` from `sdkconfig.qemu`, built into `build-qemu/`; the
+normal `idf.py build` doesn't compile any of it.
+
+```sh
+python3 tools/qemu/walk.py --out /tmp/walk   # build, flash, ABS server, walk, tear down
+```
+
+`walk.py` starts the throwaway ABS container (`tools/abs_live_server.sh`) with three generated
+books (one PNG-sourced cover, so the built-in fallback JPEG decoder runs; two JPEG covers
+for the ROM decoder), builds and boots the emulator, drives it over its serial console and
+saves every screen as a PNG made from the firmware's own framebuffer, `01-boot.png` to
+`15-woken-same-page.png`. It checks the pushed position on the server, moves it there with
+`PATCH /api/me/progress` and checks that the device offers the jump. It exits non-zero if a
+step fails and removes both containers and the server's data at the end (`--keep` leaves
+them running). The steps by hand:
+
+```sh
+tools/qemu/run.sh build              # build-qemu/
+tools/qemu/run.sh flash SD_DIR       # flash image; SD_DIR/abs-reader/config.json goes in the "SD card"
+tools/qemu/run.sh qemu 5555          # console on tcp 5555: nc localhost 5555, or tools/qemu/emu.py
+tools/qemu/fb2png.py console.log out/  # every framebuffer dump in a console log to PNGs
+```
+
+The server URL in `config.json` is `http://10.0.2.2:13378`: QEMU's user network reaches the
+host there. Touch and buttons come from the console's `tap x y`, `swipe`, `button boot [long]`;
+`reboot` after sleep stands for the BOOT wake.
+
+What differs from the T5 (`main/qemu/`):
+
+| Part | In the emulator |
+|---|---|
+| Wi-Fi | QEMU's OpenCores Ethernet (`open_eth`) with DHCP; "Wi-Fi off" keeps the link, because QEMU gives no new lease after the driver restarts |
+| SD card | a FAT partition in flash (`partitions_qemu.csv`, 10 MB, wear levelling), made with `wl_fatfsgen.py` |
+| E-paper | epdiy runs with a do-nothing board: drawing, fonts and rotation are real; each update prints the framebuffer (RLE, base64, CRC) to the console instead of driving the panel |
+| Touch, buttons, RTC, fuel gauge, charger, front light | stubs (battery 80 %, clock from the server's `Date` header) |
+| Deep sleep | the sleep screen is drawn, then the task stops; `reboot` restarts as a BOOT wake |
+| Flash mode | DIO: in QIO mode QEMU returns the app's flash reads two bytes off |
+
+Not covered by the emulator, so still checked on the T5: the Wi-Fi radio and its power
+saving, the SD card over SPI, the panel's waveforms, refresh timing and ghosting, the GT911
+touch driver and gestures, PCA9535 buttons, the I2C chips, light sleep, real deep sleep and
+the EXT0 wake, the front light, SNTP, and HTTPS to a real server.

@@ -1,0 +1,17 @@
+menu "abs-reader"
+
+config RD_TARGET_QEMU
+    bool "Build for Espressif's QEMU (emulator test run, not for the T5)"
+    default n
+    help
+        Builds the firmware for the esp32s3 machine of Espressif's QEMU (tools/qemu/,
+        docs/TESTING.md "Emulator run"). The hardware QEMU doesn't emulate is replaced:
+        the e-paper's drawing stays (same framebuffer, fonts and layout) but every update
+        dumps the framebuffer to the console instead of driving the panel; the board's I2C
+        chips (expander, RTC, gauge, charger), the touch panel and the buttons are stubs
+        (input comes from the console's tap/swipe/button commands); Wi-Fi is replaced by the
+        emulated OpenCores Ethernet; the microSD card is a FAT partition in flash mounted at
+        the same /sdcard path; deep sleep stops instead of sleeping. Never enable this for
+        the real device: sdkconfig.qemu sets it, the normal build leaves it off.
+
+endmenu

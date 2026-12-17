@@ -9,6 +9,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
+#if CONFIG_RD_TARGET_QEMU
+#include "rd_qemu.h" /* emulator build: no panel, the framebuffer is dumped instead */
+#endif
 
 static const char *TAG = "epd";
 
@@ -22,9 +25,14 @@ static int s_clean_every = RD_EPD_PARTIAL_LIMIT;
 
 esp_err_t rd_epd_init(i2c_master_bus_handle_t bus)
 {
+#if CONFIG_RD_TARGET_QEMU
+    (void)bus;
+    epd_init_with_config(&rd_qemu_epd_board, &ED047TC1, EPD_LUT_64K, NULL);
+#else
     const EpdI2cConfig i2c = {.bus_handle = bus};
     const EpdInitConfig cfg = {.i2c = &i2c};
     epd_init_with_config(&epd_board_v7, &ED047TC1, EPD_LUT_64K, &cfg);
+#endif
     epd_set_vcom(RD_EPD_VCOM_MV);
     nvs_handle_t h;
     if (nvs_open("rd", NVS_READONLY, &h) == ESP_OK) {
@@ -130,6 +138,17 @@ static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool co
         esp_pm_lock_acquire(s_pm);
     }
     const int64_t t0 = esp_timer_get_time();
+#if CONFIG_RD_TARGET_QEMU
+    /* No panel: the framebuffer is what a refresh would show. A full-screen update makes it
+     * the panel's content (as epdiy's update does with its back buffer); after an area
+     * update the back buffer stays, so the next full update is never skipped wrongly. */
+    static const char *const kind_tag[] = {"partial", "full", "clean"};
+    rd_qemu_dump_fb(area ? (fast ? "fast-area" : "area") : fast ? "page-fast" : kind_tag[kind]);
+    if (!area) {
+        memcpy(s_hl.back_fb, s_hl.front_fb, RD_EPD_W / 2 * RD_EPD_H);
+    }
+    const enum EpdDrawError e = EPD_DRAW_SUCCESS;
+#else
     epd_poweron();
     const int temp = (int)epd_ambient_temperature();
     enum EpdDrawError e;
@@ -149,6 +168,7 @@ static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool co
         e = epd_hl_update_screen(&s_hl, fast ? MODE_DU : MODE_GL16, temp);
     }
     epd_poweroff();
+#endif
     const int ms = (int)((esp_timer_get_time() - t0) / 1000);
     if (s_pm) {
         esp_pm_lock_release(s_pm);

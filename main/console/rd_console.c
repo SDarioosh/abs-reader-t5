@@ -310,11 +310,20 @@ void rd_console_start(void)
     esp_console_repl_config_t cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     cfg.prompt = "abs> ";
     cfg.max_cmdline_length = 512;
+#if CONFIG_ESP_CONSOLE_UART
+    /* UART0: the emulator build (sdkconfig.qemu), where QEMU's serial port is the console */
+    esp_console_dev_uart_config_t dev = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
+    if (esp_console_new_repl_uart(&dev, &cfg, &repl) != ESP_OK) {
+        ESP_LOGE("console", "no UART console");
+        return;
+    }
+#else
     esp_console_dev_usb_serial_jtag_config_t dev = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     if (esp_console_new_repl_usb_serial_jtag(&dev, &cfg, &repl) != ESP_OK) {
         ESP_LOGE("console", "no USB console");
         return;
     }
+#endif
     esp_console_register_help_command();
     reg("screen", "screen <setup|library|downloaded|status|reader|menu>: show a screen", cmd_screen);
     reg("tap", "tap <x> <y> [long]: a touch at portrait pixels", cmd_tap);

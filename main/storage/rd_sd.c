@@ -16,6 +16,9 @@
 #include "rd_pins.h"
 #include "sdmmc_cmd.h"
 
+/* The emulator build mounts a FAT partition in flash at the same path instead
+ * (main/qemu/rd_sd_qemu.c); the file helpers below are shared. */
+#if !CONFIG_RD_TARGET_QEMU
 static const char *TAG = "sd";
 
 /* 20 MHz is SDSPI's default and what LilyGO's example runs; the shared bus has the radio's
@@ -103,19 +106,6 @@ rd_sd_state_t rd_sd_state(void)
     return s_state;
 }
 
-const char *rd_sd_state_text(rd_sd_state_t st)
-{
-    switch (st) {
-    case RD_SD_OK: return "microSD card ready";
-    case RD_SD_NO_CARD: return "No microSD card found. Insert a FAT32-formatted card and tap Retry.";
-    case RD_SD_NOT_FAT:
-        return "The microSD card isn't FAT32 (exFAT and NTFS can't be read). Format it as FAT32 "
-               "on a computer, copy abs-reader/config.json back, and tap Retry.";
-    case RD_SD_ERROR: return "The microSD card's SPI bus failed to start. Restart the T5.";
-    default: return "microSD card not checked yet";
-    }
-}
-
 void rd_sd_describe(char *out, size_t len)
 {
     if (!s_card) {
@@ -143,6 +133,20 @@ esp_err_t rd_sd_space(uint64_t *free_bytes, uint64_t *total_bytes)
         }
     }
     return err;
+}
+#endif /* !CONFIG_RD_TARGET_QEMU */
+
+const char *rd_sd_state_text(rd_sd_state_t st)
+{
+    switch (st) {
+    case RD_SD_OK: return "microSD card ready";
+    case RD_SD_NO_CARD: return "No microSD card found. Insert a FAT32-formatted card and tap Retry.";
+    case RD_SD_NOT_FAT:
+        return "The microSD card isn't FAT32 (exFAT and NTFS can't be read). Format it as FAT32 "
+               "on a computer, copy abs-reader/config.json back, and tap Retry.";
+    case RD_SD_ERROR: return "The microSD card's SPI bus failed to start. Restart the T5.";
+    default: return "microSD card not checked yet";
+    }
 }
 
 /* ---- file helpers ---- */
