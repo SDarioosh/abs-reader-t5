@@ -312,6 +312,10 @@ static void det_job(const rd_job_result_t *r)
         } else if (r->err == ABS_ERR_CANCELLED) {
             snprintf(D.msg, sizeof(D.msg), D.on_card ? "Download kept; preparing it was cancelled."
                                                      : "Download cancelled.");
+        } else if (D.on_card) {
+            /* the download is complete; preparing the pages failed (DRM, a broken EPUB, or
+             * the card): the converter's reason, not a download error */
+            snprintf(D.msg, sizeof(D.msg), "Downloaded, but the book can't be prepared: %.150s", r->detail);
         } else {
             snprintf(D.msg, sizeof(D.msg), "%s: %s", abs_err_str((abs_err_t)r->err), r->detail);
         }

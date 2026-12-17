@@ -3,10 +3,10 @@
 
 Like walk.py (whose set-up it reuses) but the device talks to the server through
 tools/qemu/faultproxy.py, which can drop, delay, cut short or garble answers. The library has
-61 items: walk.py's three books, one with no cover and awkward chapters (an empty one, one
+62 items: walk.py's three books, one with no cover and awkward chapters (an empty one, one
 huge paragraph with a very long word and URL, a table, nested lists, accents, CJK, Arabic,
-emoji) under a non-ASCII title, one with a very long title and author, a PDF,
-and 55 small fillers.
+emoji) under a non-ASCII title, one with a very long title and author, a DRM-marked EPUB, a
+PDF, and 55 small fillers.
 
 usage: tools/qemu/scenarios.py [--out DIR] [--work DIR] [--no-build] [--keep] [--only a,b]
 Scenarios run in order in one emulator session (later ones use books the earlier ones
@@ -33,7 +33,8 @@ LONG = ("The Extraordinarily Long and Winding Title of a Book Whose Name Does No
 LONG_AUTHOR = "An Author With a Remarkably Long Pen Name That Also Overflows the Row"
 FILLERS = [f"Zz Filler {i:02d}" for i in range(1, 56)]
 EXTRA = [("Edge Author", EDGE, ["--no-cover", "--chapters=4", "--edge"]),
-         (LONG_AUTHOR, LONG, ["--jpeg", "--style=2"])]
+         (LONG_AUTHOR, LONG, ["--jpeg", "--style=2"]),
+         ("Locked Author", "Locked Test Book", ["--drm", "--no-cover"])]
 
 # Portrait UI coordinates (540 x 960).
 SORT = (464, 132)
@@ -215,7 +216,7 @@ class Scenarios(walk.Walk):
         return f"{n} items listed after Retry"
 
     def sc_paging(self):
-        """All 61 items: page to the end and back; the second chunk (items 41+) is fetched."""
+        """All 62 items: page to the end and back; the second chunk (items 41+) is fetched."""
         e = self.e
         m = e.mark()
         pages = 0
@@ -332,6 +333,23 @@ class Scenarios(walk.Walk):
         self.check(": ok" in whole, f"a whole chunked download failed: {whole}")
         e.settle(3)
         return f"cut: {cut.split(': ', 2)[-1]}; whole: ok"
+
+    def sc_drm_book(self):
+        """A DRM-marked EPUB: downloaded, refused with a message about the book (not the card)."""
+        e = self.e
+        item = self.ids["Locked Test Book"]
+        self.home()
+        self.open_detail("Locked Test Book")
+        m = e.mark()
+        self.tap(walk.BOTTOM, wait=rf"net: download {item}: ", timeout=180)
+        e.settle(3)
+        self.shot("downloaded")
+        res = self.log_since(m, rf"net: download {item}: ")[-1].split(": ", 2)[-1]
+        self.tap(walk.OPEN, quiet=4)
+        self.shot("open")
+        msg = self.log_since(m, r"detail: .*result: ")
+        self.check(msg and "SD card" not in msg[-1], f"the book screen blames the card: {msg}")
+        return f"job: {res}; screen: {msg[-1].split('result: ')[1] if msg else '?'}"
 
     def sc_leave_during_download(self):
         """Back out of the book screen mid-download and come back to it."""
@@ -635,6 +653,7 @@ class Scenarios(walk.Walk):
             "server_errors",
             "detail_edge",
             "chunked",
+            "drm_book",
             "leave_during_download",
             "reader_edges",
             "text_extremes",
