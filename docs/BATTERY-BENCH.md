@@ -4,7 +4,18 @@ Branch `battery-bench` (from main after PR 2). Goal: bench-test and apply the re
 battery-audit fixes (M4 Wi-Fi power save + TX cap, M3 HTTP keep-alive, H1 phase-scoped PM
 locks; investigate M2 front-light lock and button interrupts). Nothing of those is started.
 
-## Where it stands: blocked on the baseline
+## RESOLVED: convert failure (found and fixed)
+
+Cause: `rd_convert.c` kept its long-lived tables (item/spine/TOC strings, growth arrays, each
+chapter's `block_starts`) in internal RAM, because every malloc <= 16 KB goes there
+(`SPIRAM_MALLOC_ALWAYSINTERNAL`). Free DMA heap fell ~600 B per chapter until a write could not
+get its bounce buffer. Fix: those allocations now use `heap_caps_realloc(..., MALLOC_CAP_SPIRAM)`
+(`keep_realloc` in `rd_convert.c`). Verified on the T5: 32-chapter book converts ("ok", 14.8 s)
+and free DMA heap is flat (22.6 KB) at every chapter start. The 4 KB bounce buffer and
+PSRAM inflate state below were probably not needed; try dropping them. Still to check: side
+button, BOOT short/long press, then the bench table.
+
+## Original state (before the fix): blocked on the baseline
 
 The T5 (COM105 on the author's PC) boots, joins Wi-Fi, syncs (`sync all: ok (3135 ms)`) and
 downloads books, but **converting a downloaded EPUB fails with "can't write to the SD card"**.

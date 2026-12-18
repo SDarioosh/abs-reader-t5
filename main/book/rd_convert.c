@@ -58,10 +58,27 @@ typedef struct {
     char bad_err[96];    /* the first such chapter's reason */
 } conv_t;
 
+/* Everything the converter keeps for the whole book (item/spine/TOC tables and their strings,
+ * per-chapter block tables) lives in PSRAM. SPIRAM_MALLOC_ALWAYSINTERNAL sends every malloc
+ * <= 16 KB to internal RAM, where hundreds of small long-lived blocks used up and fragmented
+ * the DMA-capable heap the SD card driver needs, so late writes failed ("can't write to the
+ * SD card"). Falls back to the normal heap if PSRAM is full. */
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+static void *keep_realloc(void *p, size_t n)
+{
+    void *q = heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM);
+    return q ? q : realloc(p, n);
+}
+#else
+#define keep_realloc realloc
+#endif
+#define keep_malloc(n) keep_realloc(NULL, (n))
+
 static char *dupstr(const char *s)
 {
     size_t n = strlen(s) + 1;
-    char *d = malloc(n);
+    char *d = keep_malloc(n);
     if (d) {
         memcpy(d, s, n);
     }
@@ -77,7 +94,7 @@ static bool grow(void **p, int *cap, int need, size_t elem)
     while (n < need) {
         n *= 2;
     }
-    void *q = realloc(*p, (size_t)n * elem);
+    void *q = keep_realloc(*p, (size_t)n * elem);
     if (!q) {
         return false;
     }
@@ -613,7 +630,7 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
     }
     sp->nblocks = ch.nblocks;
     sp->text_size = ch.text_bytes;
-    sp->block_starts = malloc((ch.nblocks ? ch.nblocks : 1) * sizeof(uint32_t));
+    sp->block_starts = keep_malloc((ch.nblocks ? ch.nblocks : 1) * sizeof(uint32_t));
     if (!sp->block_starts) {
         rd_chapter_build_free(&ch);
         rd_set_err(c->err, c->err_len, "out of memory");
