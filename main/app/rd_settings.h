@@ -62,6 +62,11 @@ void rd_settings_sign_out(void);
 int rd_settings_load_wifi(rd_wifi_net_t *out, int max);
 void rd_settings_save_wifi(const rd_wifi_net_t *nets, int n);
 
+/* The account typed on the reader itself (no config.json on the card): server, username,
+ * password. Returns false when none was saved. Kept in NVS only. */
+bool rd_settings_load_login(char *server, size_t slen, char *user, size_t ulen, char *pass, size_t plen);
+void rd_settings_save_login(const char *server, const char *user, const char *pass);
+
 bool rd_settings_load_clock(rd_clock_t *c);
 void rd_settings_save_clock(const rd_clock_t *c);
 

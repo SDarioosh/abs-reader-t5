@@ -171,6 +171,31 @@ void rd_settings_save_account(const char *server, const char *username, const ch
     nvs_close(h);
 }
 
+bool rd_settings_load_login(char *server, size_t slen, char *user, size_t ulen, char *pass, size_t plen)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    const bool ok = get_str(h, "lg_srv", server, slen) && get_str(h, "lg_usr", user, ulen);
+    get_str(h, "lg_pw", pass, plen);
+    nvs_close(h);
+    return ok && server[0] && user[0];
+}
+
+void rd_settings_save_login(const char *server, const char *user, const char *pass)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_str(h, "lg_srv", server);
+    nvs_set_str(h, "lg_usr", user);
+    nvs_set_str(h, "lg_pw", pass);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 void rd_settings_sign_out(void)
 {
     nvs_handle_t h;

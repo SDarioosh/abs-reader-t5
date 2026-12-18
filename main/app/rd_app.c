@@ -1,4 +1,5 @@
 #include "rd_app.h"
+#include "cJSON.h"
 #include "rd_console.h"
 
 #include <stdio.h>
@@ -119,24 +120,32 @@ rd_cfg_state_t rd_app_load_config(void)
             }
         }
     }
-    if (!json) {
-        a->cfg_state = rd_fs_exists(RD_SD_CONFIG) ? RD_CFG_INVALID : RD_CFG_MISSING;
-        if (a->cfg_state == RD_CFG_INVALID) {
-            snprintf(a->cfg_err, sizeof(a->cfg_err), "config.json can't be read (larger than %d KB?)",
-                     CONFIG_MAX / 1024);
-        }
-        a->signed_in = false;
-        return a->cfg_state;
-    }
     rd_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    const int rc = rd_config_parse(json, &cfg, a->cfg_err, sizeof(a->cfg_err));
-    free(json);
-    if (rc != 0) {
-        a->cfg_state = RD_CFG_INVALID;
-        a->signed_in = false;
-        ESP_LOGW(TAG, "%s", a->cfg_err);
-        return a->cfg_state;
+    bool from_reader = false; /* no config.json: the account typed on the reader itself */
+    if (!json && !rd_fs_exists(RD_SD_CONFIG)) {
+        from_reader = rd_settings_load_login(cfg.server, sizeof(cfg.server), cfg.username,
+                                             sizeof(cfg.username), cfg.password, sizeof(cfg.password));
+        cfg.keep_password = true;
+    }
+    if (!from_reader) {
+        if (!json) {
+            a->cfg_state = rd_fs_exists(RD_SD_CONFIG) ? RD_CFG_INVALID : RD_CFG_MISSING;
+            if (a->cfg_state == RD_CFG_INVALID) {
+                snprintf(a->cfg_err, sizeof(a->cfg_err), "config.json can't be read (larger than %d KB?)",
+                         CONFIG_MAX / 1024);
+            }
+            a->signed_in = false;
+            return a->cfg_state;
+        }
+        const int rc = rd_config_parse(json, &cfg, a->cfg_err, sizeof(a->cfg_err));
+        free(json);
+        if (rc != 0) {
+            a->cfg_state = RD_CFG_INVALID;
+            a->signed_in = false;
+            ESP_LOGW(TAG, "%s", a->cfg_err);
+            return a->cfg_state;
+        }
     }
     a->cfg = cfg;
     a->cfg_state = RD_CFG_OK;
@@ -169,6 +178,32 @@ rd_cfg_state_t rd_app_load_config(void)
              a->signed_in ? "signed in" : "not signed in",
              cfg.password[0] ? "password present" : "no password");
     return a->cfg_state;
+}
+
+bool rd_app_write_config(const char *server, const char *user, const char *pass)
+{
+    if (rd_fs_exists(RD_SD_CONFIG)) {
+        return false;
+    }
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "server", server);
+    cJSON_AddStringToObject(root, "username", user);
+    cJSON_AddStringToObject(root, "password", pass);
+    char *txt = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (!txt) {
+        return false;
+    }
+    rd_fs_mkdirs(RD_SD_APP_DIR);
+    const bool ok = rd_fs_write_all(RD_SD_CONFIG, txt, strlen(txt)) == 0;
+    memset(txt, 0, strlen(txt));
+    free(txt);
+    if (ok) {
+        ESP_LOGI(TAG, "config.json written to the card");
+    } else {
+        ESP_LOGW(TAG, "couldn't write config.json");
+    }
+    return ok;
 }
 
 void rd_app_set_signed_in(const char *user_id)

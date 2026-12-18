@@ -71,6 +71,9 @@ rd_app_state_t *rd_app(void);
 /* (Re)read config.json (SD must be mounted), apply TZ and the Wi-Fi networks, and work out
  * whether the stored tokens still belong to it. Returns the config state. */
 rd_cfg_state_t rd_app_load_config(void);
+/* Writes /sdcard/abs-reader/config.json from an account typed on the reader, unless a
+ * config.json is already there (never overwritten). Returns true when it was written. */
+bool rd_app_write_config(const char *server, const char *user, const char *pass);
 /* The Wi-Fi networks the reader tries, in order: those added on the reader (NVS), then
  * config.json's, a name once. Returns how many (at most max). */
 int rd_app_wifi_networks(rd_wifi_net_t *out, int max);

@@ -13,7 +13,7 @@
 #include "ui_screens.h"
 #include "ui_widgets.h"
 
-enum { A_RETRY = 1, A_OFFLINE, A_STATUS, A_CANCEL };
+enum { A_RETRY = 1, A_OFFLINE, A_STATUS, A_CANCEL, A_WIFI, A_LOGIN };
 
 /* Wi-Fi (20 s), /status and the login (15 s each) fit well inside this; past it the result
  * is taken as lost and the screen offers Retry. A sign-in that does finish later still
@@ -25,6 +25,7 @@ static struct {
     int err;               /* the last sign-in's abs_err_t, 0 = none */
     char detail[160];
     int64_t since_ms;      /* when signing_in started */
+    char l_server[96], l_user[72]; /* the account being typed on the reader */
 } S;
 
 static int64_t mono_ms(void)
@@ -81,14 +82,12 @@ static void setup_draw(void)
         y = ui_paragraph(BIG, y + 10, sd == RD_SD_NOT_FAT ? "Card not readable" : "No microSD card", 2);
         y = ui_paragraph(TEXT, y + 10, rd_sd_state_text(sd), 6);
     } else if (a->cfg_state == RD_CFG_MISSING) {
-        ui_header("abs-reader", "Setup");
-        y = ui_paragraph(BIG, y + 10, "Put config.json on the card", 2);
-        y = ui_paragraph(TEXT, y + 10,
-                         "Create the folder abs-reader on the card and the file abs-reader/config.json "
-                         "in it, like this (see README for all options):",
-                         4);
-        y = draw_example(y + 10);
-        y = ui_paragraph(TEXT, y, "Books already downloaded: tap My books.", 2);
+        ui_header("abs-reader", "Welcome");
+        y = ui_paragraph(BIG, y + 10, "Let's set up your reader", 2);
+        y = ui_paragraph(TEXT, y + 14, "1.  Tap Wi-Fi and join your home network.", 2);
+        y = ui_paragraph(TEXT, y + 6,
+                         "2.  Tap Sign in, then type your Audiobookshelf address, username and password.", 3);
+        y = ui_paragraph(TEXT, y + 14, "Books already on the card: tap My books.", 2);
     } else if (a->cfg_state == RD_CFG_INVALID) {
         ui_header("abs-reader", "Setup");
         y = ui_paragraph(BIG, y + 10, "config.json has a problem", 2);
@@ -126,8 +125,17 @@ static void setup_draw(void)
         }
         (void)y;
     }
+    const bool welcome = sd == RD_SD_OK && a->cfg_state == RD_CFG_MISSING;
     const char *labels[3] = {"Retry", offline_ok ? "My books" : NULL, "Settings"};
-    const int ids[3] = {A_RETRY, A_OFFLINE, A_STATUS};
+    int ids[3] = {A_RETRY, A_OFFLINE, A_STATUS};
+    if (welcome) {
+        labels[0] = "Wi-Fi";
+        labels[1] = "Sign in";
+        labels[2] = "My books";
+        ids[0] = A_WIFI;
+        ids[1] = A_LOGIN;
+        ids[2] = A_OFFLINE;
+    }
     if (!S.signing_in) {
         ui_button_row(labels, ids, 3);
     } else if (a->cfg_state == RD_CFG_OK && sd == RD_SD_OK) {
@@ -135,6 +143,39 @@ static void setup_draw(void)
         const int ci[3] = {0, A_CANCEL, 0};
         ui_button_row(cl, ci, 3);
     }
+}
+
+static void pass_done(const char *text, void *ctx)
+{
+    (void)ctx;
+    if (text) {
+        rd_settings_save_login(S.l_server, S.l_user, text);
+        rd_app_write_config(S.l_server, S.l_user, text); /* a copy on the card, so no PC is needed */
+        ui_flow_start(false);
+    }
+    memset(S.l_server, 0, sizeof(S.l_server));
+    memset(S.l_user, 0, sizeof(S.l_user));
+}
+
+static void user_done(const char *text, void *ctx)
+{
+    (void)ctx;
+    if (!text) {
+        return;
+    }
+    snprintf(S.l_user, sizeof(S.l_user), "%s", text);
+    ui_text_input("Password", "The password for your Audiobookshelf account. Tap Show to check it.", "", true, 71,
+                  false, pass_done, NULL);
+}
+
+static void server_done(const char *text, void *ctx)
+{
+    (void)ctx;
+    if (!text) {
+        return;
+    }
+    snprintf(S.l_server, sizeof(S.l_server), "%s", text);
+    ui_text_input("Username", "Your Audiobookshelf username.", "", false, 63, false, user_done, NULL);
 }
 
 static void setup_hit(int id, int arg, bool lng)
@@ -147,6 +188,13 @@ static void setup_hit(int id, int arg, bool lng)
         S.detail[0] = '\0';
         rd_sd_unmount(); /* a card swapped meanwhile is mounted afresh */
         ui_flow_start(false);
+        break;
+    case A_WIFI:
+        ui_wifi_open();
+        break;
+    case A_LOGIN:
+        ui_text_input("Server address", "The web address of your Audiobookshelf, like https://abs.example.com", "https://",
+                      false, 71, false, server_done, NULL);
         break;
     case A_OFFLINE:
         ui_library_show(true);
