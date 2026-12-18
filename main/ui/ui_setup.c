@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_timer.h"
 #include "gfx.h"
 #include "rd_app.h"
 #include "rd_sd.h"
@@ -12,13 +13,34 @@
 #include "ui_screens.h"
 #include "ui_widgets.h"
 
-enum { A_RETRY = 1, A_OFFLINE, A_STATUS };
+enum { A_RETRY = 1, A_OFFLINE, A_STATUS, A_CANCEL };
+
+/* Wi-Fi (20 s), /status and the login (15 s each) fit well inside this; past it the result
+ * is taken as lost and the screen offers Retry. A sign-in that does finish later still
+ * counts. */
+#define SIGN_IN_WATCHDOG_MS 90000
 
 static struct {
     bool signing_in;
     int err;               /* the last sign-in's abs_err_t, 0 = none */
     char detail[160];
+    int64_t since_ms;      /* when signing_in started */
 } S;
+
+static int64_t mono_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+/* Stop waiting for the sign-in (Cancel, or the watchdog): the failed state, with Retry. */
+static void stop_waiting(int err, const char *detail)
+{
+    rd_net_cancel();
+    S.signing_in = false;
+    S.err = err;
+    snprintf(S.detail, sizeof(S.detail), "%s", detail);
+    ui_invalidate();
+}
 
 static const char *const CONFIG_EXAMPLE =
     "{\n"
@@ -108,6 +130,10 @@ static void setup_draw(void)
     const int ids[3] = {A_RETRY, A_OFFLINE, A_STATUS};
     if (!S.signing_in) {
         ui_button_row(labels, ids, 3);
+    } else if (a->cfg_state == RD_CFG_OK && sd == RD_SD_OK) {
+        const char *cl[3] = {NULL, "Cancel", NULL};
+        const int ci[3] = {0, A_CANCEL, 0};
+        ui_button_row(cl, ci, 3);
     }
 }
 
@@ -128,14 +154,35 @@ static void setup_hit(int id, int arg, bool lng)
     case A_STATUS:
         ui_status_open();
         break;
+    case A_CANCEL:
+        if (S.signing_in) {
+            stop_waiting(ABS_ERR_CANCELLED, "Sign-in stopped. Tap Retry to try again.");
+        }
+        break;
     default:
         break;
     }
 }
 
+static void setup_tick(void)
+{
+    if (S.signing_in && mono_ms() - S.since_ms > SIGN_IN_WATCHDOG_MS) {
+        stop_waiting(ABS_ERR_NETWORK, "Signing in took too long. Check that the Wi-Fi and the "
+                                      "server are working, then tap Retry.");
+    }
+}
+
 static void setup_job(const rd_job_result_t *r)
 {
-    if (r->kind != RD_JOB_SIGN_IN || !S.signing_in) {
+    if (r->kind != RD_JOB_SIGN_IN) {
+        return;
+    }
+    if (!S.signing_in) {
+        /* late, after Cancel or the watchdog: a success still signs in */
+        if (r->err == ABS_OK && S.err && ui_top() == &ui_setup_screen) {
+            S.err = 0;
+            ui_flow_signed_in();
+        }
         return;
     }
     S.signing_in = false;
@@ -153,6 +200,7 @@ const ui_screen_t ui_setup_screen = {
     .draw = setup_draw,
     .on_hit = setup_hit,
     .on_job = setup_job,
+    .on_tick = setup_tick,
 };
 
 void ui_setup_show(void)
@@ -167,6 +215,7 @@ void ui_setup_show(void)
 void ui_setup_signing_in(void)
 {
     S.signing_in = true;
+    S.since_ms = mono_ms();
     S.err = 0;
     S.detail[0] = '\0';
     if (ui_top() != &ui_setup_screen) {

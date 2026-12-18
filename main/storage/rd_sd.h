@@ -34,6 +34,10 @@ typedef enum {
  * setup screen's Retry, a card inserted later). Never formats the card. */
 rd_sd_state_t rd_sd_mount(void);
 void rd_sd_unmount(void);
+/* Ask the mounted card whether it is still there (one status command); when it doesn't
+ * answer (pulled out, put back, a contact glitch), unmount and mount it again. Call only
+ * when no file is open (no network job running). Returns the state after. */
+rd_sd_state_t rd_sd_check(void);
 rd_sd_state_t rd_sd_state(void);
 /* One line for the setup screen, e.g. "No microSD card: insert a FAT32-formatted card". */
 const char *rd_sd_state_text(rd_sd_state_t st);

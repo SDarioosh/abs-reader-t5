@@ -834,16 +834,21 @@ void rd_net_cancel_item(const char *item_id)
     portEXIT_CRITICAL(&s_longs_mux);
 }
 
-bool rd_net_downloading(const char *item_id)
+bool rd_net_has_job(const char *item_id, rd_job_kind_t kind)
 {
     bool found = false;
     portENTER_CRITICAL(&s_longs_mux);
     for (int i = 0; i < QUEUE_LEN + 1 && !found; i++) {
-        found = s_longs[i].used && !s_longs[i].cancelled && s_longs[i].kind == RD_JOB_DOWNLOAD &&
+        found = s_longs[i].used && !s_longs[i].cancelled && s_longs[i].kind == kind &&
                 strcmp(s_longs[i].id, item_id) == 0;
     }
     portEXIT_CRITICAL(&s_longs_mux);
     return found;
+}
+
+bool rd_net_downloading(const char *item_id)
+{
+    return rd_net_has_job(item_id, RD_JOB_DOWNLOAD);
 }
 
 void rd_net_drop_queued(void)

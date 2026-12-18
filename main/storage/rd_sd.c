@@ -101,6 +101,20 @@ void rd_sd_unmount(void)
     }
 }
 
+rd_sd_state_t rd_sd_check(void)
+{
+    if (!s_card) {
+        return rd_sd_mount();
+    }
+    const esp_err_t err = sdmmc_get_status(s_card);
+    if (err == ESP_OK) {
+        return s_state;
+    }
+    ESP_LOGW(TAG, "card not answering (%s): mounting it again", esp_err_to_name(err));
+    rd_sd_unmount();
+    return rd_sd_mount();
+}
+
 rd_sd_state_t rd_sd_state(void)
 {
     return s_state;

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -46,6 +47,7 @@ static struct {
     int64_t opened_ms, pushed_ms;
     int turns;          /* since open */
     bool pull_pending;
+    bool damage_told;   /* a chapter with text failed to load: said once, cache marked */
 } R;
 
 static const rd_page_geom_t GEOM = {.width = W, .height = H, .footer_height = FOOTER_H};
@@ -71,11 +73,30 @@ static void chapter_title(int spine)
     }
 }
 
-/* Load (paginate) a chapter; false when it has no pages (empty or non-linear). */
+/* A chapter that book.idx says has text didn't load (a damaged or missing chapter file):
+ * say so once and remove book.idx, so the next open converts the book again (the repair). */
+static void chapter_damaged(int spine, bool toast)
+{
+    ESP_LOGW(TAG, "chapter %d has text but didn't load: cache marked for a fresh conversion", spine);
+    if (R.damage_told) {
+        return;
+    }
+    R.damage_told = true;
+    char idx[240];
+    snprintf(idx, sizeof(idx), "%s/book.idx", R.cache);
+    rd_app_files_lock();
+    unlink(idx);
+    rd_app_files_unlock();
+    if (toast) {
+        ui_toast("Part of this book couldn't be read. Open it again to repair it.");
+    }
+}
+
+/* Load (paginate) a chapter; false when it has no pages (empty or non-linear). The pages of
+ * the chapter loaded before stay as they are when this one fails, so the caller can stay
+ * on its page. */
 static bool load_chapter(int spine)
 {
-    rd_layout_pages_free(&R.pages);
-    memset(&R.pages, 0, sizeof(R.pages));
     if (spine < 0 || spine >= R.nspine) {
         return false;
     }
@@ -84,12 +105,17 @@ static bool load_chapter(int spine)
     if (rd_book_spine_linear(R.book, spine) && rd_book_spine_size(R.book, spine) == 0) {
         return false;
     }
-    const int rc = rd_layout_chapter(R.book, R.cache, spine, &rd_app()->layout, &GEOM, &R.pages);
-    if (rc != 0 || R.pages.npages <= 0) {
-        rd_layout_pages_free(&R.pages);
-        memset(&R.pages, 0, sizeof(R.pages));
+    rd_chapter_pages_t pages = {0};
+    const int rc = rd_layout_chapter(R.book, R.cache, spine, &rd_app()->layout, &GEOM, &pages);
+    if (rc != 0 || pages.npages <= 0) {
+        rd_layout_pages_free(&pages);
+        if (rc != 0 && rd_book_spine_size(R.book, spine) > 0) {
+            chapter_damaged(spine, true);
+        }
         return false;
     }
+    rd_layout_pages_free(&R.pages);
+    R.pages = pages;
     R.spine = spine;
     chapter_title(spine);
     return true;
@@ -125,6 +151,9 @@ static bool go_to(rd_pos_t pos)
 
 static rd_pos_t cur_pos(void)
 {
+    if (!R.pages.starts || R.page < 0 || R.page >= R.pages.npages) {
+        return (rd_pos_t){.spine = R.spine};
+    }
     return R.pages.starts[R.page];
 }
 
@@ -261,6 +290,11 @@ void ui_reader_open(const char *item_id)
         R.open = true;
         rd_settings_set_str("last_book", item_id);
     }
+    if (R.converting && !rd_net_has_job(R.id, RD_JOB_CONVERT)) {
+        /* its result never arrived (an event lost on the way): not converting any more */
+        ESP_LOGW(TAG, "%s: no conversion running: starting again", R.id);
+        R.converting = false;
+    }
     if (!R.ready) {
         R.err[0] = '\0';
         if (rd_book_cache_ok(R.cache)) {
@@ -345,6 +379,8 @@ static void rd_draw(void)
             gfx_text(TEXT, MARGIN, 440, line, GFX_INK);
             ui_progress_bar((EpdRect){MARGIN, 460, LIST_W, 36}, R.conv_done, R.conv_total);
             ui_paragraph(TEXT, 560, "This happens once per book (and after an update of the reader).", 3);
+            /* stops the conversion; the book starts it again when opened */
+            ui_button((EpdRect){MARGIN, ROW_Y, 160, ROW_H - 8}, "Library", A_BACK, 0, false);
         } else {
             ui_paragraph(TEXT, TOP + 60, R.err[0] ? R.err : "Opening\xe2\x80\xa6", 8);
             ui_button((EpdRect){MARGIN, ROW_Y, 160, ROW_H - 8}, "Library", A_BACK, 0, false);
@@ -365,7 +401,10 @@ static void rd_draw(void)
     }
     if (rd_layout_render(R.book, &R.pages, R.spine, R.page, &rd_app()->layout, &GEOM, rd_epd_fb(),
                          footer) != 0) {
-        gfx_text(TEXT, MARGIN, 100, "This page can't be drawn.", GFX_INK);
+        /* the page table loaded but the chapter's text didn't (a damaged chapter file) */
+        gfx_wrap(TEXT, MARGIN, 100, W - 2 * MARGIN,
+                 "This page can't be drawn. Close the book and open it again to repair it.", GFX_INK, 0, 3);
+        chapter_damaged(R.spine, false);
     }
 }
 
@@ -393,9 +432,7 @@ static void turn(int dir)
                 s++;
             }
             if (s >= R.nspine) {
-                /* the end: back to the last page we had, and ask once */
-                load_chapter(R.spine);
-                R.page = R.pages.npages - 1;
+                /* the end: the page we were on is still loaded; ask once */
                 if (!R.at_end_asked) {
                     R.at_end_asked = true;
                     ui_dialog("The end", "Mark this book as finished? It shows as finished on your "
@@ -414,9 +451,7 @@ static void turn(int dir)
                 s--;
             }
             if (s < 0) {
-                load_chapter(R.spine);
-                R.page = 0;
-                return;
+                return; /* the first page: still loaded */
             }
             R.page = R.pages.npages - 1;
         }
@@ -547,6 +582,9 @@ static void rd_job(const rd_job_result_t *r)
     switch (r->kind) {
     case RD_JOB_CONVERT:
         R.converting = false;
+        if (R.ready) {
+            break; /* already opened (ui_reader_open found the cache done meanwhile) */
+        }
         if (r->err == ABS_OK) {
             finish_open();
         } else {

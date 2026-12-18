@@ -47,6 +47,11 @@ void rd_sd_unmount(void)
     }
 }
 
+rd_sd_state_t rd_sd_check(void)
+{
+    return rd_sd_mount(); /* flash doesn't come and go */
+}
+
 rd_sd_state_t rd_sd_state(void)
 {
     return s_state;

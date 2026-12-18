@@ -259,7 +259,18 @@ abs_err_t abs_status(abs_client_t *c, char *server_version, size_t len)
         }
         cJSON_Delete(root);
     }
-    if (e != ABS_OK) set_error(c, "That doesn't look like an Audiobookshelf server (HTTP %d)", resp.status);
+    if (e != ABS_OK) {
+        /* A web page instead of JSON: most often a hotel or guest network's sign-in page,
+         * which answers every address until someone signs in with a browser. */
+        const char *b = resp.body ? resp.body : "";
+        b += strspn(b, " \t\r\n");
+        if (*b == '<' || strstr(b, "<html") || strstr(b, "<HTML")) {
+            set_error(c, "A web page answered instead of the server. On a hotel or guest Wi-Fi a "
+                         "sign-in page may be in the way (this reader can't open it).");
+        } else {
+            set_error(c, "That doesn't look like an Audiobookshelf server (HTTP %d)", resp.status);
+        }
+    }
     rd_http_resp_free(&resp);
     return e;
 }

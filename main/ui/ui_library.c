@@ -670,6 +670,12 @@ static void lib_job(const rd_job_result_t *r)
 static void lib_enter(void)
 {
     L.dl_stale = true;
+    /* a card pulled out and put back while awake: mounted again here (not under a job) */
+    if (!rd_net_busy()) {
+        rd_app_files_lock();
+        rd_sd_check();
+        rd_app_files_unlock();
+    }
 }
 
 const ui_screen_t ui_library_screen = {

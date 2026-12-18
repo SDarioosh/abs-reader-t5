@@ -35,7 +35,7 @@ static volatile rd_wifi_state_t s_state = RD_WIFI_OFF;
 static int s_holders;
 static int64_t s_idle_since_ms;
 static char s_ssid[33];
-static char s_err[96] = "";
+static char s_err[160] = "";
 static volatile bool s_synced;
 static int s_last_reason;
 /* Server work holds the CPU at full speed and out of light sleep: downloads and TLS
@@ -127,11 +127,12 @@ void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n)
 static const char *reason_text(int r)
 {
     switch (r) {
-    case WIFI_REASON_NO_AP_FOUND: return "network not found";
+    case WIFI_REASON_NO_AP_FOUND:
+        return "not found. Check the name in config.json; this reader needs a 2.4 GHz network";
     case WIFI_REASON_AUTH_FAIL:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
-    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "wrong password?";
-    case WIFI_REASON_ASSOC_FAIL: return "association failed";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "password refused (it may have changed)";
+    case WIFI_REASON_ASSOC_FAIL: return "the router didn't let the reader join";
     default: return "disconnected";
     }
 }
@@ -161,7 +162,7 @@ static bool try_network(const rd_wifi_net_t *n, int timeout_ms)
         return true;
     }
     snprintf(s_err, sizeof(s_err), "\"%s\": %s", n->ssid,
-             (b & BIT_FAILED) ? reason_text(s_last_reason) : "no answer");
+             (b & BIT_FAILED) ? reason_text(s_last_reason) : "no answer (too far from the router?)");
     esp_wifi_disconnect();
     return false;
 }

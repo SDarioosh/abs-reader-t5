@@ -74,6 +74,8 @@ void rd_net_cancel(void);
 void rd_net_cancel_item(const char *item_id);
 /* A download of this book is queued or running (and not cancelled). */
 bool rd_net_downloading(const char *item_id);
+/* A long job (download, conversion) of this kind for this book is queued or running. */
+bool rd_net_has_job(const char *item_id, rd_job_kind_t kind);
 /* A job is running or queued. */
 bool rd_net_busy(void);
 /* Empties the queue (jobs not started yet are dropped without a result). For deep sleep. */

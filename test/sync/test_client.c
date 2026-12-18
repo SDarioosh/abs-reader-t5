@@ -88,6 +88,7 @@ static void status_checks_the_app(void)
     CHECK_EQ_STR(ver, "2.39.0");
     setup(&c, &f, h_not_abs, "", "");
     CHECK_EQ_INT(abs_status(&c, ver, sizeof(ver)), ABS_ERR_NOT_ABS);
+    CHECK_CONTAINS(c.last_error, "sign-in page"); /* a captive portal's page */
     f.down = true;
     CHECK_EQ_INT(abs_status(&c, ver, sizeof(ver)), ABS_ERR_NETWORK);
     CHECK_CONTAINS(c.last_error, "connection refused");

@@ -689,6 +689,35 @@ class Scenarios(walk.Walk):
         self.check(".part" not in listing, "a .part file was left on the card")
         return f"cancelled before sleep; {'Wi-Fi off logged' if wifi_off else 'no Wi-Fi line'}"
 
+    def sc_damaged_chapter(self):
+        """A chapter file lost from the cache: said once, and the next open repairs it."""
+        e = self.e
+        m = e.mark()
+        self.reader()
+        opened = self.log_since(m, r"reader: opened ") or [x for x in e.lines if "reader: opened " in x]
+        item, at = re.search(r"opened (\S+) at (\d+):", opened[-1]).groups()
+        spine = int(at)
+        self.close_reader()
+        cache = f"/sdcard/abs-reader/books/{item}/cache"
+        m = e.mark()
+        e.cmd(f"ls {cache}")
+        time.sleep(2)
+        names = [x.split()[0] for x in e.lines[m:] if re.search(rf"(ch{spine:04d}\.blk|-{spine:04d}\.pg)", x)]
+        for n in names:
+            self.act(f"rm {cache}/{n}", frame=False, quiet=1)
+        m = e.mark()
+        self.reader()
+        e.settle(3)
+        self.shot("damaged")
+        told = self.log_since(m, r"toast: Part of this book|didn't load: cache marked")
+        self.check(told, "nothing said about the missing chapter")
+        self.close_reader()
+        m = e.mark()
+        self.act("screen reader", wait=r"reader: opened", timeout=240, quiet=4)
+        self.check(self.log_since(m, r"convert .*: ok"), "the book wasn't converted again")
+        self.shot("repaired")
+        return f"removed {len(names)} file(s) of chapter {spine}; told, then converted again"
+
     def sc_config_tmp(self):
         """Only config.json.tmp on the card (a rewrite cut off): it is put back and used."""
         e = self.e
@@ -766,6 +795,7 @@ class Scenarios(walk.Walk):
             "sleep_cycles",
             "sleep_during_download",
             "delete_last_then_sleep",
+            "damaged_chapter",
             "battery",
             "sleep_with_download_queued",
             "config_tmp",
