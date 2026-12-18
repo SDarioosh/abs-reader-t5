@@ -1,0 +1,66 @@
+# Battery bench: status and handoff
+
+Branch `battery-bench` (from main after PR 2). Goal: bench-test and apply the remaining
+battery-audit fixes (M4 Wi-Fi power save + TX cap, M3 HTTP keep-alive, H1 phase-scoped PM
+locks; investigate M2 front-light lock and button interrupts). Nothing of those is started.
+
+## Where it stands: blocked on the baseline
+
+The T5 (COM105 on the author's PC) boots, joins Wi-Fi, syncs (`sync all: ok (3135 ms)`) and
+downloads books, but **converting a downloaded EPUB fails with "can't write to the SD card"**.
+The side button, BOOT short press and BOOT long press (sleep) were not yet checked.
+
+Log signature (a convert job, so PR 2's Wi-Fi-hold change is not involved):
+
+    E sdmmc_cmd: allocate_dma_buf: not enough mem, err=0x101
+    E diskio_sdmmc: sdmmc_write_blocks failed (0x101)    (or sdmmc_read_blocks)
+
+What was learned:
+- IDF's `allocate_dma_buf` halves its request until a single 512-byte block fails, so the
+  internal DMA heap is effectively empty at the moment of the failure. At convert start it has
+  37 KB free (largest block 19 KB).
+- Zip step log: on the third entry (a deflated one) free DMA heap fell 28 KB -> 5.5 KB. Cause:
+  `rd_zip.c` took an 11 KB `tinfl_decompressor` and a 16 KB input buffer from the internal heap
+  (`SPIRAM_MALLOC_ALWAYSINTERNAL=16384` sends every malloc <= 16 KB to internal RAM).
+- After moving those out, the convert ran ~10 s longer and then a *write* failed. After routing
+  `rd_write_file_atomic`/`rd_zip` I/O through a static 4 KB internal buffer, it still fails
+  (4.4 s into a convert job, on a write). So another writer, or the FATFS/VFS side, still
+  needs internal DMA memory that is gone. Not yet found.
+
+## Uncommitted-before-this-commit experiments (all in this WIP commit)
+- `rd_zip.c`: inflate state to PSRAM, 4 KB internal read buffer, reads via `rd_io_read`.
+- `rd_cache.c` / `rd_book_internal.h`: `rd_io_read` / `rd_io_write` (static 4 KB bounce buffer
+  with an atomic busy flag; falls back to 4 KB pieces from the caller's buffer).
+- Earlier commit 2194f1b (4 KB chunked writes in `rd_cache.c`/`rd_sd.c`) was superseded;
+  the `rd_sd.c` change is reverted here.
+None of this has fixed the failure; keep or drop it once the real cause is found.
+
+## Next steps to find the cause
+1. Log `heap_caps_get_free_size(MALLOC_CAP_DMA)` / largest block at each convert step
+   (per spine item, before each write) and find where it collapses; also log the failing
+   write's size. Candidates: the XHTML converter (`rd_xhtml.c`, `rd_cache.c` chapter buffers,
+   `grow()`/`realloc` in `rd_convert.c`: all <= 16 KB mallocs land in internal RAM), and the
+   cover writer `rd_cover.c` (one big `fwrite` of a PSRAM buffer).
+2. Probable real fix: lower `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` (e.g. 1024-4096) in
+   `sdkconfig.defaults` so mid-size allocations go to PSRAM and internal RAM stays free for
+   the SD driver. This is an sdkconfig default change: ask the owner first.
+3. To rule PR 2 out, flash `5e6cf61` and run the same convert.
+4. Once download + convert + open pass, check the side button, BOOT short press and BOOT long
+   press, then record baselines below and start M4.
+
+## Bench table (nothing measured yet)
+
+| State | Before | After M4 | After M3 | After H1 |
+|---|---|---|---|---|
+| Idle on a page, light off | | | | |
+| Reading, light 50% | | | | |
+| Library sync | | | | |
+| Download of the same mid-size EPUB | | | | |
+| Conversion after it | | | | |
+| Deep sleep | | | | |
+
+Notes: while USB power is present the firmware holds a no-light-sleep lock, so USB readings
+say nothing about sleep; measure on battery, or use relative checks (download time, the
+`rd_net` "<job> <id>: ok (N ms)" durations, how long the radio stays up). The Wi-Fi driver
+already runs `pm start, type: 1` (MIN_MODEM) by default, so M4's gain is MAX_MODEM while
+associated-idle plus the TX power cap.

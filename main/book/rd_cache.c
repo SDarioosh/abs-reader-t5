@@ -10,6 +10,10 @@
  *   nruns x { u16 start, u8 style, u8 0 }
  *   path pool (NUL-terminated element paths) */
 #include <errno.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -75,19 +79,55 @@ void rd_buf_free(rd_buf_t *b)
     memset(b, 0, sizeof(*b));
 }
 
-/* Writes in pieces of at most 4 KB. A big fwrite() from a PSRAM buffer makes the SD driver
- * allocate a DMA bounce buffer of the whole size in internal RAM, which fails ("can't write
- * to the SD card") once that heap is tight; a 4 KB piece needs only a small one. */
-static size_t write_chunked(FILE *f, const void *buf, size_t len)
+/* SD card I/O through a 4 KB internal buffer. The card's SPI driver can only DMA from internal
+ * RAM: handed a PSRAM buffer it allocates a temporary internal one per call, and while a
+ * conversion has the internal heap nearly used up that allocation fails ("can't write to the
+ * SD card"). Static internal RAM can't run out. If another task is using it, fall back to the
+ * caller's buffer in 4 KB pieces. */
+static uint8_t s_io[4096] __attribute__((aligned(4)));
+static atomic_flag s_io_busy = ATOMIC_FLAG_INIT;
+
+size_t rd_io_write(FILE *f, const void *buf, size_t len)
 {
-    const unsigned char *p = buf;
+    const uint8_t *p = buf;
+    const bool have = !atomic_flag_test_and_set(&s_io_busy);
     size_t done = 0;
     while (done < len) {
-        const size_t n = len - done > 4096 ? 4096 : len - done;
-        if (fwrite(p + done, 1, n, f) != n) {
+        const size_t n = len - done > sizeof(s_io) ? sizeof(s_io) : len - done;
+        const void *src = p + done;
+        if (have) {
+            memcpy(s_io, src, n);
+            src = s_io;
+        }
+        if (fwrite(src, 1, n, f) != n) {
             break;
         }
         done += n;
+    }
+    if (have) {
+        atomic_flag_clear(&s_io_busy);
+    }
+    return done;
+}
+
+size_t rd_io_read(FILE *f, void *buf, size_t len)
+{
+    uint8_t *p = buf;
+    const bool have = !atomic_flag_test_and_set(&s_io_busy);
+    size_t done = 0;
+    while (done < len) {
+        const size_t n = len - done > sizeof(s_io) ? sizeof(s_io) : len - done;
+        void *dst = have ? (void *)s_io : (void *)(p + done);
+        if (fread(dst, 1, n, f) != n) {
+            break;
+        }
+        if (have) {
+            memcpy(p + done, s_io, n);
+        }
+        done += n;
+    }
+    if (have) {
+        atomic_flag_clear(&s_io_busy);
     }
     return done;
 }
@@ -103,7 +143,7 @@ int rd_write_file_atomic(const char *path, const void *buf, size_t len)
     if (!f) {
         return -1;
     }
-    bool ok = write_chunked(f, buf, len) == len;
+    bool ok = rd_io_write(f, buf, len) == len;
     int e = errno;
     ok = (fflush(f) == 0) && ok;
     if (!ok && !e) {
