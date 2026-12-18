@@ -358,7 +358,7 @@ static void convert(rd_job_kind_t kind, const char *item_id, rd_job_result_t *r)
     snprintf(r->detail, sizeof(r->detail), "%s", err); /* a chapter left empty, if any */
 }
 
-static void job_download(const rd_job_t *j, rd_job_result_t *r)
+static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
 {
     char dir[200], epub[200];
     rd_app_book_path(j->id, "", dir, sizeof(dir));
@@ -431,8 +431,14 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r)
     /* The covers (book screen, Asleep screen, thumbnail) while Wi-Fi is up: a failure only
      * means the placeholder, and the next open or sync tries again. */
     cover_big(j->id);
-    /* Converted right away, still holding the CPU at full speed (the Wi-Fi hold); the
-     * radio idles and goes off 30 s after the job. */
+    /* The conversion needs no network and can run for minutes, so let the Wi-Fi hold go
+     * first: the radio idles and goes off RD_WIFI_IDLE_MS later, and the conversion runs
+     * under the normal clock and light-sleep rules, like a convert job. run() sees *held
+     * false and doesn't release it again. */
+    if (*held) {
+        rd_wifi_release();
+        *held = false;
+    }
     convert(RD_JOB_DOWNLOAD, j->id, r);
 }
 
@@ -838,7 +844,7 @@ static void run(const rd_job_t *j)
     case RD_JOB_LIBRARIES: job_libraries(r); break;
     case RD_JOB_ITEMS: job_items(j, r); break;
     case RD_JOB_SYNC_ALL: job_sync_all(r); break;
-    case RD_JOB_DOWNLOAD: job_download(j, r); break;
+    case RD_JOB_DOWNLOAD: job_download(j, r, &held); break;
     case RD_JOB_CONVERT: convert(RD_JOB_CONVERT, j->id, r); break;
     case RD_JOB_PUSH: job_push(j, r); break;
     case RD_JOB_PULL: job_pull(j, r); break;
