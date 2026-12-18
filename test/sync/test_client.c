@@ -105,7 +105,7 @@ static void h_login(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *re
     CHECK(fake_header(req, "Authorization") == NULL);
     fake_respond(resp, 200,
                  "{\"user\":{\"id\":\"u1\",\"username\":\"sam\",\"token\":\"legacy\",\"accessToken\":\"jwt\","
-                 "\"refreshToken\":\"r1\",\"mediaProgress\":[]},\"userDefaultLibraryId\":\"lib1\","
+                 "\"refreshToken\":\"r1\",\"mediaProgress\":[{\"id\":\"p\",\"title\":\"]}\"}]},\"userDefaultLibraryId\":\"lib1\","
                  "\"serverSettings\":{\"version\":\"2.30.0\"}}");
 }
 
@@ -136,7 +136,7 @@ static void login_asks_for_refresh_tokens_and_parses_both_token_styles(void)
     CHECK_EQ_STR(lib, "lib1");
     CHECK_EQ_INT(token_changes, 1);
     CHECK_EQ_STR(last_tokens.access, "jwt");
-    CHECK_EQ_INT(f.last_max_body, 2 * 1024 * 1024); /* the login answer carries the progress list */
+    CHECK_EQ_INT(f.last_max_body, 4 * 1024 * 1024); /* the login answer carries the progress list */
 
     setup(&c, &f, h_login_legacy, "", "");
     CHECK_EQ_INT(abs_login(&c, "old", "pw", uid, sizeof(uid), lib, sizeof(lib)), ABS_OK);
@@ -327,6 +327,12 @@ static void reports_the_servers_date_header_for_clock_skew(void)
     CHECK_EQ_INT(abs_libraries(&c, libs, 4), 3);
     CHECK_EQ_INT(seen_date, 784111777000LL);
     CHECK(seen_local > before && seen_local < fake_ms); /* midpoint of send and receive */
+
+    /* room for two: the book libraries win over the podcast one */
+    CHECK_EQ_INT(abs_libraries(&c, libs, 2), 2);
+    CHECK(libs[0].is_book && libs[1].is_book);
+    CHECK_EQ_STR(libs[0].id, "b");
+    CHECK_EQ_STR(libs[1].id, "c");
 }
 
 /* ---- items ---- */
@@ -500,6 +506,21 @@ static void h_me(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
                  "{\"id\":\"bad\"}]}");
 }
 
+static void h_me_tricky(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
+{
+    (void)f;
+    (void)req;
+    fake_respond(resp, 200,
+                 "{\"id\":\"u\",\"bookmarks\":[{\"title\":\"\\\"mediaProgress\\\": [ { ]\"}],"
+                 "\"mediaProgress\" : [ "
+                 "{\"id\":\"p1\",\"libraryItemId\":\"kept\",\"ebookProgress\":0.5,\"lastUpdate\":2000,"
+                 "\"ebookLocation\":\"epubcfi(/6/4!/4/2[a{b}]/1:0)\"},"
+                 "{\"id\":\"p2\",\"libraryItemId\":\"x\\\"}{\",\"progress\":0.5,\"lastUpdate\":9000,"
+                 "\"extra\":{\"nested\":[1,{\"a\":\"]\"}]}},"
+                 "{\"id\":\"p3\",\"libraryItemId\":\"third\",\"progress\":0.1,\"lastUpdate\":1}],"
+                 "\"after\":{\"mediaProgress\":[{\"id\":\"no\",\"libraryItemId\":\"no\",\"lastUpdate\":1}]}}");
+}
+
 static int me_count;
 static void on_me(const abs_progress_t *p, void *arg)
 {
@@ -519,7 +540,14 @@ static void me_progress_streams_records(void)
     me_count = 0;
     CHECK_EQ_INT(abs_me_progress(&c, on_me, &me_count), 2);
     CHECK_EQ_INT(me_count, 2);
-    CHECK_EQ_INT(f.last_max_body, 2 * 1024 * 1024);
+    CHECK_EQ_INT(f.last_max_body, 4 * 1024 * 1024);
+
+    /* the list is walked object by object: strings with brackets, braces, quotes and a key
+     * named like the list inside a title don't confuse it */
+    setup(&c, &f, h_me_tricky, "t", "");
+    me_count = 0;
+    CHECK_EQ_INT(abs_me_progress(&c, on_me, &me_count), 3);
+    CHECK_EQ_INT(me_count, 3);
 }
 
 static void h_garbage(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
@@ -562,7 +590,7 @@ static void h_download(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t 
         fake_respond(resp, 401, "Unauthorized");
         return;
     }
-    CHECK_EQ_STR(fake_path(req), "/api/items/i/ebook");
+    CHECK(strncmp(fake_path(req), "/api/items/i/", 13) == 0); /* the ebook, or a cover */
     if (dl_status != 200) {
         fake_respond(resp, dl_status, "Not Found");
         return;
@@ -623,10 +651,38 @@ static void downloads(void)
     free(back);
     remove(dest);
 
-    /* The connection drops halfway: no partial file, a network error. */
+    /* The connection drops halfway: a network error, and what arrived is kept... */
     f.fail_after = 100000;
     CHECK_EQ_INT(abs_download_ebook(&c, "i", dest, NULL, NULL), ABS_ERR_NETWORK);
-    CHECK(!exists(part) && !exists(dest));
+    CHECK(stat(part, &st) == 0 && st.st_size == 100000 && !exists(dest));
+    f.fail_after = 0;
+    /* ...so the next attempt continues from there and the file comes out whole */
+    last_done = 0;
+    CHECK_EQ_INT(abs_download_ebook(&c, "i", dest, on_progress, NULL), ABS_OK);
+    CHECK_EQ_INT(f.last_from, 100000);
+    CHECK_EQ_INT(last_done, (int64_t)payload_len);
+    CHECK(!exists(part));
+    fp = fopen(dest, "rb");
+    back = malloc(payload_len);
+    CHECK(fp && fread(back, 1, payload_len, fp) == payload_len);
+    if (fp) fclose(fp);
+    CHECK(memcmp(back, payload, payload_len) == 0);
+    free(back);
+    remove(dest);
+    /* a server that ignores the Range sends it all again: the .part starts over */
+    f.fail_after = 50000;
+    CHECK_EQ_INT(abs_download_ebook(&c, "i", dest, NULL, NULL), ABS_ERR_NETWORK);
+    f.fail_after = 0;
+    f.ignore_range = true;
+    CHECK_EQ_INT(abs_download_ebook(&c, "i", dest, NULL, NULL), ABS_OK);
+    CHECK_EQ_INT(f.last_from, 0);
+    CHECK(stat(dest, &st) == 0 && st.st_size == (off_t)payload_len);
+    f.ignore_range = false;
+    remove(dest);
+    /* a cover is never continued: a drop leaves nothing */
+    f.fail_after = 100000;
+    CHECK_EQ_INT(abs_download_cover(&c, "i", 100, dest), ABS_ERR_NETWORK);
+    CHECK(!exists(part));
     f.fail_after = 0;
 
     /* Cancelled from the progress callback. */

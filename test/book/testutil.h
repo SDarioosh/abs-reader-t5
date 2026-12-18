@@ -39,6 +39,16 @@ extern int t_failures;
         }                                                                              \
     } while (0)
 
+#define CHECK_CONTAINS(hay, needle)                                                    \
+    do {                                                                               \
+        const char *h_ = (hay);                                                        \
+        if (!h_ || !strstr(h_, (needle))) {                                            \
+            fprintf(stderr, "%s:%d: \"%s\" does not contain \"%s\"\n", __FILE__,       \
+                    __LINE__, h_ ? h_ : "(null)", (needle));                           \
+            t_failures++;                                                              \
+        }                                                                              \
+    } while (0)
+
 #define T_DONE()                                                                       \
     do {                                                                               \
         if (t_failures) {                                                              \

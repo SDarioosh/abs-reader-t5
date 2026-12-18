@@ -181,7 +181,20 @@ int rd_zip_find(const rd_zip_t *z, const char *name)
     return -1;
 }
 
+static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *len, char *err, size_t err_len);
+
 char *rd_zip_read(rd_zip_t *z, int index, size_t max, size_t *len, char *err, size_t err_len)
+{
+    return read_entry(z, index, max, false, len, err, err_len);
+}
+
+char *rd_zip_read_head(rd_zip_t *z, int index, size_t max, size_t *len, char *err, size_t err_len)
+{
+    return read_entry(z, index, max, true, len, err, err_len);
+}
+
+/* head: an entry bigger than max gives its first max bytes (not checksummed) instead of an error */
+static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *len, char *err, size_t err_len)
 {
     *len = 0;
     if (index < 0 || index >= z->count) {
@@ -197,10 +210,11 @@ char *rd_zip_read(rd_zip_t *z, int index, size_t max, size_t *len, char *err, si
         rd_set_err(err, err_len, "unsupported compression in EPUB");
         return NULL;
     }
-    if (en->size > max) {
+    if (en->size > max && !head) {
         rd_set_err(err, err_len, "file in EPUB too large");
         return NULL;
     }
+    const size_t want = en->size > max ? max : en->size; /* < en->size only for a head read */
     uint8_t lfh[30];
     if (fseek(z->f, (long)en->local_offset, SEEK_SET) != 0 || fread(lfh, 1, 30, z->f) != 30 ||
         rd_le32(lfh) != SIG_LFH) {
@@ -212,13 +226,13 @@ char *rd_zip_read(rd_zip_t *z, int index, size_t max, size_t *len, char *err, si
         rd_set_err(err, err_len, "corrupt EPUB");
         return NULL;
     }
-    char *out = malloc((size_t)en->size + 1);
+    char *out = malloc(want + 1);
     if (!out) {
         rd_set_err(err, err_len, "out of memory");
         return NULL;
     }
     if (en->method == 0) {
-        if (en->comp_size != en->size || fread(out, 1, en->size, z->f) != en->size) {
+        if (en->comp_size != en->size || fread(out, 1, want, z->f) != want) {
             free(out);
             rd_set_err(err, err_len, "corrupt EPUB");
             return NULL;
@@ -249,7 +263,7 @@ char *rd_zip_read(rd_zip_t *z, int index, size_t max, size_t *len, char *err, si
                 in_have = want;
                 in_pos = 0;
             }
-            size_t in_n = in_have - in_pos, out_n = en->size - out_pos;
+            size_t in_n = in_have - in_pos, out_n = want - out_pos;
             st = tinfl_decompress(d, in + in_pos, &in_n, (mz_uint8 *)out, (mz_uint8 *)out + out_pos, &out_n,
                                   TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF |
                                       (left ? TINFL_FLAG_HAS_MORE_INPUT : 0));
@@ -262,23 +276,24 @@ char *rd_zip_read(rd_zip_t *z, int index, size_t max, size_t *len, char *err, si
                 break; /* truncated stream */
             }
             if (st == TINFL_STATUS_HAS_MORE_OUTPUT) {
-                break; /* more data than the directory said */
+                break; /* more data than the directory said, or a head read is full */
             }
         }
         free(d);
         free(in);
-        if (st != TINFL_STATUS_DONE || out_pos != en->size) {
+        const bool head_full = want < en->size && st == TINFL_STATUS_HAS_MORE_OUTPUT && out_pos == want;
+        if (!head_full && (st != TINFL_STATUS_DONE || out_pos != en->size)) {
             free(out);
             rd_set_err(err, err_len, "corrupt EPUB (bad compressed data)");
             return NULL;
         }
     }
-    if (rd_crc32(0, out, en->size) != en->crc) {
+    if (want == en->size && rd_crc32(0, out, en->size) != en->crc) {
         free(out);
         rd_set_err(err, err_len, "corrupt EPUB (checksum)");
         return NULL;
     }
-    out[en->size] = 0;
-    *len = en->size;
+    out[want] = 0;
+    *len = want;
     return out;
 }

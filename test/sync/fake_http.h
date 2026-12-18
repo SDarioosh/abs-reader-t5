@@ -25,6 +25,8 @@ struct fake_http {
     size_t last_max_body;      /* max_body of the last request() */
     bool down;                 /* no response at all (Wi-Fi off) */
     int64_t fail_after;        /* download: connection drops after this many bytes (0 = never) */
+    bool ignore_range;         /* download: the server answers a resumed request with the whole file */
+    int64_t last_from;         /* download: byte the last transfer started at (-1: none) */
 };
 
 void fake_http_init(fake_http_t *f, fake_handler_fn handler, void *arg);

@@ -92,7 +92,8 @@ typedef struct {
     int display_order;
 } abs_library_t;
 
-/* GET /api/libraries, sorted by displayOrder. Returns count (<= max) or a negative abs_err_t. */
+/* GET /api/libraries, sorted by displayOrder. Returns count (<= max) or a negative abs_err_t.
+ * With more than max libraries, book libraries are kept over audio and podcast ones. */
 int abs_libraries(abs_client_t *c, abs_library_t *out, int max);
 
 typedef struct {
@@ -155,7 +156,8 @@ int abs_me_progress(abs_client_t *c, abs_progress_fn fn, void *arg);
 
 /* GET /api/items/:id/ebook streamed to dest_path (via .part, renamed on success).
  * ABS_ERR_STORAGE when the transport reports resp.storage_error (SD full / not writable),
- * ABS_ERR_NETWORK for a dropped connection, ABS_ERR_CANCELLED when progress returned false. */
+ * ABS_ERR_NETWORK for a dropped connection, ABS_ERR_CANCELLED when progress returned false.
+ * A dropped connection keeps <dest_path>.part, and the next call continues it (Range). */
 abs_err_t abs_download_ebook(abs_client_t *c, const char *item_id, const char *dest_path,
                              rd_http_progress_fn progress, void *arg);
 

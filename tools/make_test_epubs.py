@@ -317,6 +317,31 @@ def big_chapter_epub():
                       entry("a.xhtml", xhtml("Big", body))])
 
 
+def three_chapter_epub(bad=None, huge=None):
+    """Three chapters; `bad` gets a wrong checksum, `huge` is over the 4 MB a chapter may be.
+    The other chapters must still convert and read."""
+    opf = """<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Three</dc:title></metadata>
+  <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/></spine>
+</package>
+"""
+    parts = [entry("mimetype", "application/epub+zip", method=0),
+             entry("META-INF/container.xml", CONTAINER.format(opf="content.opf")),
+             entry("content.opf", opf)]
+    for n in (1, 2, 3):
+        name = f"c{n}.xhtml"
+        body = f"<p>Chapter {n} text.</p>"
+        if name == huge:  # about 5.5 MB of paragraphs: more than the 4 MB a chapter may be
+            body += "\n".join(f"<p>Paragraph {i} of a whole novel kept in one file, far too big.</p>"
+                               for i in range(80000))
+        parts.append(entry(name, xhtml(f"C{n}", body), bad_crc=name == bad))
+    return zip_bytes(parts)
+
+
 def encryption(uri, algo):
     return f"""<?xml version="1.0"?>
 <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"
@@ -343,6 +368,8 @@ def main():
         "badcrc.epub": zip_bytes([dict(e, bad_crc=e["name"] == "a.xhtml") for e in simple_parts()]),
         "encrypted-entry.epub": zip_bytes([dict(e, encrypted=e["name"] == "a.xhtml") for e in simple_parts()]),
         "big-chapter.epub": big_chapter_epub(),
+        "one-bad-chapter.epub": three_chapter_epub(bad="c2.xhtml"),
+        "one-huge-chapter.epub": three_chapter_epub(huge="c2.xhtml"),
         "malformed.epub": b"PK\x03\x04 this is not really a zip file" + bytes(range(256)) * 4,
     }
     # a truncated copy of a good book: the central directory is gone

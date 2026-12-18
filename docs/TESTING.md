@@ -17,7 +17,7 @@ The `sync_*` tests (sources in `test/sync/`):
 | `sync_config` | `config.json` parsing and errors, stripping the password after the first login |
 | `sync_merge` | the merge rules: every case of the Android app's `ProgressMergeTest` and `ClockSkewTest`, plus push log, apply, resetMissing rules and HTTP `Date` parsing |
 | `sync_progress` | `progress.json` JSON round trip and atomic save/load (including the FAT `.tmp` fallback) |
-| `sync_client` | `abs_client` against a fake transport: login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me`, downloads via `.part` (network drop, cancel, 404, SD error) |
+| `sync_client` | `abs_client` against a fake transport: login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me` walked record by record (and the progress list left out of the login and refresh answers), libraries beyond the limit (book libraries kept), downloads via `.part` (network drop keeps it and the next try continues with Range, a server that ignores Range, cancel, 404, SD error) |
 | `sync_engine` | the sync engine against an in-memory fake ABS: push, pull, stale echo, hide/unhide, mark unread (DELETE), offline queueing, clock skew from `Date` headers, `rd_sync_all` with resetMissing and the open book |
 
 ### Live test against a real Audiobookshelf
@@ -65,7 +65,7 @@ encrypted zip entry, a truncated file and a book with no container.xml.
 
 | Test | What it checks |
 |---|---|
-| `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; cancel and progress callback; cache rebuild |
+| `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; a damaged chapter left empty and an oversized one cut short while the rest of the book converts; cancel and progress callback; cache rebuild |
 | `book_positions` | CFI parsing (epub.js forms, ranges, `^` escapes, id assertions) and round trips; progress to position and back |
 | `book_layout` | every byte on exactly one page in order, for six settings sets; a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; timings |
 | `book_render` | renders pages for each family and size to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |

@@ -52,7 +52,7 @@ typedef struct {
 typedef struct {
     rd_job_kind_t kind;
     int err;              /* abs_err_t; ABS_ERR_NETWORK also when Wi-Fi didn't come up */
-    char detail[160];     /* one line for the screen when err != ABS_OK */
+    char detail[160];     /* one line for the screen when err != ABS_OK (a convert may leave a note on success) */
     char id[ABS_ID_LEN];
     int count, total, page;
     uint32_t tag;         /* the job's tag */

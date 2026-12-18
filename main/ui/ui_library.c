@@ -28,7 +28,7 @@ static const char *TAG = "library";
 
 #define CHUNK 40         /* items per server request: five screens */
 #define MAX_ITEMS 2000   /* PSRAM: ~0.9 MB at most */
-#define MAX_DL 300
+#define MAX_DL 1000      /* books on the card the Downloaded tab lists: ~0.5 MB of PSRAM */
 #define MAX_LIBS 16
 #define TAB_Y TOP
 #define TAB_H 56
@@ -64,6 +64,7 @@ static struct {
     char lib_id[ABS_ID_LEN], lib_name[96];
     abs_item_t *items;
     int nitems, total, cap;
+    bool capped; /* the list stopped short of total: MAX_ITEMS, or no memory for more */
     char err[240];
     /* downloaded */
     dl_t *dl;
@@ -225,6 +226,7 @@ static void new_list(void)
     L.gen++;
     L.nitems = 0;
     L.total = 0;
+    L.capped = false;
     L.page[0] = 0;
 }
 
@@ -346,6 +348,16 @@ static int pages_of(int n)
     return n <= 0 ? 1 : (n + ROWS - 1) / ROWS;
 }
 
+/* Server books the list can show: total, but no more than this reader keeps in memory. */
+static int list_count(void)
+{
+    if (L.capped) {
+        return L.nitems;
+    }
+    const int n = L.total > L.nitems ? L.total : L.nitems;
+    return n > MAX_ITEMS ? MAX_ITEMS : n;
+}
+
 static void draw_message(const char *msg)
 {
     gfx_wrap(TEXT, MARGIN, LIST_Y + 50, LIST_W, msg, GFX_INK, 0, 8);
@@ -432,7 +444,7 @@ static void lib_draw(void)
         } else if (L.nitems == 0) {
             draw_message(L.loading ? "Loading\xe2\x80\xa6" : "No ebooks in this library.");
         } else {
-            pages = pages_of(L.total > L.nitems ? L.total : L.nitems);
+            pages = pages_of(list_count());
             const int first = L.page[0] * ROWS;
             for (int i = 0; i < ROWS && first + i < L.nitems; i++) {
                 draw_row(LIST_Y + i * ITEM_H, &L.items[first + i], first + i,
@@ -475,7 +487,7 @@ static void lib_draw(void)
 
 static void go_page(int delta)
 {
-    const int n = L.tab == 0 ? (L.total > L.nitems ? L.total : L.nitems) : L.ndl;
+    const int n = L.tab == 0 ? list_count() : L.ndl;
     const int pages = pages_of(n);
     const int p = L.page[L.tab] + delta;
     if (p < 0 || p >= pages) {
@@ -483,8 +495,11 @@ static void go_page(int delta)
     }
     L.page[L.tab] = p;
     covers_page_changed();
-    if (L.tab == 0 && (p + 1) * ROWS > L.nitems && L.nitems < L.total) {
+    if (L.tab == 0 && (p + 1) * ROWS > L.nitems && L.nitems < list_count()) {
         request_chunk(L.nitems / CHUNK); /* the next chunk, in order */
+    }
+    if (L.tab == 0 && p == pages - 1 && L.total > list_count()) {
+        ui_toast("This reader lists the first %d books in this order. Change Sort for the rest.", list_count());
     }
     ui_invalidate();
 }
@@ -638,6 +653,9 @@ static void lib_job(const rd_job_result_t *r)
         }
         for (int i = 0; i < r->count && L.nitems < L.cap; i++) {
             L.items[L.nitems++] = r->items[i];
+        }
+        if (L.nitems < r->page * CHUNK + r->count) {
+            L.capped = true; /* full: ask for no more, the pager ends here */
         }
         L.total = r->total;
         L.err[0] = '\0';

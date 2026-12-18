@@ -54,6 +54,8 @@ typedef struct {
     rd_book_progress_fn progress; /* asked inside long chapters too, for a cancel */
     void *progress_arg;
     int cur_spine;
+    int nbad;            /* chapters that couldn't be read (corrupt, too big): left empty */
+    char bad_err[96];    /* the first such chapter's reason */
 } conv_t;
 
 static char *dupstr(const char *s)
@@ -571,7 +573,27 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
         if (idx >= 0) {
             doc = rd_zip_read(&c->zip, idx, RD_MAX_DOC_BYTES, &len, c->err, c->err_len);
             if (!doc) {
-                return -1; /* DRM, corrupt or too big: err is set */
+                /* DRM or no memory stops the whole book. A damaged or oversized chapter is left
+                 * empty so the rest of the book can still be read. */
+                if (strstr(c->err, "DRM") || strstr(c->err, "out of memory")) {
+                    return -1;
+                }
+                if (c->nbad++ == 0) {
+                    snprintf(c->bad_err, sizeof(c->bad_err), "%s", c->err);
+                }
+                c->err[0] = 0;
+                if (strstr(c->bad_err, "too large")) {
+                    /* one huge file (a whole novel in one chapter): keep its first part, cut
+                     * after the last whole tag */
+                    doc = rd_zip_read_head(&c->zip, idx, RD_MAX_DOC_BYTES, &len, c->err, c->err_len);
+                    while (doc && len && doc[len - 1] != '>') {
+                        len--;
+                    }
+                    if (doc) {
+                        doc[len] = 0;
+                    }
+                    c->err[0] = 0;
+                }
             }
         }
         /* a spine item missing from the zip reads as an empty chapter */
@@ -758,7 +780,7 @@ int rd_book_convert(const char *epub_path, const char *cache_dir, rd_book_progre
         }
     }
     if (total == 0) {
-        rd_set_err(err, err_len, "no readable text in this EPUB");
+        rd_set_err(err, err_len, "%s", c->nbad ? c->bad_err : "no readable text in this EPUB");
         goto out;
     }
     if (write_index(c, cache_dir) != 0) {
@@ -766,6 +788,11 @@ int rd_book_convert(const char *epub_path, const char *cache_dir, rd_book_progre
     }
     if (progress) {
         progress(c->nspine, c->nspine, arg);
+    }
+    if (c->nbad) {
+        /* success, with a note the reader shows once */
+        snprintf(err, err_len, "%d chapter%s left empty or cut short (%s)", c->nbad, c->nbad == 1 ? "" : "s",
+                 c->bad_err);
     }
     rc = 0;
 out:

@@ -233,7 +233,36 @@ static void test_errors_and_cache(void)
     expect_error("does-not-exist.epub", "can't open");
 
     char dir[512], err[128];
+    /* one damaged or oversized chapter is left empty; the rest of the book still reads */
+    const char *partial[2][2] = {{"one-bad-chapter.epub", "corrupt"}, {"one-huge-chapter.epub", "too large"}};
+    for (int k = 0; k < 2; k++) {
+        CHECK_EQ_INT(t_convert(partial[k][0], dir, sizeof(dir), err, sizeof(err)), 0);
+        CHECK_CONTAINS(err, "1 chapter left empty or cut short");
+        CHECK_CONTAINS(err, partial[k][1]);
+        rd_book_t *pb = rd_book_open(dir);
+        CHECK(pb != NULL);
+        if (pb) {
+            const rd_block_t *bl;
+            CHECK_EQ_INT(rd_book_load_chapter(pb, 0, &bl), 1);
+            CHECK_EQ_STR(bl[0].text, "Chapter 1 text.");
+            if (k == 0) {
+                CHECK_EQ_INT(rd_book_load_chapter(pb, 1, &bl), 0); /* damaged: empty */
+            } else {
+                /* too big: its first part, up to a whole paragraph */
+                const int n = rd_book_load_chapter(pb, 1, &bl);
+                CHECK(n > 1000 && n < 80001);
+                if (n > 1) {
+                    CHECK_EQ_STR(bl[0].text, "Chapter 2 text.");
+                    CHECK_CONTAINS(bl[n - 1].text, "far too big.");
+                }
+            }
+            CHECK_EQ_INT(rd_book_load_chapter(pb, 2, &bl), 1);
+            CHECK_EQ_STR(bl[0].text, "Chapter 3 text.");
+            rd_book_close(pb);
+        }
+    }
     CHECK_EQ_INT(t_convert("fontobf.epub", dir, sizeof(dir), err, sizeof(err)), 0); /* obfuscated font: fine */
+    CHECK_EQ_STR(err, "");
     CHECK_EQ_INT(t_convert("nocontainer.epub", dir, sizeof(dir), err, sizeof(err)), 0);
     rd_book_t *b = rd_book_open(dir);
     CHECK(b && strcmp(rd_book_title(b), "Small") == 0);

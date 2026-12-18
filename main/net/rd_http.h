@@ -29,6 +29,9 @@ typedef struct {
     size_t body_len;
     const char *content_type; /* e.g. "application/json", or NULL */
     int timeout_ms;      /* 0 = transport default (15 s) */
+    bool resume;         /* download(): continue a <dest>.part left by an earlier attempt with a
+                          * Range request (from byte 0 when the server answers 200), and keep
+                          * the .part when the network fails, for the next attempt */
 } rd_http_req_t;
 
 typedef struct {

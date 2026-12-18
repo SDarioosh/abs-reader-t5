@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -329,8 +330,9 @@ static void convert(rd_job_kind_t kind, const char *item_id, rd_job_result_t *r)
         snprintf(r->detail, sizeof(r->detail), "%s", s_cancel ? "cancelled" : err[0] ? err : "conversion failed");
         return;
     }
-    ESP_LOGI(TAG, "converted in %lld ms", (long long)(mono_ms() - t0));
+    ESP_LOGI(TAG, "converted in %lld ms%s%s", (long long)(mono_ms() - t0), err[0] ? ": " : "", err);
     r->err = ABS_OK;
+    snprintf(r->detail, sizeof(r->detail), "%s", err); /* a chapter left empty, if any */
 }
 
 static void job_download(const rd_job_t *j, rd_job_result_t *r)
@@ -353,10 +355,42 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r)
         return;
     }
     post_progress(RD_JOB_DOWNLOAD, 1, 0, j->item.ebook_size > 0 ? (int)(j->item.ebook_size / 1024) : -1, true);
-    const abs_err_t e = abs_download_ebook(&s_client, j->id, epub, dl_progress, NULL);
+    char part[210];
+    snprintf(part, sizeof(part), "%s.part", epub);
+    abs_err_t e;
+    bool resumed = false;
+    for (int attempt = 0;; attempt++) {
+        resumed |= rd_fs_exists(part);
+        e = abs_download_ebook(&s_client, j->id, epub, dl_progress, NULL);
+        if (e == ABS_OK && resumed && j->item.ebook_size > 0) {
+            /* a continued file must come out the size the server gave: if the book changed on
+             * the server between the attempts, the pieces don't fit; fetch it whole once */
+            struct stat st;
+            if (stat(epub, &st) == 0 && (int64_t)st.st_size != j->item.ebook_size) {
+                ESP_LOGW(TAG, "continued download is %lld bytes, the server said %lld: again from the start",
+                         (long long)st.st_size, (long long)j->item.ebook_size);
+                unlink(epub);
+                resumed = false;
+                e = abs_download_ebook(&s_client, j->id, epub, dl_progress, NULL);
+            }
+        }
+        /* a dropped connection: try twice more within this job, continuing what arrived */
+        if (e != ABS_ERR_NETWORK || s_cancel || attempt >= 2 || !rd_fs_exists(part)) {
+            break;
+        }
+        ESP_LOGW(TAG, "download dropped: trying again in 3 s (%s)", s_client.last_error);
+        for (int t = 0; t < 30 && !s_cancel; t++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (s_cancel) {
+            unlink(part);
+            e = ABS_ERR_CANCELLED;
+            break;
+        }
+    }
     if (e != ABS_OK) {
         fail(r, s_cancel ? ABS_ERR_CANCELLED : e, NULL);
-        if (!rd_fs_exists(epub)) {
+        if (!rd_fs_exists(epub) && !rd_fs_exists(part)) {
             rd_fs_rmtree(dir); /* nothing kept: the book isn't "on the card" */
         }
         return;

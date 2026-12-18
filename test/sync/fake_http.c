@@ -1,6 +1,7 @@
 #include "fake_http.h"
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -72,27 +73,42 @@ static int fake_download(void *ctx, const rd_http_req_t *req, const char *dest, 
 {
     fake_http_t *f = ctx;
     log_req(f, req);
+    char part[512];
+    snprintf(part, sizeof(part), "%s.part", dest);
+    /* Like the real transport: a resumed download continues the .part (the fake server
+     * honours the Range unless ignore_range), anything else starts it again. */
+    int64_t have = 0;
+    struct stat st;
+    if (req->resume && stat(part, &st) == 0 && st.st_size > 0) {
+        have = (int64_t)st.st_size;
+    } else {
+        remove(part);
+    }
+    f->last_from = -1;
     if (f->down) {
         snprintf(resp->error, sizeof(resp->error), "connection refused");
         return -1;
     }
     f->handler(f, req, resp);
     if (resp->status < 200 || resp->status >= 300) return 0; /* error body kept, no file */
-    char part[512];
-    snprintf(part, sizeof(part), "%s.part", dest);
-    FILE *out = fopen(part, "wb");
+    int64_t total = (int64_t)resp->body_len;
+    if (f->ignore_range || have > total) {
+        have = 0; /* 200 with the whole file, or a .part that no longer fits: from byte 0 */
+    }
+    f->last_from = have;
+    FILE *out = fopen(part, have ? "ab" : "wb");
     if (!out) {
         rd_http_resp_free(resp);
         resp->storage_error = true;
         snprintf(resp->error, sizeof(resp->error), "can't create %.60s", part);
         return -1;
     }
-    int64_t total = (int64_t)resp->body_len, done = 0;
+    int64_t done = have;
     while (done < total) {
         int64_t n = total - done < 1000 ? total - done : 1000;
         if (f->fail_after && done + n > f->fail_after) {
             fclose(out);
-            remove(part);
+            if (!req->resume) remove(part);
             rd_http_resp_free(resp);
             snprintf(resp->error, sizeof(resp->error), "connection reset");
             return -1;

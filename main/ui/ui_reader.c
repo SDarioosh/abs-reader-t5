@@ -587,6 +587,9 @@ static void rd_job(const rd_job_result_t *r)
         }
         if (r->err == ABS_OK) {
             finish_open();
+            if (r->detail[0]) {
+                ui_toast("Part of this book couldn't be read: %s", r->detail);
+            }
         } else {
             snprintf(R.err, sizeof(R.err), "Couldn't prepare the book: %s", r->detail);
         }

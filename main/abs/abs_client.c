@@ -4,6 +4,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,7 +16,7 @@
 #define CAP_LIBS (256 * 1024)
 #define CAP_PAGE (512 * 1024)
 #define CAP_ITEM (1024 * 1024)
-#define CAP_ME (2 * 1024 * 1024)
+#define CAP_ME (4 * 1024 * 1024) /* /api/me, login, refresh: they carry the whole progress list */
 
 #define URL_MAX 1024
 
@@ -275,6 +276,77 @@ abs_err_t abs_status(abs_client_t *c, char *server_version, size_t len)
     return e;
 }
 
+/* ---- the progress list, without one big cJSON tree ----
+ * /api/me, /login and /auth/refresh carry the account's whole progress list, which on a shared
+ * account with audiobooks runs to megabytes. As one cJSON tree it would take several times its
+ * size in memory, so the list is walked object by object over the raw body instead. */
+
+/* End of the JSON value (string, object or array) that starts at s[i]; returns the index just
+ * past it, or 0 if it doesn't end inside len. */
+static size_t json_skip(const char *s, size_t len, size_t i)
+{
+    if (s[i] == '"') {
+        for (i++; i < len; i++) {
+            if (s[i] == '\\') {
+                i++;
+            } else if (s[i] == '"') {
+                return i + 1;
+            }
+        }
+        return 0;
+    }
+    int depth = 0;
+    for (; i < len; i++) {
+        const char ch = s[i];
+        if (ch == '"') {
+            const size_t e = json_skip(s, len, i);
+            if (!e) return 0;
+            i = e - 1;
+        } else if (ch == '{' || ch == '[') {
+            depth++;
+        } else if (ch == '}' || ch == ']') {
+            if (--depth == 0) return i + 1;
+        }
+    }
+    return 0;
+}
+
+/* Finds the array under "key" (at any depth, as a key, not inside a string): sets [*a, *b) to
+ * the span from its '[' to just past its ']'. */
+static bool json_find_array(const char *s, size_t len, const char *key, size_t *a, size_t *b)
+{
+    const size_t klen = strlen(key);
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] != '"') continue;
+        const size_t e = json_skip(s, len, i);
+        if (!e) return false;
+        size_t j = e;
+        while (j < len && isspace((unsigned char)s[j])) j++;
+        if (j < len && s[j] == ':' && e - i == klen + 2 && memcmp(s + i + 1, key, klen) == 0) {
+            j++;
+            while (j < len && isspace((unsigned char)s[j])) j++;
+            if (j < len && s[j] == '[') {
+                const size_t end = json_skip(s, len, j);
+                if (!end) return false;
+                *a = j;
+                *b = end;
+                return true;
+            }
+        }
+        i = e - 1;
+    }
+    return false;
+}
+
+/* Blanks the progress list out of a body that is only needed for its tokens. */
+static void drop_progress_list(char *body, size_t len)
+{
+    size_t a, b;
+    if (body && json_find_array(body, len, "mediaProgress", &a, &b) && b - a > 2) {
+        memset(body + a + 1, ' ', b - a - 2);
+    }
+}
+
 abs_err_t abs_login(abs_client_t *c, const char *username, const char *password,
                     char *user_id, size_t user_id_len, char *default_library_id, size_t lib_len)
 {
@@ -311,7 +383,8 @@ abs_err_t abs_login(abs_client_t *c, const char *username, const char *password,
         rd_http_resp_free(&resp);
         return e;
     }
-    cJSON *root = resp.body ? cJSON_Parse(resp.body) : NULL;
+    drop_progress_list(resp.body, resp.body_len);
+    cJSON *root = resp.body ? cJSON_ParseWithLength(resp.body, resp.body_len) : NULL;
     rd_http_resp_free(&resp);
     const cJSON *user = cJSON_GetObjectItemCaseSensitive(root, "user");
     const char *access = jstr(user, "accessToken");
@@ -365,7 +438,8 @@ abs_err_t abs_refresh(abs_client_t *c)
         rd_http_resp_free(&resp);
         return e == ABS_ERR_NOT_FOUND ? ABS_ERR_HTTP : e;
     }
-    cJSON *root = resp.body ? cJSON_Parse(resp.body) : NULL;
+    drop_progress_list(resp.body, resp.body_len);
+    cJSON *root = resp.body ? cJSON_ParseWithLength(resp.body, resp.body_len) : NULL;
     rd_http_resp_free(&resp);
     const cJSON *user = cJSON_GetObjectItemCaseSensitive(root, "user");
     const char *access = jstr(user, "accessToken");
@@ -464,15 +538,24 @@ int abs_libraries(abs_client_t *c, abs_library_t *out, int max)
     const cJSON *lib;
     cJSON_ArrayForEach(lib, libs)
     {
-        if (n >= max) break;
         const char *id = jstr(lib, "id");
         if (!id) continue;
-        abs_library_t *l = &out[n++];
+        const char *mt = jstr(lib, "mediaType");
+        const bool book = !mt || strcmp(mt, "book") == 0;
+        int at = n;
+        if (n >= max) {
+            /* full: a book library still takes the place of an audio or podcast one */
+            for (at = max - 1; at >= 0 && (!book || out[at].is_book); at--) {
+            }
+            if (at < 0) continue;
+        } else {
+            n++;
+        }
+        abs_library_t *l = &out[at];
         memset(l, 0, sizeof(*l));
         copy_utf8(l->id, sizeof(l->id), id);
         copy_utf8(l->name, sizeof(l->name), jstr(lib, "name"));
-        const char *mt = jstr(lib, "mediaType");
-        l->is_book = !mt || strcmp(mt, "book") == 0;
+        l->is_book = book;
         l->display_order = (int)jint(lib, "displayOrder", 0);
     }
     cJSON_Delete(root);
@@ -702,36 +785,42 @@ int abs_me_progress(abs_client_t *c, abs_progress_fn fn, void *arg)
 {
     char url[URL_MAX];
     if (!make_url(c, url, "/api/me")) return ABS_ERR_HTTP;
-    cJSON *root;
-    abs_err_t e = authed_json(c, url, CAP_ME, &root);
+    rd_http_resp_t resp;
+    abs_err_t e = authed(c, "GET", url, NULL, CAP_ME, &resp);
     if (e != ABS_OK) return e;
-    const cJSON *list = cJSON_GetObjectItemCaseSensitive(root, "mediaProgress");
-    if (!cJSON_IsArray(list)) {
-        cJSON_Delete(root);
-        set_error(c, "No \"mediaProgress\" in /api/me");
+    size_t a, b;
+    if (!resp.body || !json_find_array(resp.body, resp.body_len, "mediaProgress", &a, &b)) {
+        const bool json = resp.body && resp.body_len && (resp.body[0] == '{' || isspace((unsigned char)resp.body[0]));
+        rd_http_resp_free(&resp);
+        set_error(c, json ? "No \"mediaProgress\" in /api/me" : "Unexpected (not JSON) response");
         return ABS_ERR_PARSE;
     }
     /* One record at a time on the heap: abs_progress_t is ~800 bytes. */
     abs_progress_t *p = malloc(sizeof(*p));
     if (!p) {
-        cJSON_Delete(root);
+        rd_http_resp_free(&resp);
         return ABS_ERR_NOMEM;
     }
     int n = 0;
-    const cJSON *o;
-    cJSON_ArrayForEach(o, list)
-    {
-        if (!parse_progress(o, p)) continue;
-        n++;
-        if (fn) fn(p, arg);
+    for (size_t i = a + 1; i < b - 1; i++) {
+        if (resp.body[i] != '{') continue;
+        const size_t end = json_skip(resp.body, b, i);
+        if (!end) break;
+        cJSON *o = cJSON_ParseWithLength(resp.body + i, end - i);
+        if (o && parse_progress(o, p)) {
+            n++;
+            if (fn) fn(p, arg);
+        }
+        cJSON_Delete(o);
+        i = end - 1;
     }
     free(p);
-    cJSON_Delete(root);
+    rd_http_resp_free(&resp);
     return n;
 }
 
 /* GET url to dest_path through the transport's download(), with one refresh on 401. */
-static abs_err_t authed_download(abs_client_t *c, const char *url, const char *dest_path,
+static abs_err_t authed_download(abs_client_t *c, const char *url, const char *dest_path, bool resume,
                                  rd_http_progress_fn progress, void *arg)
 {
     if (!c->tokens.access[0]) {
@@ -743,6 +832,7 @@ static abs_err_t authed_download(abs_client_t *c, const char *url, const char *d
         rd_http_req_t req;
         init_req(c, &req, "GET", url, auth, sizeof(auth));
         req.timeout_ms = 60000; /* per-read timeout for slow servers; the transfer can take longer */
+        req.resume = resume;
         rd_http_resp_t resp;
         memset(&resp, 0, sizeof(resp));
         int64_t t0 = c->now_ms ? c->now_ms() : 0;
@@ -780,7 +870,7 @@ abs_err_t abs_download_ebook(abs_client_t *c, const char *item_id, const char *d
     url_encode(item_id, id, sizeof(id));
     char url[URL_MAX];
     if (!make_url(c, url, "/api/items/%s/ebook", id)) return ABS_ERR_HTTP;
-    return authed_download(c, url, dest_path, progress, arg);
+    return authed_download(c, url, dest_path, true, progress, arg);
 }
 
 abs_err_t abs_download_cover(abs_client_t *c, const char *item_id, int width, const char *dest_path)
@@ -789,5 +879,5 @@ abs_err_t abs_download_cover(abs_client_t *c, const char *item_id, int width, co
     url_encode(item_id, id, sizeof(id));
     char url[URL_MAX];
     if (!make_url(c, url, "/api/items/%s/cover?width=%d&format=jpeg", id, width)) return ABS_ERR_HTTP;
-    return authed_download(c, url, dest_path, NULL, NULL);
+    return authed_download(c, url, dest_path, false, NULL, NULL);
 }

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "esp_crt_bundle.h"
@@ -109,7 +110,7 @@ static void set_error(rd_http_resp_t *resp, const char *what, esp_err_t err)
 
 /* Open the request and read the response headers, following redirects. On success the
  * client is positioned at the body of the final response and *out holds it. */
-static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int timeout_ms,
+static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int timeout_ms, const char *range,
                         esp_http_client_handle_t *out)
 {
     memset(resp, 0, sizeof(*resp));
@@ -140,6 +141,9 @@ static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int time
     }
     if (req->content_type) {
         esp_http_client_set_header(c, "Content-Type", req->content_type);
+    }
+    if (range) {
+        esp_http_client_set_header(c, "Range", range); /* not secret: kept across hosts */
     }
     const char *body = req->body;
     size_t body_len = req->body ? req->body_len : 0;
@@ -213,7 +217,7 @@ static int http_request(void *ctx, const rd_http_req_t *req, size_t max_body, rd
     (void)ctx;
     esp_http_client_handle_t c = NULL;
     const int timeout = req->timeout_ms > 0 ? req->timeout_ms : DEFAULT_TIMEOUT_MS;
-    if (open_request(req, resp, timeout, &c) != 0) {
+    if (open_request(req, resp, timeout, NULL, &c) != 0) {
         ESP_LOGW(TAG, "%s: %s", req->method ? req->method : "GET", resp->error);
         return -1;
     }
@@ -285,18 +289,57 @@ static int http_download(void *ctx, const rd_http_req_t *req, const char *dest_p
                          rd_http_progress_fn progress, void *arg, rd_http_resp_t *resp)
 {
     (void)ctx;
+    char part[264];
+    snprintf(part, sizeof(part), "%s.part", dest_path);
+    int64_t have = 0; /* bytes of an earlier attempt to continue from */
+    struct stat st;
+    if (req->resume && stat(part, &st) == 0 && st.st_size > 0) {
+        have = (int64_t)st.st_size;
+    } else {
+        unlink(part);
+    }
     esp_http_client_handle_t c = NULL;
-    if (open_request(req, resp, req->timeout_ms > 0 ? req->timeout_ms : DOWNLOAD_TIMEOUT_MS, &c) != 0) {
-        ESP_LOGW(TAG, "download: %s", resp->error);
-        return -1;
+    for (;;) {
+        char range[40];
+        snprintf(range, sizeof(range), "bytes=%lld-", (long long)have);
+        if (open_request(req, resp, req->timeout_ms > 0 ? req->timeout_ms : DOWNLOAD_TIMEOUT_MS,
+                         have > 0 ? range : NULL, &c) != 0) {
+            ESP_LOGW(TAG, "download: %s", resp->error);
+            return -1; /* the .part stays for the next attempt */
+        }
+        if (have > 0 && resp->status == 206) {
+            /* the rest only if it starts where the .part ends ("bytes <from>-<to>/<size>") */
+            char *cr = NULL;
+            long long from = -1;
+            if (esp_http_client_get_header(c, "Content-Range", &cr) == ESP_OK && cr) {
+                sscanf(cr, "bytes %lld-", &from);
+            }
+            if (from == have) {
+                break;
+            }
+        } else if (!(have > 0 && resp->status == 416)) {
+            break; /* 200 (the whole file again), or an error status for the caller */
+        }
+        /* the .part doesn't fit what the server has now: start again from byte 0 */
+        ESP_LOGW(TAG, "download: can't continue at %lld bytes (%d): from the start", (long long)have, resp->status);
+        esp_http_client_cleanup(c);
+        unlink(part);
+        have = 0;
     }
     if (resp->status < 200 || resp->status > 299) {
         esp_http_client_cleanup(c);
-        return 0; /* the caller reads the status; no file */
+        return 0; /* the caller reads the status; the .part (if any) stays */
     }
-    char part[264];
-    snprintf(part, sizeof(part), "%s.part", dest_path);
-    FILE *f = fopen(part, "wb");
+    const bool cont = resp->status == 206;
+    if (cont) {
+        ESP_LOGI(TAG, "download: continuing at %lld bytes", (long long)have);
+        if (resp->content_length >= 0) {
+            resp->content_length += have; /* the whole file, as progress and the end check count */
+        }
+    } else {
+        have = 0;
+    }
+    FILE *f = fopen(part, cont ? "ab" : "wb");
     /* An internal-RAM buffer: the SD card's SPI DMA reads it without a bounce copy. */
     char *buf = heap_caps_malloc(CHUNK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!buf) {
@@ -308,7 +351,7 @@ static int http_download(void *ctx, const rd_http_req_t *req, const char *dest_p
         resp->storage_error = !f;
         rc = -1;
     }
-    int64_t done = 0;
+    int64_t done = have;
     while (rc == 0) {
         const int n = esp_http_client_read(c, buf, CHUNK);
         if (n < 0) {
@@ -354,13 +397,16 @@ static int http_download(void *ctx, const rd_http_req_t *req, const char *dest_p
         }
     }
     if (rc != 0) {
-        unlink(part);
+        /* a network failure keeps what arrived when the caller can continue it */
+        if (!req->resume || rc == -2 || resp->storage_error) {
+            unlink(part);
+        }
         if (rc == -1) {
             resp->status = 0;
         }
-        ESP_LOGW(TAG, "download: %s", resp->error);
+        ESP_LOGW(TAG, "download: %s (%lld bytes)", resp->error, (long long)done);
     } else {
-        ESP_LOGI(TAG, "downloaded %lld bytes", (long long)done);
+        ESP_LOGI(TAG, "downloaded %lld bytes%s", (long long)done, cont ? " (continued)" : "");
     }
     return rc;
 }

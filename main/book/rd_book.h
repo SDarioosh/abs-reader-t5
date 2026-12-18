@@ -68,7 +68,10 @@ typedef struct rd_book rd_book_t;
 typedef bool (*rd_book_progress_fn)(int done, int total, void *arg);
 
 /* Convert epub_path into cache_dir (created; an old cache there is replaced). Returns 0, or
- * -1 with a one-line reason in err ("not an EPUB", "DRM-protected", "SD card full", ...). */
+ * -1 with a one-line reason in err ("not an EPUB", "DRM-protected", "SD card full", ...).
+ * A damaged chapter is left empty and one over RD_MAX_DOC_BYTES keeps only its first part; the
+ * rest converts. Then it returns 0 with a note in err ("1 chapter left empty or cut short
+ * (...)"); err is empty on a clean success. */
 int rd_book_convert(const char *epub_path, const char *cache_dir, rd_book_progress_fn progress,
                     void *arg, char *err, size_t err_len);
 /* True if cache_dir holds a complete cache of RD_BOOK_CACHE_VERSION. */

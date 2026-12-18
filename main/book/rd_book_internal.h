@@ -44,6 +44,8 @@ void rd_zip_close(rd_zip_t *z);
 int rd_zip_find(const rd_zip_t *z, const char *name);
 /* The entry's bytes (malloc, NUL-terminated, *len without the NUL), or NULL with a reason. */
 char *rd_zip_read(rd_zip_t *z, int index, size_t max, size_t *len, char *err, size_t err_len);
+/* Like rd_zip_read, but an entry bigger than max gives its first max bytes (unchecked) */
+char *rd_zip_read_head(rd_zip_t *z, int index, size_t max, size_t *len, char *err, size_t err_len);
 
 uint32_t rd_crc32(uint32_t crc, const void *data, size_t len);
 
