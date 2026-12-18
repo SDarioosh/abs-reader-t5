@@ -1,0 +1,203 @@
+# Testing
+
+## ABS client and progress sync (main/abs, main/sync)
+
+### Host tests
+
+Pure C11 with ASan/UBSan, no ESP-IDF:
+
+```sh
+cmake -S test -B build-host && cmake --build build-host -j && ctest --test-dir build-host --output-on-failure
+```
+
+The `sync_*` tests (sources in `test/sync/`):
+
+| Test | What it covers |
+|---|---|
+| `sync_config` | `config.json` parsing and errors, stripping the password after the first login |
+| `sync_merge` | the merge rules: every case of the Android app's `ProgressMergeTest` and `ClockSkewTest`, plus push log, apply, resetMissing rules and HTTP `Date` parsing |
+| `sync_progress` | `progress.json` JSON round trip and atomic save/load (including the FAT `.tmp` fallback) |
+| `sync_client` | `abs_client` against a fake transport: login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me` walked record by record (and the progress list left out of the login and refresh answers), libraries beyond the limit (book libraries kept), downloads via `.part` (network drop keeps it and the next try continues with Range, a server that ignores Range, cancel, 404, SD error) |
+| `sync_engine` | the sync engine against an in-memory fake ABS: push, pull, stale echo, hide/unhide, mark unread (DELETE), offline queueing, clock skew from `Date` headers, `rd_sync_all` with resetMissing and the open book |
+
+### Live test against a real Audiobookshelf
+
+`tools/abs_live_test` (built by the same CMake run when libcurl's dev headers are installed;
+it is not a ctest because it needs a server) signs in, lists libraries and ebooks, downloads
+an EPUB, pushes a position and reads it back, has a second login ("device B") move the
+position and checks the T5 code takes it, reproduces a stale echo (a slow push landing after
+a page turn back), runs `rd_sync_all` (merge and reset of a discarded record), marks the book
+unread (DELETE) and exercises the refresh-token flow (forced 401 and explicit refresh). Its
+cover section downloads the book's cover at 540 and 96 px, reports which decoder the device
+would use, compares the built-in decoder with libjpeg on it, makes and reloads the sleep,
+detail and thumbnail images, and checks an unknown item's cover is a 404.
+
+A throwaway server with one generated test EPUB (`tools/abs_live_epub.py`, fictional text
+and a generated PNG cover; `--grey` makes the cover greyscale):
+
+```sh
+tools/abs_live_server.sh up          # docker container "abs-test" on localhost:13378
+build-host/tools/abs_live_test http://localhost:13378 root t5-live-test-pw
+tools/abs_live_server.sh down        # removes the container and its data
+```
+
+The script's credentials exist only in that local container (override with `ABS_USER` /
+`ABS_PASSWORD`, data directory with `ABS_DATA`). It turns off ABS's login rate limit there,
+because each run signs in several times. To test another server, pass its URL and a test
+account (or set `ABS_TEST_URL`, `ABS_TEST_USER`, `ABS_TEST_PASSWORD`; `ABS_TEST_CA` for a
+private CA bundle). It writes and deletes reading progress for the first EPUB it finds, so
+don't point it at an account you read with.
+
+## Book engine (main/book, main/fonts)
+
+### Host tests
+
+`test/book` builds the converter, CFI code and layout with the real reader fonts against a
+host stand-in for epdiy's drawing (`test/host/epdiy_host.c`, which uses epdiy's own font
+structs and zlib for the compressed glyphs). The test EPUBs are generated at build time by
+`tools/make_test_epubs.py` (fictional text) and cover EPUB 3 nav and EPUB 2 NCX books,
+sloppy HTML, entities, CDATA, nested divs, lists, a 126 KB chapter, a data descriptor, a
+missing spine file, DRM (`encryption.xml`), font obfuscation (allowed), a bad CRC, an
+encrypted zip entry, a truncated file and a book with no container.xml.
+
+    cmake -S test -B build-host && cmake --build build-host -j
+    ctest --test-dir build-host -R book --output-on-failure
+
+| Test | What it checks |
+|---|---|
+| `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; a damaged chapter left empty and an oversized one cut short while the rest of the book converts; cancel and progress callback; cache rebuild |
+| `book_positions` | CFI parsing (epub.js forms, ranges, `^` escapes, id assertions) and round trips; progress to position and back |
+| `book_layout` | every byte on exactly one page in order, for six settings sets; a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; timings |
+| `book_render` | renders pages for each family and size to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
+
+Look at the PNGs after changing the layout or fonts: descenders, margins, justification,
+footer.
+
+### A real book
+
+`test_book_real` converts, paginates and renders any EPUB, checks page starts and CFI round
+trips, and prints timings. Keep the book outside the repo:
+
+    cmake -S test -B build-host -DRD_REAL_EPUB=/path/to/book.epub
+    cmake --build build-host -j && ctest --test-dir build-host -R book_real -V
+
+With Standard Ebooks' Pride and Prejudice (65 spine items, 694 KB of text) on an x86 host
+with ASan: conversion 125 ms, all 1130 pages paginated in 28 ms, 5 ms to render a page.
+Device timings are still to be measured.
+
+## Cover art (main/cover, main/ui/ui_sleep.c)
+
+`test/cover` (ctest `cover`, needs libjpeg's dev headers) builds the cover pipeline with the
+host decoder (libjpeg, `test/host/rd_jpeg_libjpeg.c`) and test JPEGs generated in memory:
+
+| Part | What it checks |
+|---|---|
+| fit and scale | box fitting keeps the aspect ratio; the chosen 1/2/4/8 reduction never drops below the box |
+| decoders agree | the built-in decoder against libjpeg for grey, 4:4:4, 4:2:2, 4:2:0, 4:4:0, ffmpeg's 1x2 layout, restart markers and odd sizes, at four box sizes |
+| bad input | progressive, truncated and bit-flipped files, a PNG and NULLs fail with an error, never crash |
+| render | output size and aspect, every pixel on the 16 levels, tone stretch |
+| file format | `.rdc` header, nibble order, odd widths, round trip, damaged files rejected |
+| make | JPEG file to `.rdc` for each kind |
+| sleep screen | `gfx_image4` nibble order; renders the sleep screen (light, dark, square, tall cover, and the text fallback) to PNGs in `build-host/cover/render` and checks bars, the strip and centring |
+
+Look at the PNGs after changing the tone curve or the sleep layout.
+
+### Fonts
+
+`tools/make_fonts.sh` regenerates the reader fonts; see `main/fonts/README.md`.
+
+## Emulator run (main/qemu, tools/qemu)
+
+The whole firmware also runs in Espressif's QEMU (`qemu-system-xtensa` esp_develop_9.2.2,
+shipped in the `espressif/idf:v5.5.2` image), as one app: start-up, sign-in, library with
+covers, download, reading, text settings, sync both ways, sleep and wake. It is a separate
+build variant, `CONFIG_RD_TARGET_QEMU` from `sdkconfig.qemu`, built into `build-qemu/`; the
+normal `idf.py build` doesn't compile any of it.
+
+```sh
+python3 tools/qemu/walk.py --out /tmp/walk   # build, flash, ABS server, walk, tear down
+```
+
+`walk.py` starts the throwaway ABS container (`tools/abs_live_server.sh`) with three generated
+books (one PNG-sourced cover, so the built-in fallback JPEG decoder runs; two JPEG covers
+for the ROM decoder), builds and boots the emulator, drives it over its serial console and
+saves every screen as a PNG made from the firmware's own framebuffer, `01-boot.png` to
+`15-woken-same-page.png`. It checks the pushed position on the server, moves it there with
+`PATCH /api/me/progress` and checks that the device offers the jump. It exits non-zero if a
+step fails and removes both containers and the server's data at the end (`--keep` leaves
+them running). The steps by hand:
+
+```sh
+tools/qemu/run.sh build              # build-qemu/
+tools/qemu/run.sh flash SD_DIR       # flash image; SD_DIR/abs-reader/config.json goes in the "SD card"
+tools/qemu/run.sh qemu 5555          # console on tcp 5555: nc localhost 5555, or tools/qemu/emu.py
+tools/qemu/fb2png.py console.log out/  # every framebuffer dump in a console log to PNGs
+```
+
+The server URL in `config.json` is `http://10.0.2.2:13378`: QEMU's user network reaches the
+host there. Touch and buttons come from the console's `tap x y`, `swipe`, `button boot [long]`;
+`reboot` after sleep stands for the BOOT wake.
+
+What differs from the T5 (`main/qemu/`):
+
+| Part | In the emulator |
+|---|---|
+| Wi-Fi | QEMU's OpenCores Ethernet (`open_eth`) with DHCP; "Wi-Fi off" keeps the link, because QEMU gives no new lease after the driver restarts |
+| SD card | a FAT partition in flash (`partitions_qemu.csv`, 10 MB, wear levelling), made with `wl_fatfsgen.py` |
+| E-paper | epdiy runs with a do-nothing board: drawing, fonts and rotation are real; each update prints the framebuffer (RLE, base64, CRC) to the console instead of driving the panel |
+| Touch, buttons, RTC, fuel gauge, charger, front light | stubs (battery 80 %, clock from the server's `Date` header) |
+| Deep sleep | the sleep screen is drawn, then the task stops; `reboot` restarts as a BOOT wake |
+| Flash mode | DIO: in QIO mode QEMU returns the app's flash reads two bytes off |
+
+Not covered by the emulator, so still checked on the T5: the Wi-Fi radio and its power
+saving, the SD card over SPI, the panel's waveforms, refresh timing and ghosting, the GT911
+touch driver and gestures, PCA9535 buttons, the I2C chips, light sleep, real deep sleep and
+the EXT0 wake, the front light, SNTP, and HTTPS to a real server.
+
+### Emulator scenarios: faults and edge cases
+
+```sh
+python3 tools/qemu/scenarios.py --out /tmp/scen     # build, flash, server, all scenarios, tear down
+python3 tools/qemu/scenarios.py --no-build --only sort_spam,chunked
+```
+
+`scenarios.py` reuses `walk.py`'s set-up, but the device reaches the server through
+`tools/qemu/faultproxy.py` (port 13379), which can drop the connection, answer 401/500 or
+garbage, delay an answer, cut a download short (with its real `Content-Length`, or chunked
+before the last chunk) or send it chunked. The server has 62 items: walk.py's three books,
+one with no cover and awkward chapters under a title with accents, CJK and an emoji (an empty
+chapter, one long paragraph with a 420-letter word and a long URL, a table, nested lists,
+non-Latin text; `abs_live_epub.py --edge`), one with a very long title and author, a
+DRM-marked EPUB (`--drm`), a PDF and 55 small fillers, in a "Books" library behind an empty
+"Audio" library that is the account's default. `config.json` names "Books" and carries an
+unknown field. Every scenario saves its screens as `<scenario>-<what>.png`; one failing
+doesn't stop the others. The console has a `heap` command (free internal RAM and PSRAM,
+the tasks' stack high-water marks) for the leak check.
+
+| Scenario | Checks |
+|---|---|
+| `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in; the library config.json names opens, not the account's default |
+| `paging` | 62 items: the second chunk loads while paging, the last page, a swipe past it does nothing |
+| `sort_spam` | Sort tapped twice while the first list is still loading (slow server): the list ends in the order the label says |
+| `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
+| `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
+| `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |
+| `drm_book` | a DRM-marked EPUB downloads and is refused with the converter's reason, not an SD card error |
+| `leave_during_download` | leaving the book screen mid-download and opening it again shows the download, and only one download runs |
+| `reader_edges` | before the first page stays; the empty chapter is skipped both ways; the end asks once; Go to 0 % and 100 % |
+| `text_extremes` | every text setting at both ends and back: after each relayout the page still starts at or before the first word |
+| `token_refresh` | a 401 on an expired access token: one `/auth/refresh`, the call retried |
+| `offline_then_sync` | Sync with the server gone says so; the position lands after it is back |
+| `server_conflicts` | marked finished on the server: the device asks, Stay pushes its page; progress deleted on the server: pushed again |
+| `heap` | free internal RAM and PSRAM over three rounds of page turns and syncs: no steady loss |
+| `sleep_cycles` | three sleep/wake cycles in the reader: the same page each time |
+| `sleep_during_download` | sleep while a download runs: no `.part` left |
+| `delete_last_then_sleep` | the last read book deleted: the Asleep screen falls back to text |
+| `token_dead` | tokens revoked (refresh rejected): signed out with a message |
+| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
+
+The update scenario can't test the rollback of a build that fails its first start: the
+bootloader's flash writes hang in Espressif's QEMU, so the emulator build turns rollback off
+and `run.sh` writes the OTA data itself. Test that on a real T5: flash build A over USB, then
+update to a build B that crashes in `app_main` before `rd_ota_confirm()`; after the crash the
+reader should be back on A and Status should show A's version.

@@ -1,0 +1,335 @@
+/* EPUB -> cache conversion: metadata, spine, blocks (kind, text, style runs, flags, epub.js
+ * element paths), TOC mapping, broken and DRM books, cache validity. */
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "testutil.h"
+
+/* The style of the byte at `at` in block b. */
+static uint8_t style_at(const rd_block_t *b, uint32_t at)
+{
+    uint8_t s = 0;
+    for (int i = 0; i < b->nruns && b->runs[i].start <= at; i++) {
+        s = b->runs[i].style;
+    }
+    return s;
+}
+
+/* Style of the first occurrence of `word` in block b, or 0xFF if missing. */
+static uint8_t style_of(const rd_block_t *b, const char *word)
+{
+    const char *p = strstr(b->text, word);
+    return p ? style_at(b, (uint32_t)(p - b->text)) : 0xFF;
+}
+
+static void check_block(const rd_block_t *bl, int n, int i, int kind, const char *text, const char *path)
+{
+    if (i >= n) {
+        fprintf(stderr, "block %d missing (have %d)\n", i, n);
+        t_failures++;
+        return;
+    }
+    const rd_block_t *b = &bl[i];
+    if (b->kind != kind || strcmp(b->text, text) != 0 || strcmp(b->cfi_path, path) != 0) {
+        fprintf(stderr, "block %d: kind %d text \"%s\" path %s; want kind %d \"%s\" %s\n", i, b->kind, b->text,
+                b->cfi_path, kind, text, path);
+        t_failures++;
+    }
+    CHECK(b->text_len == strlen(b->text));
+    CHECK(b->nruns >= 1 && b->runs[0].start == 0);
+    for (int r = 1; r < b->nruns; r++) {
+        CHECK(b->runs[r].start > b->runs[r - 1].start && b->runs[r].start < b->text_len);
+        CHECK(b->runs[r].style != b->runs[r - 1].style);
+    }
+}
+
+static void test_basic(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("basic.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    CHECK(rd_book_cache_ok(dir));
+    CHECK_EQ_STR(rd_book_title(b), "The Lantern Keeper");
+    CHECK_EQ_STR(rd_book_author(b), "Ada Testwriter");
+    CHECK_EQ_INT(rd_book_spine_count(b), 4);
+    CHECK_EQ_STR(rd_book_spine_idref(b, 0), "cover");
+    CHECK_EQ_STR(rd_book_spine_idref(b, 1), "chap01");
+    CHECK_EQ_STR(rd_book_spine_idref(b, 3), "chap03");
+    CHECK_EQ_INT(rd_book_spine_size(b, 0), 0); /* linear="no" */
+    CHECK(rd_book_spine_size(b, 1) > 500);
+    CHECK(rd_book_spine_size(b, 2) > 50000);
+
+    /* the non-linear cover is still converted (a TOC or CFI may point at it) */
+    const rd_block_t *bl;
+    int n = rd_book_load_chapter(b, 0, &bl);
+    CHECK_EQ_INT(n, 1);
+    check_block(bl, n, 0, RD_BLK_IMAGE, "[image: Cover]", "/4/2/2");
+
+    n = rd_book_load_chapter(b, 1, &bl);
+    CHECK_EQ_INT(n, 22);
+    check_block(bl, n, 0, RD_BLK_H1, "Chapter One", "/4/2/2");
+    CHECK(bl[0].flags & RD_BLKF_NO_INDENT);
+    check_block(bl, n, 1, RD_BLK_PARA, "The first paragraph of the first chapter, short and plain.", "/4/2/4");
+    CHECK(bl[1].flags & RD_BLKF_NO_INDENT); /* after a heading */
+    check_block(bl, n, 2, RD_BLK_PARA,
+                "Second paragraph with bold words, italic words and emphasis mixed, E = mc2 and H2O.", "/4/2/6");
+    CHECK(!(bl[2].flags & RD_BLKF_NO_INDENT));
+    CHECK_EQ_INT(style_of(&bl[2], "Second"), 0);
+    CHECK_EQ_INT(style_of(&bl[2], "bold words"), RD_STYLE_BOLD);
+    CHECK_EQ_INT(style_of(&bl[2], "italic words"), RD_STYLE_ITALIC);
+    CHECK_EQ_INT(style_of(&bl[2], "emphasis"), RD_STYLE_ITALIC);
+    CHECK_EQ_INT(style_of(&bl[2], "mixed"), RD_STYLE_ITALIC | RD_STYLE_BOLD);
+    CHECK_EQ_INT(style_of(&bl[2], "2 and"), RD_STYLE_SUP);
+    CHECK_EQ_INT(style_of(&bl[2], "2O"), RD_STYLE_SUB);
+    CHECK_EQ_INT(style_of(&bl[2], "O."), 0);
+    check_block(bl, n, 3, RD_BLK_PARA, "A centred line", "/4/2/8");
+    CHECK(bl[3].flags & RD_BLKF_CENTER);
+    check_block(bl, n, 4, RD_BLK_PARA, "Direct text in a div", "/4/2/10");
+    check_block(bl, n, 5, RD_BLK_PARA, "inner div text", "/4/2/10/2");
+    check_block(bl, n, 6, RD_BLK_PARA, "tail text after the inner div", "/4/2/10");
+    check_block(bl, n, 7, RD_BLK_PARA, "Line one\nLine two\n\nLine after a gap", "/4/2/12");
+    check_block(bl, n, 8, RD_BLK_PARA, "Some <raw> CDATA text", "/4/2/14");
+    /* /4/2/16 is the <script>: counted as an element, no text */
+    check_block(bl, n, 9, RD_BLK_H2, "Second Section", "/4/2/18");
+    check_block(bl, n, 10, RD_BLK_QUOTE, "A quoted paragraph, wise and short.", "/4/2/20/2");
+    CHECK_EQ_INT(bl[10].depth, 1);
+    check_block(bl, n, 11, RD_BLK_LIST_ITEM, "\xE2\x80\xA2\xC2\xA0" "Apple", "/4/2/22/2");
+    CHECK_EQ_INT(bl[11].depth, 1);
+    check_block(bl, n, 12, RD_BLK_LIST_ITEM, "\xE2\x80\xA2\xC2\xA0Pear", "/4/2/22/4");
+    check_block(bl, n, 13, RD_BLK_LIST_ITEM, "3.\xC2\xA0Third item", "/4/2/24/2");
+    check_block(bl, n, 14, RD_BLK_LIST_ITEM, "4.\xC2\xA0" "Fourth item in a paragraph", "/4/2/24/4/2");
+    check_block(bl, n, 15, RD_BLK_HR, "", "/4/2/26");
+    check_block(bl, n, 16, RD_BLK_IMAGE, "[image: A small picture]", "/4/2/28/2");
+    check_block(bl, n, 17, RD_BLK_PRE, "  code line one\n    code line two", "/4/2/30");
+    check_block(bl, n, 18, RD_BLK_PARA,
+                "Entities: caf\xC3\xA9 \xE2\x80\x94 it\xE2\x80\x99s \xE2\x80\xA6 & <tag> a\xC2\xA0" "b &unknown; end",
+                "/4/2/32");
+    CHECK(strstr(bl[19].text, "extra\xC2\xADordinary") != NULL); /* soft hyphens kept */
+    CHECK_EQ_STR(bl[19].cfi_path, "/4/2/34");
+    CHECK(strncmp(bl[20].text, "Long: Pneumono", 14) == 0);
+    check_block(bl, n, 21, RD_BLK_PARA, "Inline link text", "/4/2/38");
+
+    /* TOC: nav (not NCX, not the landmarks nav); an entry without a link is skipped */
+    const rd_toc_entry_t *toc;
+    int nt = rd_book_toc(b, &toc);
+    CHECK_EQ_INT(nt, 5);
+    if (nt == 5) {
+        CHECK_EQ_STR(toc[0].title, "Chapter One");
+        CHECK_EQ_INT(toc[0].spine_index, 1);
+        CHECK_EQ_INT(toc[0].block, 0);
+        CHECK_EQ_INT(toc[0].level, 0);
+        CHECK_EQ_STR(toc[1].title, "Second Section");
+        CHECK_EQ_INT(toc[1].spine_index, 1);
+        CHECK_EQ_INT(toc[1].block, 9);
+        CHECK_EQ_INT(toc[1].level, 1);
+        CHECK_EQ_STR(toc[2].title, "An anchor");
+        CHECK_EQ_INT(toc[2].block, 21); /* id on an inline <a> inside the last paragraph */
+        CHECK_EQ_STR(toc[3].title, "A Long Chapter");
+        CHECK_EQ_INT(toc[3].spine_index, 2);
+        CHECK_EQ_STR(toc[4].title, "Chapter Three & Last");
+        CHECK_EQ_INT(toc[4].spine_index, 3);
+        CHECK_EQ_INT(toc[4].level, 1);
+    }
+    /* the data-descriptor entry (ch3) */
+    n = rd_book_load_chapter(b, 3, &bl);
+    CHECK_EQ_INT(n, 7);
+    check_block(bl, n, 0, RD_BLK_H1, "Chapter Three", "/4/2");
+    rd_book_close(b);
+}
+
+static void test_ncx(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("ncx.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    CHECK_EQ_STR(rd_book_title(b), "Old Style");
+    CHECK_EQ_STR(rd_book_author(b), "First Author, Second Author");
+    CHECK_EQ_INT(rd_book_spine_count(b), 3);
+    CHECK_EQ_INT(rd_book_spine_size(b, 1), 0); /* missing file: empty chapter */
+    CHECK_EQ_INT(rd_book_spine_size(b, 2), 0); /* linear="no" */
+    const rd_block_t *bl;
+    int n = rd_book_load_chapter(b, 0, &bl);
+    CHECK_EQ_INT(n, 6);
+    /* no <head>: <body> is /2; unclosed <P>s nest (XML rules, as epub.js parses XHTML) */
+    check_block(bl, n, 0, RD_BLK_H1, "Opening", "/2/2");
+    check_block(bl, n, 1, RD_BLK_PARA, "An unclosed paragraph with \xC3\xA9t\xC3\xA9 and \xE2\x80\x9Cquotes\xE2\x80\x9D",
+                "/2/4");
+    check_block(bl, n, 2, RD_BLK_PARA, "Another one \xE2\x80\x94 also unclosed, with a stray end tag", "/2/4/2");
+    check_block(bl, n, 3, RD_BLK_PARA, "Deeply nested text", "/2/4/2/2/2/2");
+    check_block(bl, n, 4, RD_BLK_PARA, "Text with lots of white space and tabs", "/2/4/2/4");
+    check_block(bl, n, 5, RD_BLK_PARA,
+                "\xE2\x80\x93 a cp1252 dash via a numeric reference, and a raw \xE2\x80\x93 byte", "/2/4/2/6");
+    CHECK_EQ_INT(rd_book_load_chapter(b, 1, &bl), 0);
+    CHECK_EQ_INT(rd_book_load_chapter(b, 2, &bl), 2);
+    CHECK_EQ_INT(rd_book_load_chapter(b, 3, &bl), -1);
+
+    const rd_toc_entry_t *toc;
+    int nt = rd_book_toc(b, &toc);
+    CHECK_EQ_INT(nt, 3); /* the entry for a file that isn't in the spine is dropped */
+    if (nt == 3) {
+        CHECK_EQ_STR(toc[0].title, "Opening");
+        CHECK_EQ_INT(toc[0].level, 0);
+        CHECK_EQ_STR(toc[1].title, "Inside the Opening");
+        CHECK_EQ_INT(toc[1].spine_index, 0);
+        CHECK_EQ_INT(toc[1].block, 4);
+        CHECK_EQ_INT(toc[1].level, 1);
+        CHECK_EQ_STR(toc[2].title, "Notes");
+        CHECK_EQ_INT(toc[2].spine_index, 2);
+    }
+    rd_book_close(b);
+}
+
+static void expect_error(const char *name, const char *want)
+{
+    char dir[512], err[128] = "";
+    int r = t_convert(name, dir, sizeof(dir), err, sizeof(err));
+    CHECK_EQ_INT(r, -1);
+    if (!strstr(err, want)) {
+        fprintf(stderr, "%s: error \"%s\", want \"%s\"\n", name, err, want);
+        t_failures++;
+    }
+    CHECK(!rd_book_cache_ok(dir));
+    CHECK(rd_book_open(dir) == NULL);
+}
+
+static bool cancel_at_2(int done, int total, void *arg)
+{
+    (void)total;
+    (*(int *)arg)++;
+    return done < 2;
+}
+
+static bool count_progress(int done, int total, void *arg)
+{
+    int *v = arg;
+    CHECK(done >= 0 && done <= total && total == 4);
+    CHECK(done >= v[0]);
+    v[0] = done;
+    v[1]++;
+    return true;
+}
+
+/* stops at the second call: the first comes before the only chapter, the second from inside it */
+static bool cancel_in_chapter(int done, int total, void *arg)
+{
+    (void)done;
+    (void)total;
+    return ++*(int *)arg < 2;
+}
+
+static void test_errors_and_cache(void)
+{
+    expect_error("drm.epub", "DRM-protected");
+    expect_error("encrypted-entry.epub", "DRM-protected");
+    expect_error("malformed.epub", "not an EPUB");
+    expect_error("truncated.epub", "not an EPUB");
+    expect_error("badcrc.epub", "corrupt");
+    expect_error("does-not-exist.epub", "can't open");
+
+    char dir[512], err[128];
+    /* one damaged or oversized chapter is left empty; the rest of the book still reads */
+    const char *partial[2][2] = {{"one-bad-chapter.epub", "corrupt"}, {"one-huge-chapter.epub", "too large"}};
+    for (int k = 0; k < 2; k++) {
+        CHECK_EQ_INT(t_convert(partial[k][0], dir, sizeof(dir), err, sizeof(err)), 0);
+        CHECK_CONTAINS(err, "1 chapter left empty or cut short");
+        CHECK_CONTAINS(err, partial[k][1]);
+        rd_book_t *pb = rd_book_open(dir);
+        CHECK(pb != NULL);
+        if (pb) {
+            const rd_block_t *bl;
+            CHECK_EQ_INT(rd_book_load_chapter(pb, 0, &bl), 1);
+            CHECK_EQ_STR(bl[0].text, "Chapter 1 text.");
+            if (k == 0) {
+                CHECK_EQ_INT(rd_book_load_chapter(pb, 1, &bl), 0); /* damaged: empty */
+            } else {
+                /* too big: its first part, up to a whole paragraph */
+                const int n = rd_book_load_chapter(pb, 1, &bl);
+                CHECK(n > 1000 && n < 80001);
+                if (n > 1) {
+                    CHECK_EQ_STR(bl[0].text, "Chapter 2 text.");
+                    CHECK_CONTAINS(bl[n - 1].text, "far too big.");
+                }
+            }
+            CHECK_EQ_INT(rd_book_load_chapter(pb, 2, &bl), 1);
+            CHECK_EQ_STR(bl[0].text, "Chapter 3 text.");
+            rd_book_close(pb);
+        }
+    }
+    CHECK_EQ_INT(t_convert("fontobf.epub", dir, sizeof(dir), err, sizeof(err)), 0); /* obfuscated font: fine */
+    CHECK_EQ_STR(err, "");
+    CHECK_EQ_INT(t_convert("nocontainer.epub", dir, sizeof(dir), err, sizeof(err)), 0);
+    rd_book_t *b = rd_book_open(dir);
+    CHECK(b && strcmp(rd_book_title(b), "Small") == 0);
+    rd_book_close(b);
+
+    /* cancel half way: no book.idx, so the cache isn't valid */
+    char epub[600];
+    snprintf(epub, sizeof(epub), "%s/basic.epub", t_epubs);
+    snprintf(dir, sizeof(dir), "%s/cancel.cache", t_work);
+    int calls = 0;
+    CHECK_EQ_INT(rd_book_convert(epub, dir, cancel_at_2, &calls, err, sizeof(err)), -1);
+    CHECK_EQ_STR(err, "cancelled");
+    CHECK_EQ_INT(calls, 3);
+    CHECK(!rd_book_cache_ok(dir));
+    /* a cancel lands inside one long chapter too, not only between chapters */
+    snprintf(epub, sizeof(epub), "%s/big-chapter.epub", t_epubs);
+    snprintf(dir, sizeof(dir), "%s/big.cache", t_work);
+    calls = 0;
+    CHECK_EQ_INT(rd_book_convert(epub, dir, cancel_in_chapter, &calls, err, sizeof(err)), -1);
+    CHECK_EQ_STR(err, "cancelled");
+    CHECK_EQ_INT(calls, 2);
+    CHECK(!rd_book_cache_ok(dir));
+    CHECK_EQ_INT(rd_book_convert(epub, dir, NULL, NULL, err, sizeof(err)), 0);
+    CHECK(rd_book_cache_ok(dir));
+    snprintf(epub, sizeof(epub), "%s/basic.epub", t_epubs);
+    snprintf(dir, sizeof(dir), "%s/cancel.cache", t_work);
+
+    /* converting again over the half cache works, progress counts up to total */
+    int prog[2] = {0, 0};
+    CHECK_EQ_INT(rd_book_convert(epub, dir, count_progress, prog, err, sizeof(err)), 0);
+    CHECK_EQ_INT(prog[0], 4);
+    CHECK_EQ_INT(prog[1], 5);
+    CHECK(rd_book_cache_ok(dir));
+    /* and over a complete one */
+    CHECK_EQ_INT(rd_book_convert(epub, dir, NULL, NULL, err, sizeof(err)), 0);
+    CHECK(rd_book_cache_ok(dir));
+
+    /* a truncated book.idx or chapter file is detected */
+    char idx[700];
+    snprintf(idx, sizeof(idx), "%s/book.idx", dir);
+    FILE *f = fopen(idx, "r+b");
+    CHECK(f != NULL);
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fclose(f);
+        CHECK(truncate(idx, len - 3) == 0);
+        CHECK(!rd_book_cache_ok(dir));
+        CHECK(rd_book_open(dir) == NULL);
+    }
+    CHECK_EQ_INT(rd_book_convert(epub, dir, NULL, NULL, err, sizeof(err)), 0);
+    char ch[700];
+    snprintf(ch, sizeof(ch), "%s/ch0001.blk", dir);
+    CHECK(truncate(ch, 100) == 0);
+    b = rd_book_open(dir);
+    CHECK(b != NULL);
+    const rd_block_t *bl;
+    CHECK_EQ_INT(rd_book_load_chapter(b, 1, &bl), -1);
+    CHECK_EQ_INT(rd_book_load_chapter(b, 2, &bl) > 0, 1);
+    rd_book_close(b);
+}
+
+int main(int argc, char **argv)
+{
+    t_setup(argc, argv);
+    test_basic();
+    test_ncx();
+    test_errors_and_cache();
+    T_DONE();
+}

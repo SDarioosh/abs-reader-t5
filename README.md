@@ -1,0 +1,234 @@
+# abs-reader-t5
+
+An e-reader for the **LilyGO T5 E-Paper Pro** that reads the ebooks of an
+[Audiobookshelf](https://www.audiobookshelf.org/) server. It lists a library's ebooks,
+downloads EPUBs to the microSD card, shows them with adjustable text formatting, and keeps
+the reading position in sync with the server both ways, so the ABS web reader, the ABS apps
+and this device pick up where the others left off. Reading works offline; positions are
+pushed when Wi-Fi is there.
+
+**Status: builds, not tested on hardware yet.** The board drivers come from a firmware that
+runs on the same T5; the reader, Wi-Fi, SD card and sync code is new and has only been
+exercised by host tests and a compile for the ESP32-S3.
+
+## Hardware
+
+- LilyGO T5 E-Paper Pro: ESP32-S3R8 (16 MB flash, 8 MB PSRAM), 4.7" ED047TC1 960 x 540
+  e-paper (driven by [epdiy](https://github.com/vroland/epdiy) 2.1.3, board v7), GT911 touch,
+  BQ25896 charger and BQ27220 gauge, PCF8563 RTC, front light, microSD slot (SPI).
+- Buttons: **BOOT** (next to USB) and the **side button** next to it (labelled IO48 on the
+  board). The power button is hardware only.
+- A microSD card, **FAT32** (exFAT is not enabled; most cards up to 32 GB come as FAT32).
+
+The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is on the Status
+screen.
+
+## Setup
+
+1. Format the card as FAT32 and create a folder `abs-reader` at its root.
+2. Put a file **`/abs-reader/config.json`** in it:
+
+```json
+{
+  "wifi": [
+    {"ssid": "<your Wi-Fi name>", "password": "<your Wi-Fi password>"},
+    {"ssid": "<another network>", "password": "<its password>"}
+  ],
+  "server": "https://<your-audiobookshelf-server>",
+  "username": "<your ABS username>",
+  "password": "<your ABS password>",
+  "headers": {"<Header-Name>": "<value>"},
+  "timezone": "EST5EDT,M3.2.0,M11.1.0",
+  "library": "<library name>"
+}
+```
+
+| key | |
+|---|---|
+| `wifi` | 1 to 4 networks, tried in this order |
+| `server` | the ABS address as you open it in a browser (a sub-path like `https://host/audiobookshelf` works) |
+| `username`, `password` | your ABS account. The reader signs in once and keeps the session (tokens in its flash). |
+| `keep_password` | optional, default `true`: the password stays in the file, so when the session is lost (the server's sessions were reset, the token was revoked, the reader's flash was wiped) the reader signs in again by itself. `false` makes the reader **remove `password` from the file** after the first successful sign-in, so it doesn't sit on the card; a lost session then needs the password put back with a PC. |
+| `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
+| `timezone` | optional POSIX TZ string for the clock |
+| `library` | optional name of the library to open first (else the first book library). If it is gone, the reader says which library it shows instead. |
+| `update_url` | optional https address of a firmware image (`build/abs_reader_t5.bin`) for **Status > Update**, in place of the latest GitHub release. See [Updates](#updates). |
+| `console` | optional, default `false`: `true` starts the USB serial console (`abs>`), whose commands can drive the whole reader and read the card. Turn it on for testing; leave it off on a reader you give away. The emulator always has it. |
+
+3. Optional: **`/abs-reader/ca.pem`**, a PEM CA certificate, if your server uses a
+   certificate that isn't from a public CA (self-signed or a home CA). Without it the
+   reader checks the server against the usual public CAs.
+4. Insert the card and switch the T5 on. The setup screen says exactly what is missing (no
+   card, card not FAT, no `config.json`, a mistake in it, the sign-in failed and why) and
+   has a **Retry** button.
+
+To sign in again later (another account, or the server signed you out and the password is
+no longer in the file): put `password` back into `config.json` and tap Retry, or restart.
+Changing `server` or `username` in the file signs the old session out automatically.
+
+The card holds everything else under `/abs-reader/`:
+
+- `books/<item id>/`: the EPUB, `meta.json`, the converted `cache/`, `progress.json` (the
+  local position and sync state) and `sleep.rdc` (the book's cover, ready for the sleep
+  screen).
+- `covers/`: the cover thumbnails of the library list (`<item id>-t.rdc`) and the larger
+  cover of the book screen (`<item id>-d.rdc`). Safe to delete; they are fetched again.
+
+## Build
+
+ESP-IDF 5.4 or newer (CI uses v5.5.2):
+
+```bash
+git clone <this repository>
+cd abs-reader-t5
+git submodule update --init      # components/epdiy
+idf.py build
+```
+
+No component registry access is needed: epdiy, cJSON and miniz's inflater are in
+`components/`.
+
+Host tests (sync, ABS client, config, book conversion and layout, cover art; plain CMake, no
+ESP-IDF; needs libpng, zlib, libjpeg and libcurl development packages):
+
+```bash
+cmake -S test -B build-host && cmake --build build-host && ctest --test-dir build-host
+```
+
+## Flash
+
+If more than one ESP32-S3 board is connected, find the T5 by its MAC before flashing, because
+port names can swap between plug-ins:
+
+```bash
+python -m esptool --chip esp32s3 -p <PORT> read_mac
+```
+
+Flash only if it prints your T5's MAC (`xx:xx:xx:xx:xx:xx`; write yours down once):
+
+```bash
+idf.py -p <PORT> flash monitor
+```
+
+A board that doesn't show up as a serial port: hold **BOOT**, tap **RST**, release BOOT
+(download mode), then flash again.
+
+## Updates
+
+After the first USB flash, the reader updates itself over Wi-Fi from this repository's
+latest GitHub release: **Status > Update** reads the release's version, asks before it
+installs, and *Stop update* during the download keeps the running firmware. The new build
+goes into the second app slot and the reader restarts into it. If it fails before it
+finishes starting, the bootloader goes back to the previous build by itself.
+
+To publish a release: raise `PROJECT_VER` in the top `CMakeLists.txt` (the reader offers a
+build whose version differs from its own), commit, and push a tag `v<PROJECT_VER>` (for
+example `v0.2.1`). `.github/workflows/release.yml` builds it and attaches
+`abs_reader_t5.bin` (what the reader installs) and `abs-reader-t5-usb.zip` (the files for a
+USB flash). The repository has to be public: the reader has no GitHub sign-in.
+
+To update from somewhere else, put that build's `abs_reader_t5.bin` on any https server and
+add `"update_url": "https://<host>/abs_reader_t5.bin"` to `config.json`; a server with a
+self-signed or home CA certificate needs that CA in `ca.pem`, as for ABS. The default
+address is `RD_UPDATE_URL` in `idf.py menuconfig` (abs-reader), for a fork.
+
+The first flash of this version must be over USB (`idf.py flash`, or `esptool write_flash
+@flash_args` from the release's zip), because it changes the partition table to two 7 MB app
+slots. Settings, the session and the card are kept.
+
+## Using it
+
+**Library.** Two tabs: *Library* (the server's ebooks, needs Wi-Fi) and *Downloaded* (what is
+on the card, works offline). Swipe up/down or use the arrows to page, swipe left/right to
+switch tabs. Each book shows its cover, title, author and format; covers are fetched in the
+background while a page is shown and cached on the card (a plain frame stands in until one
+arrives, or when the book has none); books on the card are marked
+"On card" with their progress; non-EPUB books say "PDF: not supported" (or their format).
+*Sort* cycles title, author, date added. Tap the library name at the top to pick another
+library. *Refresh* reloads the list and syncs the positions of all downloaded books.
+
+**Book.** Tap a book: its cover, title and author, and *Download* (a progress bar for the download, then for "preparing the
+book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Mark unread*
+(also for books that aren't downloaded: then only the server is told).
+
+**Reading.**
+
+| | |
+|---|---|
+| tap the right two thirds | next page |
+| tap the left third | previous page |
+| tap the top strip or the centre, long press, swipe down | menu |
+| swipe left / right | next / previous page |
+| BOOT short | back to the library (position saved and pushed) |
+| BOOT held 1 s | deep sleep (the screen shows the book's cover) |
+| side button short | front light on / off |
+| side button held 1 s | clean refresh (clears ghosting) |
+
+Chapters follow each other without a stop. At the end of the book the reader offers to mark
+it as finished.
+
+**Menu:** *Contents*, *Go to %*, *Text settings* (font Serif/Sans, size, line spacing,
+margins, justified or ragged, paragraph indent or space; plus how often the screen does a
+clean refresh, fast black-and-white page turns, and the sleep timeout), *Sync now*, *Mark as
+finished*, *Close book*. Changing the text settings re-paginates and keeps the first word of
+the page on screen.
+
+**Screen refresh.** Page turns use a fast non-flashing update; every 10 pages (adjustable)
+the screen does one clean refresh to clear ghosting. The side button held does one on demand.
+
+**Sleep.** After 10 minutes without a touch (adjustable) the reader saves, pushes the
+position if Wi-Fi connects within a few seconds and goes into deep sleep. The sleep screen
+shows the cover of the last book read, full screen with its aspect kept, and a strip with
+"Press BOOT to wake" and the battery; this works from the library too. The image is prepared
+when the book is downloaded (or at the next open or sync while online), so no Wi-Fi is
+needed at sleep time. Without a cover the screen shows the book's title with "Asleep, press
+BOOT" as before. BOOT wakes it on the same page.
+
+**Charging.** Plug the USB cable in without holding BOOT. BOOT held while the cable goes in
+(or while the reader restarts) puts the chip into its flashing mode: the screen keeps
+whatever it showed last and nothing responds, so the reader looks dead. Unplug the cable and
+plug it in again without touching BOOT and it starts normally.
+
+**Status** (from the library): Wi-Fi, server, the signed-in user, battery, SD card space,
+firmware version, rotation (*Turn 180*), front light level, clean refresh, the last sync,
+*Sync now*, *Update* and *Sign out*.
+
+### How sync works
+
+Every page turn is saved on the card first (`progress.json`, at most every 10 s and on
+close/sleep) and marked as not yet sent. The position is pushed to ABS when you close the
+book, every 5 minutes while reading if it changed, with *Sync now*, and before deep sleep.
+Opening a book asks the server for its position (Wi-Fi gets 5 seconds; reading starts at
+once either way); if another device is further on, the reader asks "Jump to ... from another
+device?" (*Jump* or *Stay*; Stay makes this page the newest). Refreshing the library syncs
+every downloaded book. Positions are exchanged as EPUB CFIs in ABS's own format, so the ABS
+web reader opens at the same place. The device's clock is corrected from the server's
+`Date` header so "newer" means the same thing on both sides. *Mark unread* deletes the
+server's record, so the book is unread everywhere.
+
+Wi-Fi is only on while something needs the server and goes off 30 s later.
+
+## Formats
+
+**EPUB only.** Text formatting needs reflowable text: EPUB (XHTML) can be re-laid out for
+any font size, but PDF would need a full rendering engine and fixed pages that are too small
+on a 4.7" screen, and comics (CBZ/CBR) are images. MOBI/AZW3 are not supported either.
+Those books are listed, marked as not supported. EPUBs with DRM cannot be read. Images
+inside books are shown as "[image]" for now (only the cover is drawn).
+
+Each EPUB is converted once after download into a compact cache on the card (this takes
+seconds to a minute for a long book), so page turns don't parse XHTML.
+
+## USB console
+
+With `"console": true` in config.json, the USB port also carries a console (`abs>` prompt,
+115200 or any baud; `idf.py monitor` works; the log is on the port either way): `help` lists
+the commands. `screen <name>`, `tap <x> <y>`, `swipe <dir>` and
+`button <boot|side> [long]` drive the UI without touching it; `fb` dumps the framebuffer as
+base64; `wifi [on|off]`, `sync`, `ls [path]`, `rm <path>`, `sd`, `settings`, `batt`,
+`light <0-100>`, `sleep`, `reboot`. Tokens and passwords are never printed or logged.
+
+## Licences
+
+Bundled components: epdiy is LGPL-3.0, cJSON and miniz are MIT. The fonts are
+Fira Sans and Literata under the SIL Open Font License (`main/fonts/OFL-*.txt`).

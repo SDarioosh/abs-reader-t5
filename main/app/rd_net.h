@@ -1,0 +1,98 @@
+/* The network task: every server call, download and conversion runs here, one job at a
+ * time, so the UI never waits on the network (docs/DESIGN.md "Sync with Audiobookshelf").
+ * Each job switches Wi-Fi on (rd_wifi_acquire) and lets it go when done; the radio goes
+ * off RD_WIFI_IDLE_MS later. Results come back to the UI task as RD_EV_JOB events, with
+ * RD_EV_PROGRESS events during downloads and conversions. */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "abs_client.h"
+#include "rd_sync.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    RD_JOB_SIGN_IN,     /* /status + /login; stores tokens, strips the password from config.json */
+    RD_JOB_LIBRARIES,   /* GET /api/libraries */
+    RD_JOB_ITEMS,       /* one page of a library's ebook items */
+    RD_JOB_SYNC_ALL,    /* push dirty books, GET /api/me, merge into every downloaded book */
+    RD_JOB_DOWNLOAD,    /* download item.id to the card, write meta.json, convert */
+    RD_JOB_CONVERT,     /* (re)build a downloaded book's cache */
+    RD_JOB_PUSH,        /* push the open book if dirty */
+    RD_JOB_PULL,        /* pull the open book; result.changed + result.remote when it moved */
+    RD_JOB_SYNC_BOOK,   /* "Sync now": push, pull, push again on a stale echo */
+    RD_JOB_MARK_REMOTE, /* finished (flag) / unread for a book that isn't on the card */
+    RD_JOB_COVERS,      /* thumbnails of ids[] not on the card yet; result.count = made. Wi-Fi only
+                           if one is missing; stops early after rd_net_covers_abandon() */
+    RD_JOB_COVER,       /* one book's big cover (id): the book screen's image, the Asleep image
+                           when the book is on the card, the thumbnail if missing; count = 1 */
+    RD_JOB_UPDATE_CHECK, /* read the image at config.json "update_url": detail = its version,
+                            changed = it isn't the running build (rd_ota.h) */
+    RD_JOB_UPDATE,      /* install that image (id = the version checked); ok = restart to run it */
+    RD_JOB_COUNT
+} rd_job_kind_t;
+
+typedef struct {
+    rd_job_kind_t kind;
+    char id[ABS_ID_LEN];  /* library id (ITEMS) or item id */
+    int page, limit;      /* ITEMS: 0-based page of `limit` items */
+    uint8_t sort;         /* ITEMS: abs_sort_t */
+    bool desc;
+    bool flag;            /* MARK_REMOTE: true = finished, false = unread */
+    int wifi_ms;          /* how long to wait for Wi-Fi; 0 = 20 s */
+    abs_item_t item;      /* DOWNLOAD: what the library listed (title, author, format, size) */
+    char (*ids)[ABS_ID_LEN]; /* COVERS: nids item ids, malloc'd; the network task frees them
+                              * (the caller does when rd_net_submit returns false) */
+    int nids;
+    uint32_t seq;         /* set by rd_net_submit */
+    uint32_t tag;         /* the caller's, copied to the result (which request it answers) */
+} rd_job_t;
+
+typedef struct {
+    rd_job_kind_t kind;
+    int err;              /* abs_err_t; ABS_ERR_NETWORK also when Wi-Fi didn't come up */
+    char detail[160];     /* one line for the screen when err != ABS_OK (a convert may leave a note on success) */
+    char id[ABS_ID_LEN];
+    int count, total, page;
+    uint32_t tag;         /* the job's tag */
+    abs_library_t *libs;  /* LIBRARIES (count) */
+    abs_item_t *items;    /* ITEMS (count of total) */
+    bool changed;         /* PULL / SYNC_BOOK: the server has another, newer position;
+                           * UPDATE_CHECK: the image isn't the running build */
+    rd_progress_t remote; /* ... merged record to jump to (its locator is empty) */
+} rd_job_result_t;
+
+void rd_job_result_free(rd_job_result_t *r);
+const char *rd_job_name(rd_job_kind_t k);
+
+void rd_net_start(void);
+/* Queue a job; false when the queue is full. */
+bool rd_net_submit(const rd_job_t *job);
+/* Cancel the running download or conversion and drop queued ones (going to sleep). */
+void rd_net_cancel(void);
+/* Cancel this book's download or conversion, running or queued; other books' jobs go on. */
+void rd_net_cancel_item(const char *item_id);
+/* A download of this book is queued or running (and not cancelled). */
+bool rd_net_downloading(const char *item_id);
+/* A long job (download, conversion) of this kind for this book is queued or running. */
+bool rd_net_has_job(const char *item_id, rd_job_kind_t kind);
+/* A job is running or queued. */
+bool rd_net_busy(void);
+/* Empties the queue (jobs not started yet are dropped without a result). For deep sleep. */
+void rd_net_drop_queued(void);
+/* A download or conversion is running (the sleep timer waits for it). */
+bool rd_net_long_job(void);
+/* The server has no cover for this item (asked this session): don't ask again. */
+bool rd_net_no_cover(const char *item_id);
+/* The list moved on: queued and running RD_JOB_COVERS jobs stop before their next cover. */
+void rd_net_covers_abandon(void);
+/* "12:03 pushed 1 book" etc.: the last sync's outcome, for the Status screen. */
+void rd_net_last_sync(char *out, size_t len);
+
+#ifdef __cplusplus
+}
+#endif

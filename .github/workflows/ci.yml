@@ -1,0 +1,49 @@
+# Host tests (plain CMake) and the firmware build (ESP-IDF in Docker). The firmware images
+# are kept as an artifact: flash them with esptool and flash_args (see README "Flash").
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Host libraries (PNG for the page renders, libjpeg for the cover tests, libcurl for the live-test tool)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpng-dev zlib1g-dev libjpeg-dev libcurl4-openssl-dev
+      - name: Configure
+        run: cmake -S test -B build-host
+      - name: Build
+        run: cmake --build build-host -j
+      - name: Test
+        run: ctest --test-dir build-host --output-on-failure
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: idf.py build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.2
+          target: esp32s3
+          path: .
+          command: idf.py build
+      - name: Firmware images
+        uses: actions/upload-artifact@v4
+        with:
+          name: abs-reader-t5-firmware
+          path: |
+            build/abs_reader_t5.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/ota_data_initial.bin
+            build/flash_args

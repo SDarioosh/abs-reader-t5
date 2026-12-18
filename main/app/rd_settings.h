@@ -1,0 +1,71 @@
+/* What the T5 keeps in NVS (namespace "rd"; docs/DESIGN.md "Tokens and credentials"):
+ * the ABS tokens and the account they belong to (server URL, username, user id), the text
+ * layout settings, the reader preferences, the server clock offset, the last library and the
+ * last opened book. The screen rotation is kept by board/rd_epd.c ("rd"/"rot"). Nothing
+ * here is ever written to the SD card or the log. */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "abs_client.h"
+#include "rd_layout.h"
+#include "rd_sync.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    uint8_t clean_every; /* clean refresh every N counted updates (page turns), 1..50 */
+    uint8_t sleep_min;   /* deep sleep after N minutes without input, 1..120 */
+    bool fast_turns;     /* page turns with DU (black and white) instead of GL16 */
+    uint8_t sort;        /* abs_sort_t of the library list */
+    bool sort_desc;
+    uint8_t light;       /* front light level 0..100 (0 = off) */
+    uint8_t light_on;    /* the level the side button turns on */
+} rd_prefs_t;
+
+#define RD_PREFS_DEFAULT                                                                     \
+    {                                                                                        \
+        .clean_every = 10, .sleep_min = 10, .fast_turns = false, .sort = ABS_SORT_TITLE,     \
+        .sort_desc = false, .light = 0, .light_on = 50,                                      \
+    }
+
+/* nvs_flash_init (erasing a full or newer-version partition). Call first. */
+void rd_settings_init(void);
+/* True after NVS had to be erased (the tokens and settings with it), until the next sign-in. */
+bool rd_settings_was_reset(void);
+
+void rd_settings_load_prefs(rd_prefs_t *p);
+void rd_settings_save_prefs(const rd_prefs_t *p);
+
+/* Missing or from another build (size differs): rd_layout_settings_default(). */
+void rd_settings_load_layout(rd_layout_settings_t *s);
+void rd_settings_save_layout(const rd_layout_settings_t *s);
+
+/* Tokens: false when none are stored. */
+bool rd_settings_load_tokens(abs_tokens_t *t);
+void rd_settings_save_tokens(const abs_tokens_t *t);
+/* The account the tokens belong to: the normalized server URL and the username from
+ * config.json at sign-in, and ABS's user id. */
+bool rd_settings_load_account(char *server, size_t server_len, char *username, size_t user_len,
+                              char *user_id, size_t id_len);
+void rd_settings_save_account(const char *server, const char *username, const char *user_id);
+/* Sign out: tokens and account gone (the next server work signs in again). */
+void rd_settings_sign_out(void);
+
+bool rd_settings_load_clock(rd_clock_t *c);
+void rd_settings_save_clock(const rd_clock_t *c);
+
+/* Small strings: "lib_id" (last library), "lib_name", "last_book" (item id). "" if none. */
+void rd_settings_get_str(const char *key, char *out, size_t len);
+void rd_settings_set_str(const char *key, const char *value);
+/* Small flags/numbers: "resume" (the reader was open when the T5 went to sleep). */
+int rd_settings_get_int(const char *key, int def);
+void rd_settings_set_int(const char *key, int value);
+
+#ifdef __cplusplus
+}
+#endif

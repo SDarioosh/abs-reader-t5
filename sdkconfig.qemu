@@ -1,0 +1,38 @@
+# Emulator build for Espressif's QEMU (esp32s3 machine): NOT for the T5. Layered on
+# sdkconfig.defaults by tools/qemu/run.sh:
+#   idf.py -B build-qemu -D SDKCONFIG=build-qemu/sdkconfig \
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu" build
+# See docs/TESTING.md "Emulator run" and main/Kconfig.projbuild.
+CONFIG_RD_TARGET_QEMU=y
+
+# The emulator's serial port is UART0 (the T5 uses the USB Serial/JTAG port).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# No Wi-Fi in QEMU: its OpenCores Ethernet MAC (-nic user,model=open_eth) instead.
+CONFIG_ETH_ENABLED=y
+CONFIG_ETH_USE_OPENETH=y
+CONFIG_ETH_OPENETH_DMA_RX_BUFFER_NUM=8
+CONFIG_ETH_OPENETH_DMA_TX_BUFFER_NUM=4
+
+# The microSD card is a FAT partition in flash (main/qemu/rd_sd_qemu.c).
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_qemu.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_qemu.csv"
+CONFIG_WL_SECTOR_SIZE_4096=y
+
+# No automatic light sleep or DFS in the emulator (nothing to save, and no RTC timer wake).
+CONFIG_PM_ENABLE=n
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
+
+# QEMU's flash model shifts data by two bytes on the app's QIO reads (seen on 9.2.2_20250817):
+# DIO reads correctly.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=n
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+
+# Updates: the emulator's test server is plain http (device builds take https only). No
+# rollback here: the bootloader's own flash writes (ROM erase) hang in this QEMU, and
+# rollback needs them (marking a new image on trial, then good or bad). run.sh flash writes
+# the otadata entry the bootloader would write on a first start. Rollback is tested on the T5.
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
