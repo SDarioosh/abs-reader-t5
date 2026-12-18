@@ -173,8 +173,9 @@ rd_cfg_state_t rd_app_load_config(void)
     memset(&tok, 0, sizeof(tok));
 
     /* The console is off unless config.json asks for it (it can drive the whole reader), except
-     * on a reader that has no key yet: that's how the key gets in ("apikey"). */
-    if (cfg.console || !have_key) {
+     * on a reader that isn't signed in (no key yet, a wrong server, a revoked key): that's how
+     * the key gets in or is replaced ("apikey"). A signed-in reader has no console. */
+    if (cfg.console || !a->signed_in) {
         rd_console_start();
     }
     ESP_LOGI(TAG, "config: %d Wi-Fi network(s) in config.json, %s, %s", cfg.nwifi,

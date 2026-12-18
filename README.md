@@ -72,10 +72,17 @@ The key is kept in the reader's flash only (never on the card) and is never prin
 logged; the reader restarts and checks it with the server the next time it has Wi-Fi. It does
 not expire, there is no refresh, and an update of the reader's software does not touch it, so
 the person using the reader is never signed out. The console is switched on automatically on a
-reader that has no key yet (otherwise it needs `"console": true`). `apikey` alone says whether
+reader that isn't signed in (no key yet, a wrong server, a revoked key); a signed-in reader has
+none unless `"console": true` is in `config.json`. `apikey` alone says whether
 a key is stored, `apikey <key>` uses the `server` from `config.json`, and `apikey clear` erases
 it. With the key and the server set this way, the reader needs no `config.json` for the account
 (Wi-Fi can be added on the reader itself).
+
+The script **`tools/set-apikey.ps1`** does this for you: plug the reader in, run
+`powershell -ExecutionPolicy Bypass -File tools\set-apikey.ps1`, and enter the server address and
+the key (hidden as you type). It finds the reader's port itself (or pass `-Port COM5`), sends the
+`apikey` command and prints the reader's answer with the key masked. It writes the key nowhere
+else.
 
 If an admin revokes the key, the reader says so and shows **Retry**; make a new key and set it
 the same way. Old `username`, `password` and `keep_password` entries in `config.json` are
