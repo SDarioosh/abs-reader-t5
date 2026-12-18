@@ -13,6 +13,7 @@
 #include "gfx.h"
 #include "rd_app.h"
 #include "rd_board.h"
+#include "rd_console.h"
 #include "rd_cover.h"
 #include "rd_http_esp.h"
 #include "rd_sd.h"
@@ -339,17 +340,14 @@ static void on_button(t5_button_t b, bool lng)
 
 static void on_job(rd_job_result_t *r)
 {
-    /* Dead tokens (refresh failed): sign in again from config.json if the password is still
-     * there, else say what to do. Each screen still gets the result. */
+    /* The server turned the key down (revoked, or the server changed): the key stays in NVS,
+     * so check it again at once. If it is really gone the setup screen says so. Each screen
+     * still gets the result. */
     if (r->err == ABS_ERR_UNAUTHORIZED && r->kind != RD_JOB_SIGN_IN && rd_app()->signed_in) {
         rd_app_sign_out();
-        if (rd_app()->cfg.password[0]) {
-            const rd_job_t j = {.kind = RD_JOB_SIGN_IN};
-            rd_net_submit(&j);
-            ui_toast("Signed out by the server: signing in again");
-        } else {
-            ui_toast("Signed out: put the password back in config.json");
-        }
+        const rd_job_t j = {.kind = RD_JOB_SIGN_IN};
+        rd_net_submit(&j);
+        ui_toast("The server turned this reader's key down: checking it again");
     }
     if (r->kind == RD_JOB_UPDATE) {
         if (r->err == ABS_OK) {
@@ -459,6 +457,9 @@ static void on_screen_request(const char *name)
 
 void ui_flow_start(bool resume)
 {
+    if (!rd_app_has_key()) {
+        rd_console_start(); /* a reader without a key takes it over the USB console ("apikey") */
+    }
     if (rd_sd_mount() != RD_SD_OK) {
         ui_setup_show();
         return;
@@ -473,9 +474,9 @@ void ui_flow_start(bool resume)
     char last[ABS_ID_LEN];
     rd_settings_get_str("last_book", last, sizeof(last));
     if (!a->signed_in && resume && last[0]) {
-        /* Woke while reading: back on the page at once, offline; a sign-in (if config.json
-         * still has the password) runs in the background and only shows a toast. */
-        if (a->cfg.password[0]) {
+        /* Woke while reading: back on the page at once, offline; checking the key (if there
+         * is one) runs in the background and only shows a toast. */
+        if (rd_app_has_key()) {
             const rd_job_t j = {.kind = RD_JOB_SIGN_IN};
             rd_net_submit(&j);
         }
@@ -484,7 +485,7 @@ void ui_flow_start(bool resume)
         return;
     }
     if (!a->signed_in) {
-        if (a->cfg.password[0]) {
+        if (rd_app_has_key()) {
             const rd_job_t j = {.kind = RD_JOB_SIGN_IN};
             rd_net_submit(&j);
             ui_setup_signing_in();

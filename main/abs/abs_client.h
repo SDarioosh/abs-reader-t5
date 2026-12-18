@@ -1,7 +1,9 @@
 /* Audiobookshelf client: the calls of abs-reader's AbsClient.kt, in C over rd_http_ops_t.
  * Pure (cJSON + rd_http), built on the host for tests and the live test.
  *
- * Auth: ABS 2.26+ access/refresh tokens (login with `x-return-tokens: true`, refresh with
+ * Auth (firmware): an ABS 2.26+ API key used as the Bearer token (abs_sign_in_key; no refresh,
+ * no expiry). The older flow below is kept for the live test and legacy servers:
+ * ABS 2.26+ access/refresh tokens (login with `x-return-tokens: true`, refresh with
  * `POST /auth/refresh` + `x-refresh-token`), falling back to the legacy `user.token`. A 401
  * refreshes once and retries; the new tokens are handed to the token store callback right
  * away (ABS rotates the refresh token, so losing them loses the session). */
@@ -28,13 +30,13 @@ extern "C" {
 typedef enum {
     ABS_OK = 0,
     ABS_ERR_NETWORK = -1,      /* no response (Wi-Fi, DNS, TLS, timeout) */
-    ABS_ERR_UNAUTHORIZED = -2, /* signed out: refresh failed or no token; sign in again */
+    ABS_ERR_UNAUTHORIZED = -2, /* 401: the key/token was revoked (or none set) and can't be refreshed */
     ABS_ERR_NOT_FOUND = -3,
     ABS_ERR_HTTP = -4,         /* other non-2xx; see abs_client_t.last_status */
     ABS_ERR_PARSE = -5,        /* unexpected JSON */
     ABS_ERR_STORAGE = -6,      /* SD write failed / disk full */
     ABS_ERR_CANCELLED = -7,
-    ABS_ERR_BAD_LOGIN = -8,    /* wrong username or password */
+    ABS_ERR_BAD_LOGIN = -8,    /* the server rejected the API key (or the password login) */
     ABS_ERR_NOT_ABS = -9,      /* /status didn't look like Audiobookshelf */
     ABS_ERR_NOMEM = -10,
 } abs_err_t;
@@ -78,6 +80,14 @@ abs_err_t abs_status(abs_client_t *c, char *server_version, size_t len);
 /* POST /login (x-return-tokens: true). Fills c->tokens and calls on_tokens. */
 abs_err_t abs_login(abs_client_t *c, const char *username, const char *password,
                     char *user_id, size_t user_id_len, char *default_library_id, size_t lib_len);
+
+/* Sign in with an API key (ABS 2.26+; made by an admin, never expires): the key becomes the
+ * Bearer token (c->tokens.access, no refresh token) and GET /api/me checks it and names the
+ * user. ABS_ERR_BAD_LOGIN when the server rejects it (revoked, or from another server);
+ * ABS_ERR_NETWORK / ABS_ERR_HTTP when the server couldn't be asked. The firmware signs in
+ * only this way; abs_login and abs_refresh below remain for the live test and legacy use. */
+abs_err_t abs_sign_in_key(abs_client_t *c, const char *api_key, char *user_id, size_t user_id_len,
+                          char *username, size_t username_len);
 
 /* POST /auth/refresh with x-refresh-token (normally done for you on a 401). ABS rotates the
  * refresh token: the new pair goes to c->tokens and on_tokens before this returns.

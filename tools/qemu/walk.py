@@ -71,6 +71,30 @@ def api(method, path, token=None, body=None):
     return json.loads(data) if data.strip().startswith(b"{") else data
 
 
+def make_api_key(token):
+    """An API key with no expiry for the admin user (ABS 2.26+: POST /api/api-keys). The reader
+    signs in with it: no password on the card, no refresh. The response nests the key under
+    "apiKey"; the first string found there is taken."""
+    me = api("GET", "/api/me", token)
+    res = api("POST", "/api/api-keys", token, {"name": "abs-reader-qemu", "userId": me["id"],
+                                                "isActive": True})
+
+    def find(o):
+        if isinstance(o, dict):
+            if isinstance(o.get("apiKey"), str):
+                return o["apiKey"]
+            for v in o.values():
+                k = find(v)
+                if k:
+                    return k
+        return None
+
+    key = find(res)
+    if not key:
+        raise RuntimeError(f"no API key in the server's answer: {str(res)[:200]}")
+    return key
+
+
 class Walk:
     def __init__(self, out, work, port):
         self.out, self.work, self.port = out, work, port
@@ -89,6 +113,7 @@ class Walk:
         sh("sh", os.path.join(ROOT, "tools/abs_live_server.sh"), "up")
         self.token = api("POST", "/login", body={"username": ABS_USER,
                                                  "password": ABS_PASSWORD})["user"]["accessToken"]
+        self.api_key = make_api_key(self.token)
         lib = next(l for l in api("GET", "/api/libraries", self.token)["libraries"]
                    if l["name"] == "Books")
         for _ in range(30):  # the scan runs in the background
@@ -105,9 +130,10 @@ class Walk:
         os.makedirs(os.path.join(sd, "abs-reader"))
         # QEMU's user network reaches the host (the ABS container's published port) as
         # 10.0.2.2; "qemu-eth" stands for the emulator's Ethernet in place of Wi-Fi.
+        # No account here: the reader signs in with an API key that boot() sets over the console.
+        self.server_url = f"http://10.0.2.2:{ABS_PORT}"
         cfg = {"wifi": [{"ssid": "qemu-eth", "password": "unused"}],
-               "server": f"http://10.0.2.2:{ABS_PORT}", "username": ABS_USER,
-               "password": ABS_PASSWORD, "library": "Books"}
+               "server": self.server_url, "library": "Books"}
         with open(os.path.join(sd, "abs-reader", "config.json"), "w") as f:
             json.dump(cfg, f, indent=1)
         return sd
@@ -126,6 +152,17 @@ class Walk:
         if os.path.exists(log):
             os.remove(log)
         self.e = Emu(self.port, log, connect_s=120)
+        self.provision_key()
+
+    def provision_key(self):
+        """First start has no key (setup screen); the key goes in over the console, as it
+        would at the person's desk, and the reader restarts into a signed-in start."""
+        e = self.e
+        e.wait_frame(0, 120)
+        e.settle(3)
+        m, self.boot_n = e.mark(), e.frame_count()
+        e.cmd(f"apikey {self.server_url} {self.api_key}")
+        e.wait_for(r"key saved for", 60, since=m)
 
     # ---- steps ----
 
@@ -165,8 +202,7 @@ class Walk:
         e = self.e
 
         def s01():
-            e.wait_frame(0, 120)
-            self.shot("01-boot", e.frames[0])
+            self.shot("01-boot", e.wait_frame(self.boot_n, 120))  # the restart after "apikey"
 
         def s02():
             e.wait_for(r"net: signed in to ABS", 120)

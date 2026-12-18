@@ -216,40 +216,27 @@ static void job_sign_in(rd_job_result_t *r)
         fail(r, e, "the server didn't answer as Audiobookshelf");
         return;
     }
-    if (!a->cfg.password[0]) {
+    /* The key was put in NVS over the console (client_prepare loaded it); the server checks it
+     * and names the user. The library list opens the first book library, or the one
+     * config.json names ("library"). */
+    char key[ABS_TOKEN_LEN];
+    snprintf(key, sizeof(key), "%s", s_client.tokens.access);
+    if (!key[0]) {
         r->err = ABS_ERR_BAD_LOGIN;
         snprintf(r->detail, sizeof(r->detail),
-                 "config.json has no \"password\": add it to sign in");
+                 "This reader has no sign-in key. Set one over the USB console (see the README).");
         return;
     }
-    char user_id[ABS_ID_LEN] = "", lib[ABS_ID_LEN] = "";
-    e = abs_login(&s_client, a->cfg.username, a->cfg.password, user_id, sizeof(user_id), lib, sizeof(lib));
+    char user_id[ABS_ID_LEN] = "", username[64] = "";
+    e = abs_sign_in_key(&s_client, key, user_id, sizeof(user_id), username, sizeof(username));
+    memset(key, 0, sizeof(key));
     if (e != ABS_OK) {
         fail(r, e, NULL);
         return;
     }
-    rd_app_set_signed_in(user_id);
+    rd_app_set_signed_in(user_id, username);
     ESP_LOGI(TAG, "signed in to ABS %s", ver);
-    /* The account's default library opens first, unless config.json names one ("library"):
-     * the library list picks that by name (README). */
-    char cur[ABS_ID_LEN];
-    rd_settings_get_str("lib_id", cur, sizeof(cur));
-    if (!cur[0] && lib[0] && !a->cfg.library[0]) {
-        rd_settings_set_str("lib_id", lib);
-    }
-    /* Don't leave the password on a removable card (docs/DESIGN.md). */
-    if (!a->cfg.keep_password) {
-        char *json = rd_fs_read_all(RD_SD_CONFIG, 16384, NULL);
-        char *stripped = json ? rd_config_strip_password(json) : NULL;
-        if (stripped && rd_fs_write_all(RD_SD_CONFIG, stripped, strlen(stripped)) == 0) {
-            ESP_LOGI(TAG, "password removed from config.json");
-            memset(a->cfg.password, 0, sizeof(a->cfg.password));
-        } else {
-            ESP_LOGW(TAG, "couldn't rewrite config.json without the password");
-        }
-        free(json);
-        free(stripped);
-    }
+    (void)a;
     r->err = ABS_OK;
 }
 

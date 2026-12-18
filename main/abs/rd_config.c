@@ -151,23 +151,9 @@ int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_le
         fail(err, err_len, "\"server\" is missing");
         goto done;
     }
-    r = get_str(root, "username", out->username, sizeof(out->username), err, err_len, "username");
-    if (r < 0) goto done;
-    if (r == 1 || !out->username[0]) {
-        fail(err, err_len, "\"username\" is missing");
-        goto done;
-    }
-    /* The password may be gone after the first login (the tokens are in NVS by then). */
-    if (get_str(root, "password", out->password, sizeof(out->password), err, err_len, "password") < 0) goto done;
-
-    const cJSON *keep = cJSON_GetObjectItemCaseSensitive(root, "keep_password");
-    if (keep && !cJSON_IsBool(keep) && !cJSON_IsNull(keep)) {
-        fail(err, err_len, "\"keep_password\" must be true or false");
-        goto done;
-    }
-    /* Kept unless the owner asks otherwise: with the password gone, a lost session (server
-     * reset, NVS wiped, token revoked) can only be fixed with a PC. */
-    out->keep_password = !cJSON_IsFalse(keep);
+    /* No username or password here: the reader signs in with an API key that is set over the
+     * USB console and kept in NVS only (docs/DESIGN.md "Tokens and credentials"). Old
+     * "username", "password" and "keep_password" entries are ignored like any unknown key. */
 
     const cJSON *console = cJSON_GetObjectItemCaseSensitive(root, "console");
     if (console && !cJSON_IsBool(console) && !cJSON_IsNull(console)) {
@@ -227,19 +213,4 @@ done:
         memset(out, 0, sizeof(*out));
     }
     return rc;
-}
-
-char *rd_config_strip_password(const char *json)
-{
-    if (!json) return NULL;
-    cJSON *root = cJSON_Parse(json);
-    if (!cJSON_IsObject(root)) {
-        cJSON_Delete(root);
-        return NULL;
-    }
-    /* Top level only: the Wi-Fi passwords inside "wifi" stay (the device needs them). */
-    cJSON_DeleteItemFromObjectCaseSensitive(root, "password");
-    char *text = cJSON_Print(root);
-    cJSON_Delete(root);
-    return text;
 }

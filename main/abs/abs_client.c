@@ -25,13 +25,13 @@ const char *abs_err_str(abs_err_t e)
     switch (e) {
     case ABS_OK: return "OK";
     case ABS_ERR_NETWORK: return "Can't reach the server";
-    case ABS_ERR_UNAUTHORIZED: return "Signed out: sign in again";
+    case ABS_ERR_UNAUTHORIZED: return "The server turned this reader's key down";
     case ABS_ERR_NOT_FOUND: return "Not found on the server";
     case ABS_ERR_HTTP: return "Server error";
     case ABS_ERR_PARSE: return "Unexpected server response";
     case ABS_ERR_STORAGE: return "Couldn't write to the SD card";
     case ABS_ERR_CANCELLED: return "Cancelled";
-    case ABS_ERR_BAD_LOGIN: return "Wrong username or password";
+    case ABS_ERR_BAD_LOGIN: return "The sign-in key was not accepted";
     case ABS_ERR_NOT_ABS: return "Not an Audiobookshelf server";
     case ABS_ERR_NOMEM: return "Out of memory";
     }
@@ -409,6 +409,51 @@ abs_err_t abs_login(abs_client_t *c, const char *username, const char *password,
     if (default_library_id) copy_utf8(default_library_id, lib_len, jstr(root, "userDefaultLibraryId"));
     cJSON_Delete(root);
     tokens_changed(c);
+    return ABS_OK;
+}
+
+static abs_err_t authed(abs_client_t *c, const char *method, const char *url, const char *body,
+                        size_t max_body, rd_http_resp_t *resp);
+
+abs_err_t abs_sign_in_key(abs_client_t *c, const char *api_key, char *user_id, size_t user_id_len,
+                          char *username, size_t username_len)
+{
+    if (!api_key || !api_key[0]) {
+        set_error(c, "No sign-in key is stored on this reader");
+        return ABS_ERR_BAD_LOGIN;
+    }
+    if (strlen(api_key) >= ABS_TOKEN_LEN) {
+        set_error(c, "The sign-in key is too long for this reader (%u characters, %d max)",
+                  (unsigned)strlen(api_key), ABS_TOKEN_LEN - 1);
+        return ABS_ERR_PARSE;
+    }
+    copy_utf8(c->tokens.access, sizeof(c->tokens.access), api_key);
+    c->tokens.refresh[0] = '\0'; /* a key doesn't expire and has no refresh token */
+    char url[URL_MAX];
+    if (!make_url(c, url, "/api/me")) return ABS_ERR_HTTP;
+    rd_http_resp_t resp;
+    abs_err_t e = authed(c, "GET", url, NULL, CAP_ME, &resp); /* frees resp on an error */
+    if (e == ABS_ERR_UNAUTHORIZED) {
+        set_error(c, "The server doesn't accept this sign-in key (revoked, or made on another server)");
+        c->tokens.access[0] = '\0';
+        return ABS_ERR_BAD_LOGIN;
+    }
+    if (e != ABS_OK) {
+        if (e == ABS_ERR_NOT_FOUND) e = ABS_ERR_HTTP;
+        return e;
+    }
+    drop_progress_list(resp.body, resp.body_len);
+    cJSON *root = resp.body ? cJSON_ParseWithLength(resp.body, resp.body_len) : NULL;
+    rd_http_resp_free(&resp);
+    const char *id = jstr(root, "id");
+    if (!id) {
+        set_error(c, "The server's answer for this key has no user");
+        cJSON_Delete(root);
+        return ABS_ERR_PARSE;
+    }
+    if (user_id) copy_utf8(user_id, user_id_len, id);
+    if (username) copy_utf8(username, username_len, jstr(root, "username"));
+    cJSON_Delete(root);
     return ABS_OK;
 }
 

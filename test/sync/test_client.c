@@ -197,6 +197,103 @@ static void too_long_tokens_fail_loudly(void)
     CHECK_EQ_STR(c.tokens.access, "");
 }
 
+/* ---- API key sign-in ---- */
+
+static int me_calls;
+static int me_status = 200;
+
+/* GET /api/me answers only for "Bearer key-123"; the user is the top-level object. */
+static void h_me_key(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
+{
+    (void)f;
+    me_calls++;
+    CHECK_EQ_STR(req->method, "GET");
+    CHECK_EQ_STR(fake_path(req), "/api/me");
+    const char *auth = fake_header(req, "Authorization");
+    if (me_status != 200) {
+        fake_respond(resp, me_status, "Bad Gateway");
+    } else if (!auth || strcmp(auth, "Bearer key-123") != 0) {
+        fake_respond(resp, 401, "{\"error\":\"Unauthorized\"}");
+    } else {
+        fake_respond(resp, 200,
+                     "{\"id\":\"u1\",\"username\":\"sam\",\"type\":\"user\","
+                     "\"mediaProgress\":[{\"id\":\"p\",\"title\":\"]}\"}]}");
+    }
+}
+
+static void api_key_signs_in_with_a_bearer_and_names_the_user(void)
+{
+    abs_client_t c;
+    fake_http_t f;
+    char uid[ABS_ID_LEN] = "", name[64] = "";
+    setup(&c, &f, h_me_key, "", "");
+    me_calls = 0;
+    me_status = 200;
+    CHECK_EQ_INT(abs_sign_in_key(&c, "key-123", uid, sizeof(uid), name, sizeof(name)), ABS_OK);
+    CHECK_EQ_STR(uid, "u1");
+    CHECK_EQ_STR(name, "sam");
+    CHECK_EQ_STR(c.tokens.access, "key-123");
+    CHECK_EQ_STR(c.tokens.refresh, ""); /* a key has no refresh token */
+    CHECK_EQ_INT(me_calls, 1);
+    CHECK_EQ_INT(token_changes, 0); /* nothing to store: the key was set over the console */
+    CHECK_EQ_INT(f.last_max_body, 4 * 1024 * 1024); /* /api/me carries the progress list */
+    /* the key's client carries on with ordinary calls using the same Bearer */
+    CHECK(fake_logged(&f, "GET /api/me"));
+}
+
+static void a_rejected_key_is_a_bad_login_and_is_not_kept(void)
+{
+    abs_client_t c;
+    fake_http_t f;
+    setup(&c, &f, h_me_key, "", "");
+    me_calls = 0;
+    me_status = 200;
+    CHECK_EQ_INT(abs_sign_in_key(&c, "revoked", NULL, 0, NULL, 0), ABS_ERR_BAD_LOGIN);
+    CHECK_EQ_INT(me_calls, 1); /* a 401 is not retried: there is no refresh token */
+    CHECK_EQ_STR(c.tokens.access, "");
+    CHECK_CONTAINS(c.last_error, "doesn't accept this sign-in key");
+}
+
+static void a_server_outage_is_not_a_bad_key(void)
+{
+    abs_client_t c;
+    fake_http_t f;
+    setup(&c, &f, h_me_key, "", "");
+    me_status = 502;
+    CHECK_EQ_INT(abs_sign_in_key(&c, "key-123", NULL, 0, NULL, 0), ABS_ERR_HTTP);
+    me_status = 200;
+    setup(&c, &f, h_me_key, "", "");
+    f.down = true;
+    CHECK_EQ_INT(abs_sign_in_key(&c, "key-123", NULL, 0, NULL, 0), ABS_ERR_NETWORK);
+}
+
+static void missing_or_oversized_keys_are_refused_before_asking_the_server(void)
+{
+    abs_client_t c;
+    fake_http_t f;
+    setup(&c, &f, h_me_key, "", "");
+    me_calls = 0;
+    CHECK_EQ_INT(abs_sign_in_key(&c, "", NULL, 0, NULL, 0), ABS_ERR_BAD_LOGIN);
+    CHECK_EQ_INT(abs_sign_in_key(&c, NULL, NULL, 0, NULL, 0), ABS_ERR_BAD_LOGIN);
+    memset(long_token, 'x', sizeof(long_token) - 1);
+    long_token[sizeof(long_token) - 1] = '\0';
+    CHECK_EQ_INT(abs_sign_in_key(&c, long_token, NULL, 0, NULL, 0), ABS_ERR_PARSE);
+    CHECK_CONTAINS(c.last_error, "too long");
+    CHECK_EQ_INT(me_calls, 0);
+}
+
+/* A key that stops working later (revoked) is an ordinary 401 on a call: no refresh attempt,
+ * the caller sees ABS_ERR_UNAUTHORIZED. */
+static void a_revoked_key_surfaces_unauthorized_without_a_refresh(void)
+{
+    abs_client_t c;
+    fake_http_t f;
+    abs_library_t libs[4];
+    setup(&c, &f, h_login_401, "revoked", ""); /* answers 401 to everything */
+    CHECK_EQ_INT(abs_libraries(&c, libs, 4), ABS_ERR_UNAUTHORIZED);
+    CHECK(!fake_logged(&f, "POST /auth/refresh"));
+}
+
 /* ---- refresh ---- */
 
 static int library_calls, refresh_calls;
@@ -714,6 +811,11 @@ int main(void)
     RUN(status_checks_the_app);
     RUN(login_asks_for_refresh_tokens_and_parses_both_token_styles);
     RUN(too_long_tokens_fail_loudly);
+    RUN(api_key_signs_in_with_a_bearer_and_names_the_user);
+    RUN(a_rejected_key_is_a_bad_login_and_is_not_kept);
+    RUN(a_server_outage_is_not_a_bad_key);
+    RUN(missing_or_oversized_keys_are_refused_before_asking_the_server);
+    RUN(a_revoked_key_surfaces_unauthorized_without_a_refresh);
     RUN(refreshes_once_on_401_and_retries);
     RUN(rejected_refresh_token_surfaces_unauthorized);
     RUN(server_error_while_refreshing_is_not_an_expired_session);

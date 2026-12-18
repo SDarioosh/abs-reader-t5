@@ -112,12 +112,22 @@ Wi-Fi is switched on only for server work (list, download, sync) and off again a
 
 ## Tokens and credentials
 
-`config.json` holds the server URL, username and password (and Wi-Fi networks). After the
-first successful login the access and refresh tokens go into NVS. The password stays in
-`config.json` by default, so a lost session (server sessions reset, token revoked, NVS
-erased) signs in again without a PC; with `"keep_password": false` the firmware rewrites
-`config.json` without the password, so it does not stay on a removable card. Nothing is
-hard-coded or committed.
+The reader signs in with an Audiobookshelf **API key** (ABS 2.26+), not a username and
+password. An admin makes a key with no expiry; whoever provisions the reader sets it over the
+USB console (`apikey <server> <key>`, `rd_console.c`), and it is stored in NVS (`tok_a`, with the
+server in `lg_srv`), never on the card and never printed. `config.json` holds the server URL
+(unless the console set it) and Wi-Fi networks, and no credentials; old username, password and
+keep_password entries are ignored.
+
+The key is the Bearer token itself: no `/login`, no refresh token, no rotation, so there is
+nothing to lose between two requests and no way for a session to lapse. `abs_sign_in_key`
+(`abs_client.c`) checks it with `GET /api/me` and records the server's user id and username
+(NVS `acc_*`, so the same key isn't checked again until the server changes). A 401 later means
+the key was revoked: the account is forgotten, the key stays, one fresh check runs, and the
+setup screen says why if it fails. There is no Sign out on the reader. An app update keeps NVS;
+only a damaged or newer-format NVS partition is erased (`rd_settings_init`), which needs the
+key set again. `abs_login` and `abs_refresh` stay in the client library for the live test and
+older servers but the firmware doesn't call them. Nothing is hard-coded or committed.
 
 Wi-Fi networks come from two places: `config.json` (read at every start) and the reader's own
 list, added on the Settings > Wi-Fi screen (`ui_wifi.c`, up to 4, in NVS blob `wifi_saved`,

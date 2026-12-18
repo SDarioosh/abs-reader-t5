@@ -15,8 +15,8 @@ void rd_settings_init(void)
     /* NO_FREE_PAGES (a full or damaged partition) and NEW_VERSION_FOUND (written by a newer
      * ESP-IDF, i.e. after flashing an older build) can't be opened at all, so nothing can be
      * copied out first: erase, and remember that it happened so the setup screen can say why
-     * the sign-in is gone. With the password kept in config.json (the default) the next
-     * server work simply signs in again. */
+     * the sign-in key is gone and has to be set again over the USB console. (An update or a
+     * re-flash of the app doesn't touch the NVS partition, so the key survives those.) */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGW(TAG, "NVS %s: erased (tokens and settings reset)", esp_err_to_name(err));
@@ -171,44 +171,65 @@ void rd_settings_save_account(const char *server, const char *username, const ch
     nvs_close(h);
 }
 
-bool rd_settings_load_login(char *server, size_t slen, char *user, size_t ulen, char *pass, size_t plen)
+bool rd_settings_load_login(char *server, size_t slen)
 {
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        if (slen) server[0] = '\0';
         return false;
     }
-    const bool ok = get_str(h, "lg_srv", server, slen) && get_str(h, "lg_usr", user, ulen);
-    get_str(h, "lg_pw", pass, plen);
+    const bool ok = get_str(h, "lg_srv", server, slen);
     nvs_close(h);
-    return ok && server[0] && user[0];
+    return ok && server[0];
 }
 
-void rd_settings_save_login(const char *server, const char *user, const char *pass)
+static void erase_keys(const char *const *keys, size_t n)
 {
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
-    nvs_set_str(h, "lg_srv", server);
-    nvs_set_str(h, "lg_usr", user);
-    nvs_set_str(h, "lg_pw", pass);
+    for (size_t i = 0; i < n; i++) {
+        nvs_erase_key(h, keys[i]);
+    }
     nvs_commit(h);
+    nvs_close(h);
+}
+
+void rd_settings_save_key(const char *server, const char *key)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGE(TAG, "NVS unavailable: key not kept");
+        return;
+    }
+    nvs_set_str(h, "tok_a", key); /* the key is the Bearer token */
+    nvs_set_str(h, "lg_srv", server);
+    /* leftovers of the old password sign-in, and the account the previous key was checked for */
+    static const char *const old[] = {"tok_r", "lg_usr", "lg_pw", "acc_srv", "acc_user", "acc_id"};
+    for (size_t i = 0; i < sizeof(old) / sizeof(old[0]); i++) {
+        nvs_erase_key(h, old[i]);
+    }
+    nvs_erase_key(h, "wiped"); /* a key is stored again since the reset */
+    if (nvs_commit(h) != ESP_OK) {
+        ESP_LOGE(TAG, "key not committed");
+    }
     nvs_close(h);
 }
 
 void rd_settings_sign_out(void)
 {
-    nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    static const char *const keys[] = {"tok_a", "tok_r", "acc_srv", "acc_user", "acc_id"};
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        nvs_erase_key(h, keys[i]);
-    }
-    nvs_commit(h);
-    nvs_close(h);
-    ESP_LOGI(TAG, "signed out: tokens erased");
+    static const char *const keys[] = {"acc_srv", "acc_user", "acc_id"};
+    erase_keys(keys, sizeof(keys) / sizeof(keys[0]));
+    ESP_LOGI(TAG, "account forgotten (the key stays)");
+}
+
+void rd_settings_forget_key(void)
+{
+    static const char *const keys[] = {"tok_a", "tok_r", "lg_srv", "lg_usr", "lg_pw",
+                                       "acc_srv", "acc_user", "acc_id"};
+    erase_keys(keys, sizeof(keys) / sizeof(keys[0]));
+    ESP_LOGI(TAG, "key erased");
 }
 
 typedef struct {

@@ -1,6 +1,6 @@
 /* USB console of the reader, modelled on Athena's PDA console. Commands post events to the
  * UI task (never draw from here: the UI task owns the framebuffer and the screen stack),
- * except fb, which only reads the framebuffer. Tokens and passwords are never printed. */
+ * except fb, which only reads the framebuffer. The API key is never printed. */
 #include "rd_console.h"
 
 #include <dirent.h>
@@ -256,10 +256,11 @@ static int cmd_settings(int argc, char **argv)
     printf("config: %s%s%s\n", a->cfg_state == RD_CFG_OK ? "ok" : "not usable", a->cfg_err[0] ? ": " : "",
            a->cfg_err);
     printf("server: %s\n", a->server[0] ? a->server : "-");
-    printf("user: %s (%s)\n", a->cfg.username[0] ? a->cfg.username : "-",
+    printf("user: %s (%s)\n", a->username[0] ? a->username : "-",
            a->signed_in ? "signed in" : "not signed in");
+    printf("key: %s\n", rd_app_has_key() ? "stored" : "none");
     if (rd_settings_load_account(s, sizeof(s), u, sizeof(u), id, sizeof(id))) {
-        printf("tokens belong to: %s / %s\n", s, u);
+        printf("key accepted by: %s as %s\n", s, u);
     }
     rd_settings_get_str("lib_id", id, sizeof(id));
     printf("library id: %s\n", id[0] ? id : "-");
@@ -361,6 +362,59 @@ static int cmd_reboot(int argc, char **argv)
     return 0;
 }
 
+/* The reader's sign-in: an Audiobookshelf API key (ABS 2.26+, made by an admin under Settings >
+ * API Keys, with no expiry). It goes into NVS only, never onto the card, and is never printed.
+ * The reader restarts so every part of the app starts from the stored key. */
+static int cmd_apikey(int argc, char **argv)
+{
+    if (argc == 1) {
+        char srv[ABS_URL_LEN] = "";
+        rd_settings_load_login(srv, sizeof(srv));
+        printf("key: %s%s%s\n", rd_app_has_key() ? "stored" : "none", srv[0] ? " for " : "", srv);
+        printf("usage: apikey <server-url> <key> | apikey <key> | apikey clear\n");
+        return 0;
+    }
+    if (rd_net_busy()) {
+        printf("a network job is running; try again when it is done\n");
+        return 1;
+    }
+    if (argc == 2 && strcmp(argv[1], "clear") == 0) {
+        rd_settings_forget_key();
+        printf("key erased; restarting\n");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(300));
+        esp_restart();
+        return 0;
+    }
+    if (argc > 3) {
+        printf("usage: apikey <server-url> <key> | apikey <key> | apikey clear\n");
+        return 1;
+    }
+    const char *key = argv[argc - 1];
+    char srv[ABS_URL_LEN] = "";
+    if (argc == 3) {
+        abs_normalize_url(argv[1], srv, sizeof(srv));
+    } else {
+        snprintf(srv, sizeof(srv), "%s", rd_app()->server); /* the server config.json names */
+    }
+    if (strlen(srv) < 9) { /* "https://" and a host */
+        printf("no server known: use apikey <server-url> <key>\n");
+        return 1;
+    }
+    const size_t n = strlen(key);
+    if (n < 16 || n >= ABS_TOKEN_LEN || strpbrk(key, " \t\r\n\"")) {
+        printf("that doesn't look like an API key (%u characters; it is one long token, no spaces)\n",
+               (unsigned)n);
+        return 1;
+    }
+    rd_settings_save_key(srv, key);
+    printf("key saved for %s; restarting\n", srv);
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+    return 0;
+}
+
 static void reg(const char *name, const char *help, esp_console_cmd_func_t fn)
 {
     const esp_console_cmd_t c = {.command = name, .help = help, .func = fn};
@@ -376,7 +430,7 @@ void rd_console_start(void)
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     cfg.prompt = "abs> ";
-    cfg.max_cmdline_length = 512;
+    cfg.max_cmdline_length = 1100; /* "apikey <server> <key>": a key is a few hundred characters */
 #if CONFIG_ESP_CONSOLE_UART
     /* UART0: the emulator build (sdkconfig.qemu), where QEMU's serial port is the console */
     esp_console_dev_uart_config_t dev = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
@@ -413,5 +467,7 @@ void rd_console_start(void)
     reg("sleep", "Deep sleep now (BOOT wakes)", cmd_sleep);
     reg("heap", "Free heap (internal, PSRAM) and the tasks' stack high-water marks", cmd_heap);
     reg("reboot", "Restart", cmd_reboot);
+    reg("apikey", "apikey <server-url> <key> | <key> | clear: set the sign-in key (saved in NVS, never printed)",
+        cmd_apikey);
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 }

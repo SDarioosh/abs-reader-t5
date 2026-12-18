@@ -34,8 +34,6 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
     {"ssid": "<another network>", "password": "<its password>"}
   ],
   "server": "https://<your-audiobookshelf-server>",
-  "username": "<your ABS username>",
-  "password": "<your ABS password>",
   "headers": {"<Header-Name>": "<value>"},
   "timezone": "EST5EDT,M3.2.0,M11.1.0",
   "library": "<library name>"
@@ -46,8 +44,6 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
 |---|---|
 | `wifi` | optional, 1 to 4 networks, tried in this order. You can leave it out and add networks on the reader itself: [Wi-Fi](#wi-fi) below. |
 | `server` | the ABS address as you open it in a browser (a sub-path like `https://host/audiobookshelf` works) |
-| `username`, `password` | your ABS account. The reader signs in once and keeps the session (tokens in its flash). |
-| `keep_password` | optional, default `true`: the password stays in the file, so when the session is lost (the server's sessions were reset, the token was revoked, the reader's flash was wiped) the reader signs in again by itself. `false` makes the reader **remove `password` from the file** after the first successful sign-in, so it doesn't sit on the card; a lost session then needs the password put back with a PC. |
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
 | `library` | optional name of the library to open first (else the first book library). If it is gone, the reader says which library it shows instead. |
@@ -61,9 +57,29 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
    card, card not FAT, no `config.json`, a mistake in it, the sign-in failed and why) and
    has a **Retry** button.
 
-To sign in again later (another account, or the server signed you out and the password is
-no longer in the file): put `password` back into `config.json` and tap Retry, or restart.
-Changing `server` or `username` in the file signs the old session out automatically.
+### Signing in: the API key
+
+The reader signs in with an **Audiobookshelf API key** (ABS 2.26 or later), not with a
+username and password. There is no password on the card or on the reader. An admin makes the
+key in ABS under *Settings > API Keys* (pick the user it acts as, and **no expiry**), and
+whoever sets the reader up puts it in over the USB cable, before the reader is handed over:
+
+```
+abs> apikey https://<your-audiobookshelf-server> <the key>
+```
+
+The key is kept in the reader's flash only (never on the card) and is never printed or
+logged; the reader restarts and checks it with the server the next time it has Wi-Fi. It does
+not expire, there is no refresh, and an update of the reader's software does not touch it, so
+the person using the reader is never signed out. The console is switched on automatically on a
+reader that has no key yet (otherwise it needs `"console": true`). `apikey` alone says whether
+a key is stored, `apikey <key>` uses the `server` from `config.json`, and `apikey clear` erases
+it. With the key and the server set this way, the reader needs no `config.json` for the account
+(Wi-Fi can be added on the reader itself).
+
+If an admin revokes the key, the reader says so and shows **Retry**; make a new key and set it
+the same way. Old `username`, `password` and `keep_password` entries in `config.json` are
+ignored.
 
 The card holds everything else under `/abs-reader/`:
 
@@ -190,7 +206,7 @@ plug it in again without touching BOOT and it starts normally.
 
 **Settings** (button at the bottom of the library): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
 the screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
-account, battery, card, version, last sync) and *Sign out*. Every screen above the library has
+account, battery, card, version, last sync). Every screen above the library has
 a **Back** button at the top left.
 
 ### Wi-Fi
@@ -259,7 +275,8 @@ With `"console": true` in config.json, the USB port also carries a console (`abs
 the commands. `screen <name>`, `tap <x> <y>`, `swipe <dir>` and
 `button <boot|side> [long]` drive the UI without touching it; `fb` dumps the framebuffer as
 base64; `wifi [on|off]`, `sync`, `ls [path]`, `rm <path>`, `sd`, `settings`, `batt`,
-`light <0-100>`, `sleep`, `reboot`. Tokens and passwords are never printed or logged.
+`light <0-100>`, `sleep`, `reboot`, `apikey <server> <key>` (see [Signing in](#signing-in-the-api-key)).
+The API key is never printed or logged.
 
 ## Licences
 

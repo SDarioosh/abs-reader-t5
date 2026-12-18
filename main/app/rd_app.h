@@ -61,8 +61,9 @@ typedef struct {
     rd_cfg_state_t cfg_state;
     char cfg_err[160];
     char server[ABS_URL_LEN]; /* cfg.server normalized (abs_normalize_url) */
-    bool signed_in;           /* tokens in NVS for this server and username */
+    bool signed_in;           /* the key in NVS was accepted by this server */
     char user_id[ABS_ID_LEN];
+    char username[64];        /* as the server named the key's user at sign-in */
     rd_layout_settings_t layout;
     rd_prefs_t prefs;
 } rd_app_state_t;
@@ -71,17 +72,16 @@ rd_app_state_t *rd_app(void);
 /* (Re)read config.json (SD must be mounted), apply TZ and the Wi-Fi networks, and work out
  * whether the stored tokens still belong to it. Returns the config state. */
 rd_cfg_state_t rd_app_load_config(void);
-/* Writes /sdcard/abs-reader/config.json from an account typed on the reader, unless a
- * config.json is already there (never overwritten). Returns true when it was written. */
-bool rd_app_write_config(const char *server, const char *user, const char *pass);
+/* True when an API key is stored (set over the console with "apikey"). */
+bool rd_app_has_key(void);
 /* The Wi-Fi networks the reader tries, in order: those added on the reader (NVS), then
  * config.json's, a name once. Returns how many (at most max). */
 int rd_app_wifi_networks(rd_wifi_net_t *out, int max);
 /* Hand that list to the radio (after config.json was read, or a network added or forgotten). */
 void rd_app_apply_wifi(void);
-/* After a successful sign-in (network task): remember the account. */
-void rd_app_set_signed_in(const char *user_id);
-/* "Sign out" on the Status screen, or the server said the tokens are dead. */
+/* After the server accepted the key (network task): remember the account. */
+void rd_app_set_signed_in(const char *user_id, const char *username);
+/* The server turned the key down: forget the account (the key stays in NVS). */
 void rd_app_sign_out(void);
 
 /* ---- device time and the server clock -------------------------------------------------- */

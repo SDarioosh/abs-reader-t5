@@ -49,23 +49,26 @@ void rd_settings_save_layout(const rd_layout_settings_t *s);
 /* Tokens: false when none are stored. */
 bool rd_settings_load_tokens(abs_tokens_t *t);
 void rd_settings_save_tokens(const abs_tokens_t *t);
-/* The account the tokens belong to: the normalized server URL and the username from
- * config.json at sign-in, and ABS's user id. */
+/* The account the key was checked for: the normalized server URL, the username and user id
+ * the server reported. */
 bool rd_settings_load_account(char *server, size_t server_len, char *username, size_t user_len,
                               char *user_id, size_t id_len);
 void rd_settings_save_account(const char *server, const char *username, const char *user_id);
-/* Sign out: tokens and account gone (the next server work signs in again). */
+/* Forget the checked account (server, username, user id) but keep the key: the next start
+ * checks the key against the server again. */
 void rd_settings_sign_out(void);
+
+/* The reader's API key and the server it was made on (set over the USB console, kept in NVS
+ * only, never on the card). Saving replaces any earlier key and forgets the checked account. */
+bool rd_settings_load_login(char *server, size_t slen);
+void rd_settings_save_key(const char *server, const char *key);
+/* Key, server and account all gone (console: "apikey clear"). */
+void rd_settings_forget_key(void);
 
 /* The Wi-Fi networks added on the reader (Settings > Wi-Fi), newest first; passwords included.
  * Returns how many were loaded (at most max). Like the tokens, they stay in NVS only. */
 int rd_settings_load_wifi(rd_wifi_net_t *out, int max);
 void rd_settings_save_wifi(const rd_wifi_net_t *nets, int n);
-
-/* The account typed on the reader itself (no config.json on the card): server, username,
- * password. Returns false when none was saved. Kept in NVS only. */
-bool rd_settings_load_login(char *server, size_t slen, char *user, size_t ulen, char *pass, size_t plen);
-void rd_settings_save_login(const char *server, const char *user, const char *pass);
 
 bool rd_settings_load_clock(rd_clock_t *c);
 void rd_settings_save_clock(const rd_clock_t *c);

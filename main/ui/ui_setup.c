@@ -13,7 +13,7 @@
 #include "ui_screens.h"
 #include "ui_widgets.h"
 
-enum { A_RETRY = 1, A_OFFLINE, A_STATUS, A_CANCEL, A_WIFI, A_LOGIN };
+enum { A_RETRY = 1, A_OFFLINE, A_STATUS, A_CANCEL, A_WIFI };
 
 /* Wi-Fi (20 s), /status and the login (15 s each) fit well inside this; past it the result
  * is taken as lost and the screen offers Retry. A sign-in that does finish later still
@@ -25,7 +25,6 @@ static struct {
     int err;               /* the last sign-in's abs_err_t, 0 = none */
     char detail[160];
     int64_t since_ms;      /* when signing_in started */
-    char l_server[96], l_user[72]; /* the account being typed on the reader */
 } S;
 
 static int64_t mono_ms(void)
@@ -46,15 +45,13 @@ static void stop_waiting(int err, const char *detail)
 static const char *const CONFIG_EXAMPLE =
     "{\n"
     "  \"wifi\": [{\"ssid\": \"MyWifi\", \"password\": \"...\"}],\n"
-    "  \"server\": \"https://abs.example.com\",\n"
-    "  \"username\": \"me\",\n"
-    "  \"password\": \"...\"\n"
+    "  \"server\": \"https://abs.example.com\"\n"
     "}";
 
 static int draw_example(int y)
 {
     /* the JSON in a frame, one line per line */
-    const EpdRect box = {MARGIN, y, LIST_W, 7 * LH + 16};
+    const EpdRect box = {MARGIN, y, LIST_W, 4 * LH + 16};
     gfx_frame(box, 0x00);
     char line[96];
     const char *p = CONFIG_EXAMPLE;
@@ -86,7 +83,8 @@ static void setup_draw(void)
         y = ui_paragraph(BIG, y + 10, "Let's set up your reader", 2);
         y = ui_paragraph(TEXT, y + 14, "1.  Tap Wi-Fi and join your home network.", 2);
         y = ui_paragraph(TEXT, y + 6,
-                         "2.  Tap Sign in, then type your Audiobookshelf address, username and password.", 3);
+                         "2.  The reader signs in with a key. Whoever set it up adds the key over the "
+                         "USB cable; then tap Retry.", 4);
         y = ui_paragraph(TEXT, y + 14, "Books already on the card: tap My books.", 2);
     } else if (a->cfg_state == RD_CFG_INVALID) {
         ui_header("abs-reader", "Setup");
@@ -97,10 +95,9 @@ static void setup_draw(void)
     } else if (S.signing_in) {
         ui_header("abs-reader", a->server);
         y = ui_paragraph(BIG, y + 10, "Signing in\xe2\x80\xa6", 1);
-        char t[200];
-        snprintf(t, sizeof(t), "As %s. Wi-Fi comes on for this and goes off again after.",
-                 a->cfg.username);
-        y = ui_paragraph(TEXT, y + 10, t, 3);
+        y = ui_paragraph(TEXT, y + 10,
+                         "Checking this reader's key with the server. Wi-Fi comes on for this and goes "
+                         "off again after.", 3);
     } else {
         ui_header("abs-reader", a->server);
         if (S.err) {
@@ -112,15 +109,14 @@ static void setup_draw(void)
         } else {
             y = ui_paragraph(BIG, y + 10, "Not signed in", 1);
         }
-        if (!a->cfg.password[0]) {
+        if (!rd_app_has_key()) {
             y = ui_paragraph(TEXT, y + 16,
                              rd_settings_was_reset()
-                                 ? "The reader's saved sign-in was lost (its memory was reset), and "
-                                   "config.json has no \"password\". Add \"password\" for the user in "
-                                   "\"username\" and tap Retry."
-                                 : "config.json has no \"password\" (\"keep_password\": false removes it "
-                                   "after a sign-in). Add \"password\" for the user in \"username\" and "
-                                   "tap Retry.",
+                                 ? "The reader's saved sign-in key was lost (its memory was reset). "
+                                   "Connect it to a computer with the USB cable, add the key again "
+                                   "and tap Retry."
+                                 : "This reader has no sign-in key yet. Connect it to a computer with "
+                                   "the USB cable, add the key and tap Retry.",
                              5);
         }
         (void)y;
@@ -130,11 +126,11 @@ static void setup_draw(void)
     int ids[3] = {A_RETRY, A_OFFLINE, A_STATUS};
     if (welcome) {
         labels[0] = "Wi-Fi";
-        labels[1] = "Sign in";
-        labels[2] = "My books";
+        labels[1] = "My books";
+        labels[2] = "Retry";
         ids[0] = A_WIFI;
-        ids[1] = A_LOGIN;
-        ids[2] = A_OFFLINE;
+        ids[1] = A_OFFLINE;
+        ids[2] = A_RETRY;
     }
     if (!S.signing_in) {
         ui_button_row(labels, ids, 3);
@@ -143,39 +139,6 @@ static void setup_draw(void)
         const int ci[3] = {0, A_CANCEL, 0};
         ui_button_row(cl, ci, 3);
     }
-}
-
-static void pass_done(const char *text, void *ctx)
-{
-    (void)ctx;
-    if (text) {
-        rd_settings_save_login(S.l_server, S.l_user, text);
-        rd_app_write_config(S.l_server, S.l_user, text); /* a copy on the card, so no PC is needed */
-        ui_flow_start(false);
-    }
-    memset(S.l_server, 0, sizeof(S.l_server));
-    memset(S.l_user, 0, sizeof(S.l_user));
-}
-
-static void user_done(const char *text, void *ctx)
-{
-    (void)ctx;
-    if (!text) {
-        return;
-    }
-    snprintf(S.l_user, sizeof(S.l_user), "%s", text);
-    ui_text_input("Password", "The password for your Audiobookshelf account. Tap Show to check it.", "", true, 71,
-                  false, pass_done, NULL);
-}
-
-static void server_done(const char *text, void *ctx)
-{
-    (void)ctx;
-    if (!text) {
-        return;
-    }
-    snprintf(S.l_server, sizeof(S.l_server), "%s", text);
-    ui_text_input("Username", "Your Audiobookshelf username.", "", false, 63, false, user_done, NULL);
 }
 
 static void setup_hit(int id, int arg, bool lng)
@@ -191,10 +154,6 @@ static void setup_hit(int id, int arg, bool lng)
         break;
     case A_WIFI:
         ui_wifi_open();
-        break;
-    case A_LOGIN:
-        ui_text_input("Server address", "The web address of your Audiobookshelf, like https://abs.example.com", "https://",
-                      false, 71, false, server_done, NULL);
         break;
     case A_OFFLINE:
         ui_library_show(true);

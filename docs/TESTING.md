@@ -14,10 +14,10 @@ The `sync_*` tests (sources in `test/sync/`):
 
 | Test | What it covers |
 |---|---|
-| `sync_config` | `config.json` parsing and errors (no `wifi` is allowed), the lists of Wi-Fi networks added on the reader (newest first, same name replaced, oldest dropped, forget, merge with config.json's), stripping the password after the first login |
+| `sync_config` | `config.json` parsing and errors (no `wifi` is allowed; old username/password entries are ignored), the lists of Wi-Fi networks added on the reader (newest first, same name replaced, oldest dropped, forget, merge with config.json's) |
 | `sync_merge` | the merge rules: every case of the Android app's `ProgressMergeTest` and `ClockSkewTest`, plus push log, apply, resetMissing rules and HTTP `Date` parsing |
 | `sync_progress` | `progress.json` JSON round trip and atomic save/load (including the FAT `.tmp` fallback) |
-| `sync_client` | `abs_client` against a fake transport: login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me` walked record by record (and the progress list left out of the login and refresh answers), libraries beyond the limit (book libraries kept), downloads via `.part` (network drop keeps it and the next try continues with Range, a server that ignores Range, cancel, 404, SD error) |
+| `sync_client` | `abs_client` against a fake transport: API key sign-in (`/api/me` with the key as Bearer, a revoked key, an outage that isn't a bad key, no refresh attempt on a 401), login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me` walked record by record (and the progress list left out of the login and refresh answers), libraries beyond the limit (book libraries kept), downloads via `.part` (network drop keeps it and the next try continues with Range, a server that ignores Range, cancel, 404, SD error) |
 | `sync_engine` | the sync engine against an in-memory fake ABS: push, pull, stale echo, hide/unhide, mark unread (DELETE), offline queueing, clock skew from `Date` headers, `rd_sync_all` with resetMissing and the open book |
 
 ### Live test against a real Audiobookshelf
@@ -27,7 +27,7 @@ it is not a ctest because it needs a server) signs in, lists libraries and ebook
 an EPUB, pushes a position and reads it back, has a second login ("device B") move the
 position and checks the T5 code takes it, reproduces a stale echo (a slow push landing after
 a page turn back), runs `rd_sync_all` (merge and reset of a discarded record), marks the book
-unread (DELETE) and exercises the refresh-token flow (forced 401 and explicit refresh). Its
+unread (DELETE) and exercises the refresh-token flow (forced 401 and explicit refresh; the firmware itself signs in with an API key and never refreshes). Its
 cover section downloads the book's cover at 540 and 96 px, reports which decoder the device
 would use, compares the built-in decoder with libjpeg on it, makes and reloads the sleep,
 detail and thumbnail images, and checks an unknown item's cover is a 404.
@@ -134,6 +134,11 @@ tools/qemu/run.sh qemu 5555          # console on tcp 5555: nc localhost 5555, o
 tools/qemu/fb2png.py console.log out/  # every framebuffer dump in a console log to PNGs
 ```
 
+The emulator signs in like a real reader: `walk.py` makes an API key on the throwaway server
+(`POST /api/api-keys`, no expiry) and, once the first start shows the setup screen, sends
+`apikey <server> <key>` over the console; the reader restarts and signs in with it. `config.json`
+holds no account.
+
 The server URL in `config.json` is `http://10.0.2.2:13378`: QEMU's user network reaches the
 host there. Touch and buttons come from the console's `tap x y`, `swipe`, `button boot [long]`;
 `reboot` after sleep stands for the BOOT wake.
@@ -186,14 +191,13 @@ the tasks' stack high-water marks) for the leak check.
 | `leave_during_download` | leaving the book screen mid-download and opening it again shows the download, and only one download runs |
 | `reader_edges` | before the first page stays; the empty chapter is skipped both ways; the end asks once; Go to 0 % and 100 % |
 | `text_extremes` | every text setting at both ends and back: after each relayout the page still starts at or before the first word |
-| `token_refresh` | a 401 on an expired access token: one `/auth/refresh`, the call retried |
 | `offline_then_sync` | Sync with the server gone says so; the position lands after it is back |
 | `server_conflicts` | marked finished on the server: the device asks, Stay pushes its page; progress deleted on the server: pushed again |
 | `heap` | free internal RAM and PSRAM over three rounds of page turns and syncs: no steady loss |
 | `sleep_cycles` | three sleep/wake cycles in the reader: the same page each time |
 | `sleep_during_download` | sleep while a download runs: no `.part` left |
 | `delete_last_then_sleep` | the last read book deleted: the Asleep screen falls back to text |
-| `token_dead` | tokens revoked (refresh rejected): signed out with a message |
+| `key_revoked` | the API key revoked (every `/api/` call answers 401): a message, no refresh tried, the key checked again; after the server accepts it again a restart signs in with the stored key |
 | `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
 
 The update scenario can't test the rollback of a build that fails its first start: the

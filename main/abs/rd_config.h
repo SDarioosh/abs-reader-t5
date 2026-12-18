@@ -4,9 +4,8 @@
  *   "wifi": [ {"ssid": "Home", "password": "..."} ],      optional, 1-4 networks, tried in order
  *                                                          (Settings > Wi-Fi on the reader adds more)
  *   "server": "https://abs.example.com",                  ABS URL (sub-path ok)
- *   "username": "me",
- *   "password": "...",                                     kept, so a lost session signs in again
- *   "keep_password": true,                                 false: remove it after the first login
+ *                                                          (no username or password: the reader's API key
+ *                                                          is set over the USB console, kept in NVS only)
  *   "headers": {"CF-Access-Client-Id": "..."},             optional, max 4
  *   "timezone": "EST5EDT,M3.2.0,M11.1.0",                  optional POSIX TZ for the clock
  *   "library": "Books",                                    optional default library name
@@ -49,9 +48,6 @@ typedef struct {
     rd_wifi_net_t wifi[RD_CFG_MAX_WIFI];
     int nwifi;
     char server[256];
-    char username[64];
-    char password[128]; /* "" when absent */
-    bool keep_password;
     char header_name[RD_CFG_MAX_HEADERS][64];
     char header_value[RD_CFG_MAX_HEADERS][256];
     int nheaders;
@@ -64,10 +60,6 @@ typedef struct {
 /* Parse config JSON text. Returns 0, or -1 with a one-line reason in err (shown on the
  * setup screen, e.g. "config.json: \"server\" is missing"). */
 int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_len);
-
-/* Rewrite the JSON text without "password" (other keys, order and values kept). Returns a
- * malloc'd string the caller writes back and frees, or NULL on parse failure. */
-char *rd_config_strip_password(const char *json);
 
 #ifdef __cplusplus
 }

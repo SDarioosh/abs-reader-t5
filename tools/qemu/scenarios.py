@@ -123,7 +123,7 @@ class Scenarios(walk.Walk):
         cfg_path = os.path.join(sd, "abs-reader", "config.json")
         with open(cfg_path) as f:
             cfg = json.load(f)
-        cfg["server"] = f"http://10.0.2.2:{PROXY_PORT}"
+        cfg["server"] = self.server_url = f"http://10.0.2.2:{PROXY_PORT}"
         cfg["update_url"] = f"http://10.0.2.2:{UPDATE_PORT}/latest/download/abs-reader.bin"  # sc_update: redirects, as GitHub does
         cfg["an_unknown_field"] = {"ignored": [1, 2, 3]}  # extra fields must not matter
         with open(cfg_path, "w") as f:
@@ -494,22 +494,6 @@ class Scenarios(walk.Walk):
         self.check(len(rel) == 4, f"{len(rel)} relayouts for 4 changes")
         return "; ".join(rel)
 
-    def sc_token_refresh(self):
-        """An expired access token (401) mid-session: refreshed once, the call retried."""
-        self.reader()
-        e = self.e
-        m0 = self.proxy.mark()
-        self.proxy.add("GET", r"/api/me/progress/", "unauth", count=1)
-        m = e.mark()
-        self.tap(walk.MENU)
-        self.tap(walk.MENU_SYNC, wait=r"net: sync book .*: ", timeout=90)
-        e.settle(3)
-        reqs = [f"{x[1]} {x[2].split('?')[0]} {x[3]}" for x in self.proxy.requests(m0)]
-        res = self.log_since(m, r"net: sync book ")[-1]
-        self.check(any("/auth/refresh 200" in r for r in reqs), f"no refresh: {reqs}")
-        self.check(res.endswith("ms)") and ": ok" in res, f"sync after refresh: {res}")
-        return " | ".join(reqs)
-
     def sc_offline_then_sync(self):
         """Read offline (server gone), then reconnect: the queued position lands."""
         self.reader()
@@ -657,19 +641,24 @@ class Scenarios(walk.Walk):
         self.act("reboot", wait=r"library: items|app: config", timeout=120, quiet=5)
         return txt[-1].split("Asleep screen: ")[1] if txt else "no cover read (no last book)"
 
-    def sc_token_dead(self):
-        """Tokens revoked: refresh rejected. Signed out with a clear message, and signed in
-        again with the password config.json keeps (kept by default)."""
+    def sc_key_revoked(self):
+        """The API key is revoked (every /api/ call answers 401): the reader says so, tries no
+        refresh, and checks the key again. The key stays in flash, so once the server accepts
+        it again a restart signs in with no one typing anything."""
         e = self.e
         self.home()                                      # the scenario before may leave a book open
         self.proxy.add(".*", r"/api/", "unauth")
-        self.proxy.add("POST", r"/auth/refresh", "status", arg=(401, "Unauthorized"))
+        m0 = self.proxy.mark()
         m = e.mark()
-        self.tap(REFRESH, wait=r"toast: Signed out", timeout=90)
+        self.tap(REFRESH, wait=r"toast: The server turned this reader's key down", timeout=90)
         e.settle(3)
-        self.shot("signed-out")
+        self.shot("key-rejected")
+        reqs = [f"{x[1]} {x[2].split('?')[0]} {x[3]}" for x in self.proxy.requests(m0)]
+        self.check(not any("/auth/refresh" in r for r in reqs), f"a refresh was tried: {reqs}")
+        msg = self.log_since(m, r"toast: The server turned this reader's key down")[-1].split("toast: ")[1]
         self.proxy.clear()
-        return self.log_since(m, r"toast: Signed out")[-1].split("toast: ")[1]
+        self.act("reboot", wait=r"net: signed in to ABS", timeout=180, quiet=5)
+        return msg
 
     def sc_battery(self):
         """Low battery: "Charge" in the header and one toast; empty: the reader sleeps."""
@@ -773,14 +762,17 @@ class Scenarios(walk.Walk):
         cfg = "/sdcard/abs-reader/config.json"
         self.act(f"mv {cfg} {cfg}.bak", frame=False, quiet=1)
         m = e.mark()
-        self.act("reboot", wait=r"config", timeout=180, quiet=5)
+        # the key carries its own copy of the server, so erase it too: neither is left, and
+        # the reader restarts (apikey clear) into the welcome screen
+        self.act("apikey clear", wait=r"key erased", timeout=60, frame=False, quiet=8)
         e.settle(3)
         self.shot("setup")
         self.tap((270, 914), wait=r"book\(s\) on the card", timeout=60)
         self.shot("downloaded")
         n = self.log_since(m, r"book\(s\) on the card")[-1]
         self.act(f"mv {cfg}.bak {cfg}", frame=False, quiet=1)
-        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        self.act(f"apikey {self.server_url} {self.api_key}", wait=r"library: items|reader: opened",
+                 timeout=180, quiet=5)
         return n.split("library: ")[-1]
 
     def sc_boot_fault(self):
@@ -942,7 +934,6 @@ class Scenarios(walk.Walk):
             "leave_during_download",
             "reader_edges",
             "text_extremes",
-            "token_refresh",
             "offline_then_sync",
             "server_conflicts",
             "heap",
@@ -955,7 +946,7 @@ class Scenarios(walk.Walk):
             "config_tmp",
             "config_missing",
             "boot_fault",
-            "token_dead",
+            "key_revoked",
             "update",
         ]
         for n in names:

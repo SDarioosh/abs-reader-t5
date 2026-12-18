@@ -122,11 +122,9 @@ rd_cfg_state_t rd_app_load_config(void)
     }
     rd_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    bool from_reader = false; /* no config.json: the account typed on the reader itself */
+    bool from_reader = false; /* no config.json: the server that came with the key (console) */
     if (!json && !rd_fs_exists(RD_SD_CONFIG)) {
-        from_reader = rd_settings_load_login(cfg.server, sizeof(cfg.server), cfg.username,
-                                             sizeof(cfg.username), cfg.password, sizeof(cfg.password));
-        cfg.keep_password = true;
+        from_reader = rd_settings_load_login(cfg.server, sizeof(cfg.server));
     }
     if (!from_reader) {
         if (!json) {
@@ -155,69 +153,57 @@ rd_cfg_state_t rd_app_load_config(void)
         tzset();
     }
     rd_app_apply_wifi();
-    if (cfg.console) {
-        rd_console_start(); /* off unless config.json asks for it: it can drive the whole reader */
-    }
 
-    /* The stored tokens count only for the server and username they were made for: a
-     * config.json pointing somewhere else (or at another user) signs in again. */
-    char srv[ABS_URL_LEN], user[64];
+    /* The stored key counts only for the server it was checked against: a config.json
+     * pointing somewhere else checks it again. */
+    char srv[ABS_URL_LEN];
     abs_tokens_t tok;
-    const bool have_tokens = rd_settings_load_tokens(&tok);
-    const bool have_acc = rd_settings_load_account(srv, sizeof(srv), user, sizeof(user), a->user_id,
-                                                   sizeof(a->user_id));
-    a->signed_in = have_tokens && have_acc && strcmp(srv, a->server) == 0 &&
-                   strcmp(user, cfg.username) == 0;
-    if (have_tokens && !a->signed_in) {
-        ESP_LOGI(TAG, "config.json names another server or user: signing in again");
+    const bool have_key = rd_settings_load_tokens(&tok);
+    const bool have_acc = rd_settings_load_account(srv, sizeof(srv), a->username, sizeof(a->username),
+                                                   a->user_id, sizeof(a->user_id));
+    a->signed_in = have_key && have_acc && strcmp(srv, a->server) == 0;
+    if (have_acc && !a->signed_in) {
+        ESP_LOGI(TAG, "the key was checked for another server: checking it again");
         rd_settings_sign_out();
+    }
+    if (!a->signed_in) {
         a->user_id[0] = '\0';
+        a->username[0] = '\0';
     }
     memset(&tok, 0, sizeof(tok));
+
+    /* The console is off unless config.json asks for it (it can drive the whole reader), except
+     * on a reader that has no key yet: that's how the key gets in ("apikey"). */
+    if (cfg.console || !have_key) {
+        rd_console_start();
+    }
     ESP_LOGI(TAG, "config: %d Wi-Fi network(s) in config.json, %s, %s", cfg.nwifi,
-             a->signed_in ? "signed in" : "not signed in",
-             cfg.password[0] ? "password present" : "no password");
+             a->signed_in ? "signed in" : "not signed in", have_key ? "key present" : "no key");
     return a->cfg_state;
 }
 
-bool rd_app_write_config(const char *server, const char *user, const char *pass)
-{
-    if (rd_fs_exists(RD_SD_CONFIG)) {
-        return false;
-    }
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "server", server);
-    cJSON_AddStringToObject(root, "username", user);
-    cJSON_AddStringToObject(root, "password", pass);
-    char *txt = cJSON_Print(root);
-    cJSON_Delete(root);
-    if (!txt) {
-        return false;
-    }
-    rd_fs_mkdirs(RD_SD_APP_DIR);
-    const bool ok = rd_fs_write_all(RD_SD_CONFIG, txt, strlen(txt)) == 0;
-    memset(txt, 0, strlen(txt));
-    free(txt);
-    if (ok) {
-        ESP_LOGI(TAG, "config.json written to the card");
-    } else {
-        ESP_LOGW(TAG, "couldn't write config.json");
-    }
-    return ok;
-}
-
-void rd_app_set_signed_in(const char *user_id)
+void rd_app_set_signed_in(const char *user_id, const char *username)
 {
     snprintf(s_app.user_id, sizeof(s_app.user_id), "%s", user_id ? user_id : "");
-    rd_settings_save_account(s_app.server, s_app.cfg.username, s_app.user_id);
+    snprintf(s_app.username, sizeof(s_app.username), "%s", username ? username : "");
+    rd_settings_save_account(s_app.server, s_app.username, s_app.user_id);
     s_app.signed_in = true;
 }
 
 void rd_app_sign_out(void)
 {
-    rd_settings_sign_out();
+    rd_settings_sign_out(); /* the key stays: the next start checks it again */
     s_app.signed_in = false;
     s_app.user_id[0] = '\0';
+    s_app.username[0] = '\0';
+}
+
+bool rd_app_has_key(void)
+{
+    abs_tokens_t tok;
+    const bool have = rd_settings_load_tokens(&tok);
+    memset(&tok, 0, sizeof(tok));
+    return have;
 }
 
 /* ---- clock ---- */

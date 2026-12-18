@@ -1,5 +1,5 @@
 /* Settings: a short list of plain actions (light, Wi-Fi, sync, turn the screen, clear ghosting,
- * update, sign out) and a second screen, "About this reader", with what the reader knows
+ * update) and a second screen, "About this reader", with what the reader knows
  * about itself (Wi-Fi, server, account, battery, card, firmware, last sync). */
 #include <stdio.h>
 #include <string.h>
@@ -18,7 +18,7 @@
 
 extern const ui_screen_t ui_status_screen_def;
 
-enum { A_SIGNOUT = 1, A_ROTATE, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE, A_ABOUT, A_WIFI };
+enum { A_ROTATE = 1, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE, A_ABOUT, A_WIFI };
 
 extern const ui_screen_t ui_about_screen;
 
@@ -51,7 +51,7 @@ static void about_draw(void)
     rd_wifi_describe(v, sizeof(v));
     line(&y, "Wi-Fi", v);
     line(&y, "Server", a->server[0] ? a->server : "not set");
-    snprintf(v, sizeof(v), "%s", a->signed_in ? a->cfg.username : "not signed in");
+    snprintf(v, sizeof(v), "%s", a->signed_in ? a->username : "not signed in");
     line(&y, "Account", v);
     bool charging = false;
     const int pct = ui_battery_percent(&charging);
@@ -123,9 +123,9 @@ static void st_draw(void)
     }
     y = ui_list_row(y, "Update the reader", v, A_UPDATE, 0);
     y = ui_list_row(y, "About this reader", NULL, A_ABOUT, 0);
-    if (a->signed_in) {
-        y = ui_list_row(y, "Sign out", NULL, A_SIGNOUT, 0);
-    } else {
+    /* No "Sign out": the reader's key is set over the USB console and a tap here must not be
+     * able to undo it. */
+    if (!a->signed_in) {
         y = ui_list_row(y, "Set up sign-in", NULL, A_SETUP, 0);
     }
     (void)y;
@@ -170,27 +170,11 @@ static void update_pressed(void)
     }
 }
 
-static void signed_out(int choice, void *ctx)
-{
-    (void)ctx;
-    if (choice != 0) {
-        return;
-    }
-    rd_app_sign_out();
-    ui_toast("Signed out");
-    ui_setup_show();
-}
-
 static void st_hit(int id, int arg, bool lng)
 {
     (void)arg;
     (void)lng;
     switch (id) {
-    case A_SIGNOUT:
-        ui_dialog("Sign out?", "The sign-in is removed from this reader. Downloaded books and "
-                  "their positions stay on the card. To sign in again, put the password back "
-                  "in config.json.", "Sign out", "Cancel", signed_out, NULL);
-        break;
     case A_ROTATE:
         rd_epd_set_rotation(rd_epd_rotation() == 270 ? 90 : 270);
         ui_invalidate_clean();
