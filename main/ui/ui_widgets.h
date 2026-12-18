@@ -16,6 +16,11 @@ extern "C" {
  * Over a 2 px rule. */
 void ui_header(const char *title, const char *sub);
 
+/* A tappable list row (label left, optional value and a chevron right) starting at y; returns
+ * the y of the next row. */
+#define LIST_ROW_H 84
+int ui_list_row(int y, const char *label, const char *value, int id, int arg);
+
 /* A framed button with its hit region. */
 void ui_button(EpdRect r, const char *label, int id, int arg, bool inverted);
 /* n buttons spread over the bottom row; labels[i] NULL = gap. ids[i] for each. */

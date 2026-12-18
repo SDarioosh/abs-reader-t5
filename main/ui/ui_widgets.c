@@ -30,6 +30,14 @@ int ui_battery_percent(bool *charging)
 void ui_header(const char *title, const char *sub)
 {
     gfx_fill((EpdRect){0, 0, W, HEADER_H}, 0xFF);
+    /* A Back button on every screen above the first: BOOT is not obvious to everyone. */
+    int x0 = MARGIN;
+    if (ui_can_go_back()) {
+        const EpdRect b = {8, 10, 124, 62};
+        gfx_button(b, "\xe2\x80\xb9 Back", false);
+        ui_hit(b, UI_HIT_BACK, 0, true);
+        x0 = b.x + b.width + 14;
+    }
     bool chg = false;
     const int pct = ui_battery_percent(&chg);
     int right = W - MARGIN;
@@ -47,12 +55,25 @@ void ui_header(const char *title, const char *sub)
         gfx_text(TEXT_B, right, SUB_Y, "Wi-Fi", GFX_INK);
         right -= 12;
     }
-    gfx_text_fit(BIG, MARGIN, TITLE_Y, W - 2 * MARGIN, title ? title : "", GFX_INK);
+    gfx_text_fit(BIG, x0, TITLE_Y, W - x0 - MARGIN, title ? title : "", GFX_INK);
     if (sub && *sub) {
-        gfx_text_fit(TEXT, MARGIN, SUB_Y, right - MARGIN - 8, sub, GFX_INK);
+        gfx_text_fit(TEXT, x0, SUB_Y, right - x0 - 8, sub, GFX_INK);
     }
     gfx_hline(0, HEADER_H - 2, W, 0x00);
     gfx_hline(0, HEADER_H - 1, W, 0x00);
+}
+
+int ui_list_row(int y, const char *label, const char *value, int id, int arg)
+{
+    gfx_text_fit(BIG, MARGIN + 4, y + 54, LIST_W - 40 - (value ? gfx_text_width(TEXT_B, value) + 16 : 0),
+                 label, GFX_INK);
+    if (value && *value) {
+        gfx_text_right(TEXT_B, W - MARGIN - 36, y + 52, value, GFX_INK);
+    }
+    gfx_text(BIG, W - MARGIN - 20, y + 54, "\xe2\x80\xba", GFX_INK);
+    gfx_hline(MARGIN, y + LIST_ROW_H - 1, LIST_W, 0x00);
+    ui_hit((EpdRect){0, y, W, LIST_ROW_H}, id, arg, true);
+    return y + LIST_ROW_H;
 }
 
 void ui_button(EpdRect r, const char *label, int id, int arg, bool inverted)

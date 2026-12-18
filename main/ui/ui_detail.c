@@ -88,10 +88,10 @@ static void draw_bar(void)
 static void det_draw(void)
 {
     /* A download in progress may already have made the book's folder: say what is happening. */
-    ui_header("Book", D.busy && D.phase == 1 ? "Downloading"
+    ui_header("Book details", D.busy && D.phase == 1 ? "Downloading"
                       : D.busy && D.phase == 2 ? "Preparing"
-                      : D.on_card              ? "On the SD card"
-                                               : "On the server");
+                      : D.on_card              ? "Downloaded"
+                                               : "Not downloaded yet");
     ui_cover_draw(D.it.id, RD_COVER_DETAIL, COVER_BOX);
     int y = TOP + 50;
     y = TOP + 20 + gfx_wrap(BIG, COL_X, y, COL_W, D.it.title, GFX_INK, 0, 4) * gfx_line(BIG);
@@ -143,7 +143,7 @@ static void det_draw(void)
     }
     if (D.on_card) {
         ui_button((EpdRect){MARGIN, y2, bw, bh}, "Open", A_OPEN, 0, true);
-        ui_button((EpdRect){MARGIN + bw + 16, y2, bw, bh}, "Delete from card", A_DELETE, 0, false);
+        ui_button((EpdRect){MARGIN + bw + 16, y2, bw, bh}, "Remove", A_DELETE, 0, false);
     } else {
         ui_button((EpdRect){MARGIN, y2, LIST_W, bh}, "Download", A_DOWNLOAD, 0, true);
     }
@@ -155,7 +155,7 @@ static void det_draw(void)
 static void start_download(void)
 {
     if (!rd_app()->signed_in) {
-        snprintf(D.msg, sizeof(D.msg), "Sign in first (Status > Retry on the setup screen).");
+        snprintf(D.msg, sizeof(D.msg), "Sign in first (Settings).");
         return;
     }
     if (rd_sd_state() != RD_SD_OK) {

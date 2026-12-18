@@ -294,9 +294,9 @@ static void choose_library(void)
 static const char *sort_label(void)
 {
     switch (rd_app()->prefs.sort) {
-    case ABS_SORT_AUTHOR: return "Sort: Author";
-    case ABS_SORT_ADDED: return "Sort: Added";
-    default: return "Sort: Title";
+    case ABS_SORT_AUTHOR: return "By author";
+    case ABS_SORT_ADDED: return "Newest";
+    default: return "By title";
     }
 }
 
@@ -310,13 +310,13 @@ static void draw_row(int y, const abs_item_t *it, int idx, const dl_t *dl)
         for (char *p = fmt; *p; p++) {
             *p = (char)toupper((unsigned char)*p);
         }
-        snprintf(right, sizeof(right), "%s: not supported", fmt);
+        snprintf(right, sizeof(right), "%s: can't open", fmt);
     } else if (dl && dl->finished) {
-        snprintf(right, sizeof(right), "EPUB \xc2\xb7 On card \xc2\xb7 Finished");
+        snprintf(right, sizeof(right), "Finished");
     } else if (dl) {
-        snprintf(right, sizeof(right), "EPUB \xc2\xb7 On card \xc2\xb7 %d%%", (int)(dl->progress * 100 + 0.5));
+        snprintf(right, sizeof(right), "Downloaded \xc2\xb7 %d%% read", (int)(dl->progress * 100 + 0.5));
     } else {
-        snprintf(right, sizeof(right), "EPUB");
+        right[0] = '\0';
     }
     ui_cover_draw(it->id, RD_COVER_THUMB, (EpdRect){THUMB_X, y + THUMB_DY, RD_THUMB_W, RD_THUMB_H});
     /* Unsupported books: Regular weight (grey doesn't show on this panel) and the note. */
@@ -330,7 +330,7 @@ static void draw_row(int y, const abs_item_t *it, int idx, const dl_t *dl)
 
 static void draw_tabs(void)
 {
-    const char *names[2] = {"Library", "Downloaded"};
+    const char *names[2] = {"All books", "On this reader"};
     int x = MARGIN;
     for (int t = 0; t < 2; t++) {
         const EpdFont *f = t == L.tab ? TEXT_B : TEXT;
@@ -431,7 +431,7 @@ static void lib_draw(void)
             snprintf(sub, sizeof(sub), "%.100s", name);
         }
     } else {
-        snprintf(sub, sizeof(sub), "%d on the card", L.ndl);
+        snprintf(sub, sizeof(sub), "%d downloaded", L.ndl);
     }
     ui_header("Books", sub);
     if (L.tab == 0 && L.nlibs > 1) {
@@ -462,7 +462,7 @@ static void lib_draw(void)
     } else {
         if (L.ndl == 0) {
             draw_message(rd_sd_state() == RD_SD_OK
-                             ? "No books on the card yet. Open one on the Library tab and tap Download."
+                             ? "Nothing downloaded yet. Open a book under All books and tap Download."
                              : rd_sd_state_text(rd_sd_state()));
         } else {
             pages = pages_of(L.ndl);
@@ -475,14 +475,14 @@ static void lib_draw(void)
     if (L.page[L.tab] >= pages) {
         L.page[L.tab] = pages - 1;
     }
-    const int bw = 112, bh = ROW_H - 8;
-    ui_button((EpdRect){MARGIN, ROW_Y, bw, bh}, "Status", A_STATUS, 0, false);
+    const int bw = 140, bh = ROW_H - 8;
+    ui_button((EpdRect){MARGIN, ROW_Y, bw, bh}, "Settings", A_STATUS, 0, false);
     char last[ABS_ID_LEN];
     rd_settings_get_str("last_book", last, sizeof(last));
     if (L.tab == 0 && online()) {
         ui_button((EpdRect){W - MARGIN - bw, ROW_Y, bw, bh}, "Refresh", A_REFRESH, 0, false);
     } else if (last[0]) {
-        ui_button((EpdRect){W - MARGIN - bw, ROW_Y, bw, bh}, "Resume", A_RESUME, 0, false);
+        ui_button((EpdRect){W - MARGIN - bw, ROW_Y, bw, bh}, "Continue", A_RESUME, 0, true);
     }
     ui_pager(L.page[L.tab], pages, A_PREV, A_NEXT);
     request_covers();
@@ -725,7 +725,7 @@ void ui_library_show(bool offline)
 
 static void pick_draw(void)
 {
-    ui_header("Library", "Pick a book library");
+    ui_header("Choose library", NULL);
     int y = TOP + 10;
     for (int i = 0; i < L.nlibs; i++) {
         const bool cur = strcmp(L.libs[i].id, L.lib_id) == 0;

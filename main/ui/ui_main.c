@@ -285,6 +285,10 @@ static void on_gesture(gesture_kind_t k, int x, int y)
                 if (k == GESTURE_TAP && h.feedback) {
                     press_feedback(&h);
                 }
+                if (h.id == UI_HIT_BACK) {
+                    ui_go_back();
+                    return;
+                }
                 if (t->on_hit) {
                     t->on_hit(h.id, h.arg, k == GESTURE_LONG);
                 }
@@ -296,6 +300,22 @@ static void on_gesture(gesture_kind_t k, int x, int y)
     if (t->on_gesture) {
         t->on_gesture(k, x, y);
     }
+}
+
+bool ui_can_go_back(void)
+{
+    const ui_screen_t *t = ui_top();
+    return s_depth > 1 && t && !t->overlay;
+}
+
+void ui_go_back(void)
+{
+    const ui_screen_t *t = ui_top();
+    if (t && t->on_back && t->on_back()) {
+        ui_invalidate();
+        return;
+    }
+    ui_pop();
 }
 
 static void on_button(t5_button_t b, bool lng)
@@ -314,12 +334,7 @@ static void on_button(t5_button_t b, bool lng)
         }
         return;
     }
-    const ui_screen_t *t = ui_top();
-    if (t && t->on_back && t->on_back()) {
-        ui_invalidate();
-        return;
-    }
-    ui_pop();
+    ui_go_back();
 }
 
 static void on_job(rd_job_result_t *r)

@@ -14,6 +14,13 @@ config RD_TARGET_QEMU
         the same /sdcard path; deep sleep stops instead of sleeping. Never enable this for
         the real device: sdkconfig.qemu sets it, the normal build leaves it off.
 
+config RD_DEBUG_CONSOLE
+    bool "Debug build: always start the USB console (screenshots with `fb`)"
+    default n
+    help
+        Starts the USB serial console at boot whatever config.json says, so a connected PC can
+        take screenshots (`fb`), tap and read state. Leave off for a reader you give away.
+
 config RD_UPDATE_URL
     string "Where Status > Update gets new firmware"
     default "https://github.com/SDarioosh/abs-reader-t5/releases/latest/download/abs_reader_t5.bin"

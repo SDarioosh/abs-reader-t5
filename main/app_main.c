@@ -145,7 +145,7 @@ void app_main(void)
     rd_wifi_init();
     rd_net_start();
     ui_start();
-#if CONFIG_RD_TARGET_QEMU
+#if CONFIG_RD_TARGET_QEMU || CONFIG_RD_DEBUG_CONSOLE
     rd_console_start(); /* the emulator is driven through it; on the reader, config.json "console": true */
 #endif
     rd_ota_confirm(); /* started: an update that got this far is kept (no rollback) */

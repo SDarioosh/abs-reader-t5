@@ -1,6 +1,6 @@
-/* Status: what the reader knows about itself (Wi-Fi, server, account, battery, card, firmware,
- * rotation, light, last sync) and the few device actions: sign out, turn the screen, light
- * level, clean refresh, sync now. */
+/* Settings: a short list of plain actions (light, sync, turn the screen, clear ghosting,
+ * update, sign out) and a second screen, "About this reader", with what the reader knows
+ * about itself (Wi-Fi, server, account, battery, card, firmware, last sync). */
 #include <stdio.h>
 #include <string.h>
 
@@ -18,7 +18,9 @@
 
 extern const ui_screen_t ui_status_screen_def;
 
-enum { A_SIGNOUT = 1, A_ROTATE, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE };
+enum { A_SIGNOUT = 1, A_ROTATE, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE, A_ABOUT };
+
+extern const ui_screen_t ui_about_screen;
 
 /* An update being checked or installed (the network task does it; the result comes back
  * through st_job, an installed one through ui_main's on_job, which restarts). */
@@ -32,28 +34,25 @@ static void line(int *y, const char *label, const char *value)
 {
     gfx_text(TEXT, MARGIN, *y, label, GFX_INK);
     gfx_text_fit(TEXT_B, MARGIN + 170, *y, LIST_W - 170, value, GFX_INK);
-    *y += LH + 6;
+    *y += LH + 10;
 }
 
-static void st_draw(void)
+/* ---- About this reader ---- */
+
+static void about_draw(void)
 {
     const rd_app_state_t *a = rd_app();
     char head[64];
     snprintf(head, sizeof(head), "abs-reader %s", rd_ota_version());
-    ui_header("Status", head);
-    int y = TOP + 40;
+    ui_header("About", head);
+    int y = TOP + 50;
     char v[200];
 
     rd_wifi_describe(v, sizeof(v));
     line(&y, "Wi-Fi", v);
     line(&y, "Server", a->server[0] ? a->server : "not set");
-    if (a->signed_in) {
-        snprintf(v, sizeof(v), "%s", a->cfg.username);
-    } else {
-        snprintf(v, sizeof(v), "not signed in");
-    }
-    line(&y, "Signed in as", v);
-
+    snprintf(v, sizeof(v), "%s", a->signed_in ? a->cfg.username : "not signed in");
+    line(&y, "Account", v);
     bool charging = false;
     const int pct = ui_battery_percent(&charging);
     if (pct < 0) {
@@ -62,51 +61,65 @@ static void st_draw(void)
         snprintf(v, sizeof(v), "%d%%%s", pct, charging ? ", charging" : "");
     }
     line(&y, "Battery", v);
-
     rd_sd_describe(v, sizeof(v));
-    line(&y, "SD card", v);
-    if (U.installing) {
-        if (U.total_kb > 0) {
-            snprintf(v, sizeof(v), "installing %s: %d%%", U.version, (int)(100LL * U.done_kb / U.total_kb));
-        } else {
-            snprintf(v, sizeof(v), "installing %s", U.version);
-        }
-    } else if (U.checking) {
-        snprintf(v, sizeof(v), "%s, checking for an update", rd_ota_version());
-    } else {
-        snprintf(v, sizeof(v), "%s", rd_ota_version());
+    line(&y, "Memory card", v);
+    line(&y, "Version", rd_ota_version());
+    rd_net_last_sync(v, sizeof(v));
+    line(&y, "Last sync", v[0] ? v : "none yet");
+}
+
+static void about_tick(void)
+{
+    static int n;
+    if (++n % 15 == 0) {
+        ui_invalidate(); /* battery, Wi-Fi state */
     }
-    line(&y, "Firmware", v);
-    snprintf(v, sizeof(v), "%d\xc2\xb0", rd_epd_rotation());
-    line(&y, "Rotation", v);
+}
+
+const ui_screen_t ui_about_screen = {
+    .name = "about",
+    .draw = about_draw,
+    .on_tick = about_tick,
+};
+
+/* ---- Settings ---- */
+
+static void st_draw(void)
+{
+    const rd_app_state_t *a = rd_app();
+    ui_header("Settings", NULL);
+    int y = TOP + 4;
+    char v[48];
+
     const int light = rd_app_light();
     if (light > 0) {
         snprintf(v, sizeof(v), "%d%%", light);
     } else {
-        snprintf(v, sizeof(v), "off (side button turns it on)");
+        snprintf(v, sizeof(v), "Off");
     }
-    line(&y, "Front light", v);
-    snprintf(v, sizeof(v), "every %d pages", rd_epd_clean_every());
-    line(&y, "Clean refresh", v);
-    rd_net_last_sync(v, sizeof(v));
-    line(&y, "Last sync", v[0] ? v : "none yet");
-
-    /* actions: three rows of two */
-    const int bw = (LIST_W - 16) / 2, bh = 60;
-    int by = ROW_Y - 2 * (bh + 12);
-    ui_button((EpdRect){MARGIN, by, bw, bh}, "Turn 180\xc2\xb0", A_ROTATE, 0, false);
-    ui_button((EpdRect){MARGIN + bw + 16, by, bw, bh}, "Light level", A_LIGHT, 0, false);
-    by += bh + 12;
-    ui_button((EpdRect){MARGIN, by, bw, bh}, "Clean refresh", A_CLEAN, 0, false);
-    ui_button((EpdRect){MARGIN + bw + 16, by, bw, bh}, "Sync now", A_SYNC, 0, false);
-    by += bh + 12;
-    if (a->signed_in) {
-        ui_button((EpdRect){MARGIN, by, bw, bh}, "Sign out", A_SIGNOUT, 0, false);
+    y = ui_list_row(y, "Light", v, A_LIGHT, 0);
+    y = ui_list_row(y, "Sync my books now", NULL, A_SYNC, 0);
+    y = ui_list_row(y, "Turn the screen around", NULL, A_ROTATE, 0);
+    y = ui_list_row(y, "Clear ghosting", NULL, A_CLEAN, 0);
+    if (U.installing) {
+        if (U.total_kb > 0) {
+            snprintf(v, sizeof(v), "%d%%, tap to stop", (int)(100LL * U.done_kb / U.total_kb));
+        } else {
+            snprintf(v, sizeof(v), "tap to stop");
+        }
+    } else if (U.checking) {
+        snprintf(v, sizeof(v), "checking\xe2\x80\xa6");
     } else {
-        ui_button((EpdRect){MARGIN, by, bw, bh}, "Setup", A_SETUP, 0, false);
+        snprintf(v, sizeof(v), "%s", rd_ota_version());
     }
-    ui_button((EpdRect){MARGIN + bw + 16, by, bw, bh}, U.installing ? "Stop update" : "Update", A_UPDATE, 0,
-              false);
+    y = ui_list_row(y, "Update the reader", v, A_UPDATE, 0);
+    y = ui_list_row(y, "About this reader", NULL, A_ABOUT, 0);
+    if (a->signed_in) {
+        y = ui_list_row(y, "Sign out", NULL, A_SIGNOUT, 0);
+    } else {
+        y = ui_list_row(y, "Set up sign-in", NULL, A_SETUP, 0);
+    }
+    (void)y;
 }
 
 static void install_chosen(int choice, void *ctx)
@@ -173,11 +186,8 @@ static void st_hit(int id, int arg, bool lng)
         rd_epd_set_rotation(rd_epd_rotation() == 270 ? 90 : 270);
         ui_invalidate_clean();
         break;
-    case A_LIGHT: {
-        const int next = rd_app_light_next(rd_app_light());
-        rd_app_set_light(next);
-        break;
-    }
+    case A_LIGHT: ui_light_open(); break;
+    case A_ABOUT: ui_push(&ui_about_screen); break;
     case A_CLEAN: ui_invalidate_clean(); break;
     case A_SYNC:
         if (!rd_app()->signed_in) {

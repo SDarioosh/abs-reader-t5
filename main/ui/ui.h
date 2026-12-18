@@ -38,6 +38,12 @@ typedef struct ui_screen {
 
 void ui_start(void);
 
+/* The on-screen Back button (drawn by ui_header on every screen above the first) uses this
+ * hit id; ui_main handles it like BOOT short. */
+#define UI_HIT_BACK (-77)
+bool ui_can_go_back(void);
+void ui_go_back(void);
+
 void ui_push(const ui_screen_t *s);
 void ui_pop(void);
 void ui_replace(const ui_screen_t *s);

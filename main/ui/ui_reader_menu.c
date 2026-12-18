@@ -12,7 +12,7 @@
 #include "ui_widgets.h"
 
 enum {
-    A_CONTENTS = 1, A_GOTO, A_TEXT, A_SYNC, A_FINISHED, A_CLOSE, A_RESUME,
+    A_CONTENTS = 1, A_GOTO, A_TEXT, A_LIGHT, A_SYNC, A_FINISHED, A_CLOSE, A_RESUME,
     A_TOC, A_PREV, A_NEXT,
     A_PCT, A_GO,
     A_SET, A_DONE,
@@ -25,17 +25,18 @@ static void menu_draw(void)
     char sub[48];
     snprintf(sub, sizeof(sub), "%d%% read", (int)(ui_reader_progress() * 100));
     ui_header(ui_reader_title(), sub);
-    static const char *const labels[] = {"Contents", "Go to %", "Text settings", "Sync now",
-                                         "Mark as finished", "Close book"};
-    static const int ids[] = {A_CONTENTS, A_GOTO, A_TEXT, A_SYNC, A_FINISHED, A_CLOSE};
-    int y = TOP + 20;
-    for (int i = 0; i < 6; i++) {
-        gfx_text(BIG, MARGIN + 8, y + 50, labels[i], GFX_INK);
-        gfx_hline(MARGIN, y + 79, LIST_W, 0x00);
-        ui_hit((EpdRect){0, y, W, 80}, ids[i], 0, true);
-        y += 80;
-    }
-    ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Back to the page", A_RESUME, 0, true);
+    char light[16];
+    snprintf(light, sizeof(light), rd_app_light() > 0 ? "%d%%" : "Off", rd_app_light());
+    int y = TOP + 4;
+    y = ui_list_row(y, "Chapters", NULL, A_CONTENTS, 0);
+    y = ui_list_row(y, "Jump to a place", NULL, A_GOTO, 0);
+    y = ui_list_row(y, "Text and font", NULL, A_TEXT, 0);
+    y = ui_list_row(y, "Light", light, A_LIGHT, 0);
+    y = ui_list_row(y, "Sync my place", NULL, A_SYNC, 0);
+    y = ui_list_row(y, "Mark as finished", NULL, A_FINISHED, 0);
+    y = ui_list_row(y, "Close book", NULL, A_CLOSE, 0);
+    (void)y;
+    ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Back to the book", A_RESUME, 0, true);
 }
 
 extern const ui_screen_t ui_toc_screen, ui_goto_screen, ui_text_screen;
@@ -48,6 +49,7 @@ static void menu_hit(int id, int arg, bool lng)
     case A_CONTENTS: ui_push(&ui_toc_screen); break;
     case A_GOTO: ui_push(&ui_goto_screen); break;
     case A_TEXT: ui_push(&ui_text_screen); break;
+    case A_LIGHT: ui_light_open(); break;
     case A_SYNC: ui_reader_sync_now(); break;
     case A_FINISHED: ui_reader_mark_finished(); break;
     case A_CLOSE: ui_reader_close(); break;
@@ -105,9 +107,9 @@ static void toc_draw(void)
     if (s_toc_page >= pages) {
         s_toc_page = pages - 1;
     }
-    ui_header("Contents", ui_reader_title());
+    ui_header("Chapters", ui_reader_title());
     if (n == 0) {
-        ui_paragraph(TEXT, TOP + 50, "This book has no table of contents. Use Go to % instead.", 4);
+        ui_paragraph(TEXT, TOP + 50, "This book has no table of contents. Use Jump to a place instead.", 4);
     }
     const int spine = ui_reader_spine();
     int y = TOP + 10;
@@ -182,7 +184,7 @@ static void goto_draw(void)
     if (s_pct < 0) {
         s_pct = (int)(ui_reader_progress() * 100);
     }
-    ui_header("Go to", ui_reader_title());
+    ui_header("Jump to a place", ui_reader_title());
     char big[16];
     snprintf(big, sizeof(big), "%d%%", s_pct);
     gfx_text(HUGE, (W - gfx_text_width(HUGE, big)) / 2, 330, big, GFX_INK);
@@ -194,8 +196,8 @@ static void goto_draw(void)
     for (int i = 0; i < 4; i++) {
         ui_button((EpdRect){MARGIN + i * (bw + 12), BAR_Y + BAR_H + 40, bw, 64}, steps[i], A_PCT, deltas[i], false);
     }
-    ui_paragraph(TEXT, BAR_Y + BAR_H + 160, "Tap the bar to pick a spot, or step with the buttons.", 3);
-    ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Go", A_GO, 0, true);
+    ui_paragraph(TEXT, BAR_Y + BAR_H + 160, "Tap the bar to pick a spot, or use the buttons.", 3);
+    ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Go there", A_GO, 0, true);
 }
 
 static void set_pct(int p)
@@ -270,15 +272,15 @@ static void value_of(int row, char *out, size_t len)
     case S_JUSTIFY: snprintf(out, len, "%s", s_lay.justify ? "Justified" : "Ragged right"); break;
     case S_PARA: snprintf(out, len, "%s", s_lay.para_spacing ? "Space between" : "Indent"); break;
     case S_CLEAN: snprintf(out, len, "every %d pages", s_prefs.clean_every); break;
-    case S_FAST: snprintf(out, len, "%s", s_prefs.fast_turns ? "Fast (no grey)" : "Normal"); break;
+    case S_FAST: snprintf(out, len, "%s", s_prefs.fast_turns ? "Faster" : "Sharper"); break;
     case S_SLEEP: snprintf(out, len, "after %d min", s_prefs.sleep_min); break;
     default: out[0] = '\0'; break;
     }
 }
 
 static const char *const ROW_NAMES[S_COUNT] = {
-    "Font", "Size", "Line spacing", "Margins", "Alignment", "Paragraphs", "Clean refresh",
-    "Page turns", "Sleep",
+    "Font", "Text size", "Line spacing", "Margins", "Alignment", "Paragraphs", "Clear screen",
+    "Page turns", "Auto sleep",
 };
 
 #define SET_ROW 74
@@ -290,7 +292,7 @@ static void text_draw(void)
         s_prefs = rd_app()->prefs;
         s_edit_open = true;
     }
-    ui_header("Text settings", "Applied when you leave this page");
+    ui_header("Text and font", "Applied when you go back");
     int y = TOP + 6;
     for (int r = 0; r < S_COUNT; r++) {
         char v[40];

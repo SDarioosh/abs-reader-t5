@@ -88,7 +88,7 @@ static void setup_draw(void)
                          "in it, like this (see README for all options):",
                          4);
         y = draw_example(y + 10);
-        y = ui_paragraph(TEXT, y, "Books already on the card: tap Downloaded.", 2);
+        y = ui_paragraph(TEXT, y, "Books already downloaded: tap My books.", 2);
     } else if (a->cfg_state == RD_CFG_INVALID) {
         ui_header("abs-reader", "Setup");
         y = ui_paragraph(BIG, y + 10, "config.json has a problem", 2);
@@ -126,7 +126,7 @@ static void setup_draw(void)
         }
         (void)y;
     }
-    const char *labels[3] = {"Retry", offline_ok ? "Downloaded" : NULL, "Status"};
+    const char *labels[3] = {"Retry", offline_ok ? "My books" : NULL, "Settings"};
     const int ids[3] = {A_RETRY, A_OFFLINE, A_STATUS};
     if (!S.signing_in) {
         ui_button_row(labels, ids, 3);

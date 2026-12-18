@@ -367,6 +367,20 @@ void rd_app_files_unlock(void)
 
 /* ---- activity and the front light (Athena pda_app.c) ---- */
 
+int rd_app_light_idle_min(void)
+{
+    const int m = rd_settings_get_int("light_idle", RD_LIGHT_IDLE_MS / 60000);
+    return m < 0 || m > 120 ? RD_LIGHT_IDLE_MS / 60000 : m;
+}
+
+void rd_app_set_light_idle_min(int minutes)
+{
+    rd_settings_set_int("light_idle", minutes);
+    if (s_app.prefs.light > 0) {
+        rd_app_activity(); /* the timer restarts with the new time */
+    }
+}
+
 static void light_on_for_a_while(void)
 {
     if (!s_light_timer) {
@@ -375,8 +389,9 @@ static void light_on_for_a_while(void)
     esp_timer_stop(s_light_timer);
     t5_backlight_set(s_app.prefs.light);
     s_lit = s_app.prefs.light > 0;
-    if (s_app.prefs.light > 0) {
-        esp_timer_start_once(s_light_timer, (uint64_t)RD_LIGHT_IDLE_MS * 1000);
+    const int idle_min = rd_app_light_idle_min();
+    if (s_app.prefs.light > 0 && idle_min > 0) {
+        esp_timer_start_once(s_light_timer, (uint64_t)idle_min * 60 * 1000 * 1000);
     }
 }
 

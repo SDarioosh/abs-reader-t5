@@ -20,8 +20,7 @@ exercised by host tests and a compile for the ESP32-S3.
   board). The power button is hardware only.
 - A microSD card, **FAT32** (exFAT is not enabled; most cards up to 32 GB come as FAT32).
 
-The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is on the Status
-screen.
+The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in Settings.
 
 ## Setup
 
@@ -52,7 +51,7 @@ screen.
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
 | `library` | optional name of the library to open first (else the first book library). If it is gone, the reader says which library it shows instead. |
-| `update_url` | optional https address of a firmware image (`build/abs_reader_t5.bin`) for **Status > Update**, in place of the latest GitHub release. See [Updates](#updates). |
+| `update_url` | optional https address of a firmware image (`build/abs_reader_t5.bin`) for **Settings > Update the reader**, in place of the latest GitHub release. See [Updates](#updates). |
 | `console` | optional, default `false`: `true` starts the USB serial console (`abs>`), whose commands can drive the whole reader and read the card. Turn it on for testing; leave it off on a reader you give away. The emulator always has it. |
 
 3. Optional: **`/abs-reader/ca.pem`**, a PEM CA certificate, if your server uses a
@@ -116,7 +115,7 @@ A board that doesn't show up as a serial port: hold **BOOT**, tap **RST**, relea
 ## Updates
 
 After the first USB flash, the reader updates itself over Wi-Fi from this repository's
-latest GitHub release: **Status > Update** reads the release's version, asks before it
+latest GitHub release: **Settings > Update the reader** reads the release's version, asks before it
 installs, and *Stop update* during the download keeps the running firmware. The new build
 goes into the second app slot and the reader restarts into it. If it fails before it
 finishes starting, the bootloader goes back to the previous build by itself.
@@ -189,9 +188,22 @@ BOOT" as before. BOOT wakes it on the same page.
 whatever it showed last and nothing responds, so the reader looks dead. Unplug the cable and
 plug it in again without touching BOOT and it starts normally.
 
-**Status** (from the library): Wi-Fi, server, the signed-in user, battery, SD card space,
-firmware version, rotation (*Turn 180*), front light level, clean refresh, the last sync,
-*Sync now*, *Update* and *Sign out*.
+**Settings** (button at the bottom of the library): *Light*, *Sync my books now*, *Turn the
+screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
+account, battery, card, version, last sync) and *Sign out*. Every screen above the library has
+a **Back** button at the top left.
+
+**Light** (Settings, or the reader's menu): brightness by tapping a bar, Dimmer/Brighter or
+quick levels, and how long the light stays on after the last touch (1, 3, 10 minutes or
+always). The T5 Pro's front light is one white LED channel, so there is no colour-temperature
+setting; that needs the warm-light hardware of the Lite model.
+
+### Debug build (screenshots)
+
+`idf.py menuconfig` > abs-reader > *Debug build* (or `CONFIG_RD_DEBUG_CONSOLE=y`) starts the USB
+console without `"console": true`. `python tools/t5_shot.py COM5 out.png "tap 440 915"` runs
+console commands and saves the screen (opening the port resets the board, so set
+`T5_BOOT_WAIT=14`).
 
 ### How sync works
 

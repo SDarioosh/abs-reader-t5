@@ -57,7 +57,9 @@ int ui_reader_toc(const rd_toc_entry_t **out); /* the open book's contents */
 int ui_reader_spine(void);                      /* current chapter, -1 none */
 
 /* ui_status.c */
-void ui_status_open(void);
+void ui_status_open(void); /* the Settings list */
+/* ui_light.c: brightness and how long the light stays on. */
+void ui_light_open(void);
 
 #ifdef __cplusplus
 }

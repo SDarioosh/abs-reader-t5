@@ -141,6 +141,9 @@ int rd_app_light(void);
 void rd_app_set_light(int percent);
 void rd_app_light_toggle(void);
 int rd_app_light_next(int percent);
+/* Minutes the light stays on after the last touch; 0 = until switched off. */
+int rd_app_light_idle_min(void);
+void rd_app_set_light_idle_min(int minutes);
 
 #ifdef __cplusplus
 }
