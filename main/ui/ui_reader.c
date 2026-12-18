@@ -33,6 +33,7 @@ static struct {
     bool open;          /* a book is the reader's (record open in rd_app) */
     bool ready;         /* book and chapter loaded */
     bool converting;
+    bool relayout;      /* the layout changed while another screen was on top: paginate again */
     char id[ABS_ID_LEN];
     char cache[200];
     char title[160];
@@ -58,6 +59,8 @@ static int64_t mono_ms(void)
 }
 
 /* ---- chapters and positions ---- */
+
+static void relayout_here(void);
 
 static void chapter_title(int spine)
 {
@@ -356,6 +359,7 @@ void ui_reader_close(void)
     snprintf(id, sizeof(id), "%s", R.id);
     R.open = false;
     R.converting = false;
+    R.relayout = false;
     if (dirty_push) {
         rd_job_t j = {.kind = RD_JOB_PUSH};
         snprintf(j.id, sizeof(j.id), "%s", id);
@@ -370,6 +374,9 @@ void ui_reader_close(void)
 
 static void rd_draw(void)
 {
+    if (R.relayout) {
+        relayout_here();
+    }
     if (!R.ready) {
         ui_header(R.title, R.converting ? "Preparing the book" : "");
         if (R.converting) {
@@ -713,8 +720,9 @@ int ui_reader_spine(void)
     return R.ready ? R.spine : -1;
 }
 
-void ui_reader_relayout(void)
+static void relayout_here(void)
 {
+    R.relayout = false;
     if (!R.ready) {
         return;
     }
@@ -727,8 +735,21 @@ void ui_reader_relayout(void)
         ESP_LOGI(TAG, "relayout: %d:%d:%u now on the page from %d:%d:%u", pos.spine, pos.block,
                  (unsigned)pos.offset, now.spine, now.block, (unsigned)now.offset);
     }
+}
+
+void ui_reader_relayout(void)
+{
+    if (!R.ready) {
+        return;
+    }
+    relayout_here();
     back_to_reader();
     ui_invalidate_clean();
+}
+
+void ui_reader_layout_changed(void)
+{
+    R.relayout = R.ready; /* at the reader's next draw */
 }
 
 void ui_reader_mark_finished(void)

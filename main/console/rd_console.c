@@ -369,6 +369,10 @@ static void reg(const char *name, const char *help, esp_console_cmd_func_t fn)
 
 void rd_console_start(void)
 {
+    static bool started;
+    if (__atomic_exchange_n(&started, true, __ATOMIC_SEQ_CST)) {
+        return; /* config.json read again (setup screen, sign-in): already running */
+    }
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     cfg.prompt = "abs> ";

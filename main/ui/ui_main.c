@@ -564,6 +564,7 @@ void ui_sleep_now(void)
 static void sleep_now(const char *note)
 {
     ESP_LOGI(TAG, "going to sleep");
+    ui_text_settings_flush(); /* asleep from the Text settings page: the changes stay */
     const bool reading = ui_reader_is_open();
     char title[160] = "";
     if (reading) {

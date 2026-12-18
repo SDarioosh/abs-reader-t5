@@ -76,9 +76,15 @@ void t5_backlight_set(int percent);
 
 /* Deep sleep until BOOT is pressed (EXT0 on GPIO0, low) or, if timer_us > 0, that many
  * microseconds have passed (Athena's sync wake; this firmware passes 0). Turns the front light off and holds
- * its pin low, waits for BOOT to be released (a held button would wake it at once), then
+ * its pin low, waits up to 10 s for BOOT to be released (a held button would wake it at once;
+ * still down after that, it sleeps on a timer until it is up), then
  * sleeps. Doesn't return: waking is a reset, and app_main starts again. */
 void t5_board_deep_sleep(uint64_t timer_us);
+
+/* First thing at boot: a timer wake that t5_board_deep_sleep() set because BOOT was still down
+ * goes straight back to sleep (on the timer while BOOT is down, until a press once it is up).
+ * Returns at once for any other boot. */
+void t5_board_sleep_if_button_stuck(void);
 
 typedef enum {
     T5_WAKE_RESET,  /* power on, reset button, flash, crash: not from our sleep */

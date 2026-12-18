@@ -51,7 +51,8 @@ screen.
 | `keep_password` | optional, default `true`: the password stays in the file, so when the session is lost (the server's sessions were reset, the token was revoked, the reader's flash was wiped) the reader signs in again by itself. `false` makes the reader **remove `password` from the file** after the first successful sign-in, so it doesn't sit on the card; a lost session then needs the password put back with a PC. |
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
-| `library` | optional name of the library to open first (else the first book library) |
+| `library` | optional name of the library to open first (else the first book library). If it is gone, the reader says which library it shows instead. |
+| `console` | optional, default `false`: `true` starts the USB serial console (`abs>`), whose commands can drive the whole reader and read the card. Turn it on for testing; leave it off on a reader you give away. The emulator always has it. |
 
 3. Optional: **`/abs-reader/ca.pem`**, a PEM CA certificate, if your server uses a
    certificate that isn't from a public CA (self-signed or a home CA). Without it the
@@ -191,8 +192,9 @@ seconds to a minute for a long book), so page turns don't parse XHTML.
 
 ## USB console
 
-The USB port also carries a console (`abs>` prompt, 115200 or any baud; `idf.py monitor`
-works): `help` lists the commands. `screen <name>`, `tap <x> <y>`, `swipe <dir>` and
+With `"console": true` in config.json, the USB port also carries a console (`abs>` prompt,
+115200 or any baud; `idf.py monitor` works; the log is on the port either way): `help` lists
+the commands. `screen <name>`, `tap <x> <y>`, `swipe <dir>` and
 `button <boot|side> [long]` drive the UI without touching it; `fb` dumps the framebuffer as
 base64; `wifi [on|off]`, `sync`, `ls [path]`, `rm <path>`, `sd`, `settings`, `batt`,
 `light <0-100>`, `sleep`, `reboot`. Tokens and passwords are never printed or logged.

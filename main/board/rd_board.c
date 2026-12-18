@@ -583,8 +583,21 @@ static bool gauge_cfgupdate(bool want)
 }
 
 /* Write the settings above if the gauge holds other values. Returns true when it wrote them. */
+/* Failed settings writes since the last power-on (RTC memory survives deep sleep, not a power
+ * cut): a gauge that won't take them costs ~2 s per try, so after GAUGE_TRIES_MAX the wakes
+ * stop trying until the battery is next connected. */
+#define GAUGE_TRIES_MAGIC 0x47410000u /* "GA" + count */
+#define GAUGE_TRIES_MAX 3
+static RTC_NOINIT_ATTR uint32_t s_gauge_tries;
+
 static bool gauge_provision(bool verbose)
 {
+    if ((s_gauge_tries & 0xFFFF0000u) != GAUGE_TRIES_MAGIC || esp_reset_reason() == ESP_RST_POWERON) {
+        s_gauge_tries = GAUGE_TRIES_MAGIC;
+    }
+    if (!verbose && (s_gauge_tries & 0xFFFFu) >= GAUGE_TRIES_MAX) {
+        return false; /* gave up for now (logged when it did) */
+    }
     const int sec = gauge_sec();
     if (sec < 0) {
         return false;
@@ -620,6 +633,10 @@ static bool gauge_provision(bool verbose)
             printf("gauge: settings %s\n", wrote ? "written and read back" : "WRITE FAILED");
         }
         ESP_LOGW(TAG, "gauge: learning settings %s", wrote ? "written" : "write failed");
+        s_gauge_tries = wrote ? GAUGE_TRIES_MAGIC : s_gauge_tries + 1;
+        if ((s_gauge_tries & 0xFFFFu) >= GAUGE_TRIES_MAX) {
+            ESP_LOGW(TAG, "gauge: %d failed writes, not trying again until the next power-on", GAUGE_TRIES_MAX);
+        }
     }
     if (sec == 3) {
         gauge_ctl(0x0030);
@@ -757,6 +774,50 @@ static void wait_boot_released(int max_ms)
     vTaskDelay(pdMS_TO_TICKS(50)); /* debounce the release */
 }
 
+/* BOOT still down when the reader goes to sleep (held, or pressed by something in a bag): an
+ * EXT0 wake on a low level would wake it at once, and waiting for the release would keep it
+ * awake. So after BOOT_STUCK_WAIT_MS it sleeps on a timer instead and looks again each wake. */
+#define BOOT_STUCK_WAIT_MS 10000
+#define BOOT_STUCK_RECHECK_US (60ULL * 1000000ULL)
+#define BOOT_STUCK_MAGIC 0x53545543u /* "STUC" */
+static RTC_NOINIT_ATTR uint32_t s_boot_stuck;
+
+static void __attribute__((noreturn)) sleep_until_released(void)
+{
+    s_boot_stuck = BOOT_STUCK_MAGIC;
+    ESP_LOGW(TAG, "BOOT is still down: sleeping, looking again in %llu s",
+             (unsigned long long)(BOOT_STUCK_RECHECK_US / 1000000ULL));
+    esp_sleep_enable_timer_wakeup(BOOT_STUCK_RECHECK_US);
+    esp_deep_sleep_start();
+}
+
+void t5_board_sleep_if_button_stuck(void)
+{
+    const bool ours = s_boot_stuck == BOOT_STUCK_MAGIC;
+    s_boot_stuck = 0;
+    if (!ours || esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
+        return;
+    }
+    /* Nothing else has started: the backlight pin is still held low from the last sleep. */
+    rtc_gpio_deinit(T5_BOOT_BTN);
+    const gpio_config_t boot = {
+        .pin_bit_mask = 1ULL << T5_BOOT_BTN,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&boot);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (gpio_get_level(T5_BOOT_BTN) == 0) {
+        sleep_until_released();
+    }
+    /* released: asleep as usual, until BOOT is pressed */
+    ESP_LOGI(TAG, "BOOT released: back to sleep until it is pressed");
+    rtc_gpio_pullup_en(T5_BOOT_BTN);
+    rtc_gpio_pulldown_dis(T5_BOOT_BTN);
+    esp_sleep_enable_ext0_wakeup(T5_BOOT_BTN, 0);
+    esp_deep_sleep_start();
+}
+
 void t5_board_deep_sleep(uint64_t timer_us)
 {
     light_sleep_off();
@@ -775,7 +836,10 @@ void t5_board_deep_sleep(uint64_t timer_us)
     gpio_deep_sleep_hold_en();
 
     /* The hold that sent us here: sleeping with BOOT down would wake at once. */
-    wait_boot_released(-1);
+    wait_boot_released(BOOT_STUCK_WAIT_MS);
+    if (gpio_get_level(T5_BOOT_BTN) == 0) {
+        sleep_until_released();
+    }
 
     rtc_gpio_pullup_en(T5_BOOT_BTN);
     rtc_gpio_pulldown_dis(T5_BOOT_BTN);

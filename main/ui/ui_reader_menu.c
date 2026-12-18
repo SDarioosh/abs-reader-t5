@@ -350,8 +350,10 @@ static void text_change(int row, int dir)
     }
 }
 
-/* Save and re-paginate (keeping the first word on screen) when the layout changed. */
-static void text_apply(void)
+/* Save and re-paginate (keeping the first word on screen) when the layout changed. Not
+ * now: the reader paginates when it is drawn next (from a screen change or sleep, where moving
+ * between screens isn't safe). */
+static void text_apply_now(bool now)
 {
     if (!s_edit_open) {
         return;
@@ -367,8 +369,22 @@ static void text_apply(void)
     if (relayout) {
         a->layout = s_lay;
         rd_settings_save_layout(&a->layout);
-        ui_reader_relayout(); /* back on the page */
+        if (now) {
+            ui_reader_relayout(); /* back on the page */
+        } else {
+            ui_reader_layout_changed();
+        }
     }
+}
+
+static void text_apply(void)
+{
+    text_apply_now(true);
+}
+
+void ui_text_settings_flush(void)
+{
+    text_apply_now(false);
 }
 
 static void text_hit(int id, int arg, bool lng)
@@ -396,7 +412,8 @@ static bool text_back(void)
 
 static void text_leave(void)
 {
-    s_edit_open = false;
+    /* left some other way than Done or Back (the reader closed under it): keep the changes */
+    text_apply_now(false);
 }
 
 const ui_screen_t ui_text_screen = {

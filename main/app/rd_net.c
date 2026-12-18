@@ -341,9 +341,12 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r)
     rd_app_book_path(j->id, "", dir, sizeof(dir));
     rd_app_book_path(j->id, "book.epub", epub, sizeof(epub));
     uint64_t free_b = 0;
-    if (rd_sd_space(&free_b, NULL) == ESP_OK && j->item.ebook_size > 0 &&
-        free_b < (uint64_t)j->item.ebook_size * 3 + 1024 * 1024) {
-        /* the EPUB plus its cache (about as big as the text, often less) */
+    const uint64_t size = j->item.ebook_size > 0 ? (uint64_t)j->item.ebook_size : 0;
+    const uint64_t cache = size > 8ULL * 1024 * 1024 ? size : 8ULL * 1024 * 1024;
+    if (rd_sd_space(&free_b, NULL) == ESP_OK && size > 0 && free_b < size + cache) {
+        /* The EPUB plus its cache. The cache is the book's text unpacked: up to about three
+         * times a small, text-only EPUB (the 8 MB floor), much less than a big one, which is
+         * mostly pictures. If the card still fills up, the conversion says "SD card full". */
         r->err = ABS_ERR_STORAGE;
         snprintf(r->detail, sizeof(r->detail), "Not enough space on the SD card (%llu MB free)",
                  (unsigned long long)(free_b / (1024 * 1024)));

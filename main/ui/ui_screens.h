@@ -44,6 +44,11 @@ void ui_reader_menu_open(void);
 void ui_reader_goto_progress(double p);
 void ui_reader_goto_toc(int index);
 void ui_reader_relayout(void);
+/* The layout was saved while another screen was on top: the reader paginates again when it
+ * is drawn next. */
+void ui_reader_layout_changed(void);
+/* Text settings changed but not yet applied (the page left by sleep or a reset): saved now. */
+void ui_text_settings_flush(void);
 void ui_reader_mark_finished(void);
 void ui_reader_sync_now(void);
 void ui_reader_close(void);

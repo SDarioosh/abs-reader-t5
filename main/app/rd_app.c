@@ -1,4 +1,5 @@
 #include "rd_app.h"
+#include "rd_console.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,6 +121,9 @@ rd_cfg_state_t rd_app_load_config(void)
         tzset();
     }
     rd_wifi_set_networks(cfg.wifi, cfg.nwifi);
+    if (cfg.console) {
+        rd_console_start(); /* off unless config.json asks for it: it can drive the whole reader */
+    }
 
     /* The stored tokens count only for the server and username they were made for: a
      * config.json pointing somewhere else (or at another user) signs in again. */

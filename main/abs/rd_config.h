@@ -8,7 +8,8 @@
  *   "keep_password": true,                                 false: remove it after the first login
  *   "headers": {"CF-Access-Client-Id": "..."},             optional, max 4
  *   "timezone": "EST5EDT,M3.2.0,M11.1.0",                  optional POSIX TZ for the clock
- *   "library": "Books"                                     optional default library name
+ *   "library": "Books",                                    optional default library name
+ *   "console": false                                       optional: true starts the USB console
  * }
  * Pure (cJSON); host-tested. */
 #pragma once
@@ -40,6 +41,7 @@ typedef struct {
     int nheaders;
     char timezone[64];
     char library[96];
+    bool console; /* the USB serial console (commands that drive the reader): off unless true */
 } rd_config_t;
 
 /* Parse config JSON text. Returns 0, or -1 with a one-line reason in err (shown on the

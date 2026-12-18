@@ -105,6 +105,7 @@ static void cannot_start(bool epd_ok, const char *detail)
 
 void app_main(void)
 {
+    t5_board_sleep_if_button_stuck();
     if (boot_keeps_crashing()) {
         char d[96];
         snprintf(d, sizeof(d), "It stopped %u times in a row while starting.", (unsigned)s_boot_crashes);
@@ -143,6 +144,8 @@ void app_main(void)
     rd_wifi_init();
     rd_net_start();
     ui_start();
-    rd_console_start();
+#if CONFIG_RD_TARGET_QEMU
+    rd_console_start(); /* the emulator is driven through it; on the reader, config.json "console": true */
+#endif
     s_boot_mark = 0; /* started: a crash from here on isn't a start-up crash */
 }

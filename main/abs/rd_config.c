@@ -123,6 +123,13 @@ int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_le
      * reset, NVS wiped, token revoked) can only be fixed with a PC. */
     out->keep_password = !cJSON_IsFalse(keep);
 
+    const cJSON *console = cJSON_GetObjectItemCaseSensitive(root, "console");
+    if (console && !cJSON_IsBool(console) && !cJSON_IsNull(console)) {
+        fail(err, err_len, "\"console\" must be true or false");
+        goto done;
+    }
+    out->console = cJSON_IsTrue(console);
+
     const cJSON *headers = cJSON_GetObjectItemCaseSensitive(root, "headers");
     if (headers && !cJSON_IsNull(headers)) {
         if (!cJSON_IsObject(headers)) {

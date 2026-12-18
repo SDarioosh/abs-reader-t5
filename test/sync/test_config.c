@@ -37,6 +37,7 @@ static void parses_full_example(void)
     CHECK_EQ_STR(c.header_value[1], "sec");
     CHECK_EQ_STR(c.timezone, "EST5EDT,M3.2.0,M11.1.0");
     CHECK_EQ_STR(c.library, "Books");
+    CHECK(!c.console); /* the USB console is off unless asked for */
 }
 
 static void minimal_and_single_wifi_object(void)
@@ -60,6 +61,14 @@ static void minimal_and_single_wifi_object(void)
     const char *n = "{\"wifi\": {\"ssid\": \"Solo\"}, \"server\": \"s\", \"username\": \"u\", \"keep_password\": null}";
     CHECK_EQ_INT(rd_config_parse(n, &c, err, sizeof(err)), 0);
     CHECK(c.keep_password);
+
+    /* "console": true starts the USB console; anything but a boolean is a mistake */
+    const char *con = "{\"wifi\": {\"ssid\": \"S\"}, \"server\": \"s\", \"username\": \"u\", \"console\": true}";
+    CHECK_EQ_INT(rd_config_parse(con, &c, err, sizeof(err)), 0);
+    CHECK(c.console);
+    const char *bad = "{\"wifi\": {\"ssid\": \"S\"}, \"server\": \"s\", \"username\": \"u\", \"console\": \"yes\"}";
+    CHECK_EQ_INT(rd_config_parse(bad, &c, err, sizeof(err)), -1);
+    CHECK_CONTAINS(err, "\"console\" must be true or false");
 }
 
 static void expect_error(const char *json, const char *needle)

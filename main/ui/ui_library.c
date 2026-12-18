@@ -273,6 +273,11 @@ static void choose_library(void)
     }
     if (pick < 0 && L.nlibs > 0) {
         pick = 0;
+        /* the library this reader showed (or config.json names) is gone: say which one this is,
+         * once (it is saved below, so the next time it is found) */
+        if (want[0] || a->cfg.library[0]) {
+            ui_toast("Showing the library \"%.60s\"", L.libs[0].name);
+        }
     }
     if (pick >= 0) {
         snprintf(L.lib_id, sizeof(L.lib_id), "%s", L.libs[pick].id);

@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 #define GESTURE_LONG_MS 700   /* held this long without moving: long press (fired while held) */
-#define GESTURE_TAP_MAX_MS 600
+#define GESTURE_TAP_MAX_MS (GESTURE_LONG_MS + 50) /* every release before the long press fired is a tap (two touch polls of slack) */
 #define GESTURE_MOVE_PX 30    /* more movement than this is not a tap */
 #define GESTURE_SWIPE_PX 120  /* at least this far along one axis: a swipe */
 

@@ -135,7 +135,7 @@ void rd_app_cover_path(const char *item_id, rd_cover_kind_t kind, char *out, siz
 
 /* ---- input activity and the front light (Athena's rules) -------------------------------- */
 
-#define RD_LIGHT_IDLE_MS 60000
+#define RD_LIGHT_IDLE_MS 180000
 /* A touch or a button: the light comes back on for a minute, the sleep timer restarts. */
 void rd_app_activity(void);
 int64_t rd_app_idle_ms(void);
