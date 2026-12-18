@@ -215,6 +215,14 @@ static bool count_progress(int done, int total, void *arg)
     return true;
 }
 
+/* stops at the second call: the first comes before the only chapter, the second from inside it */
+static bool cancel_in_chapter(int done, int total, void *arg)
+{
+    (void)done;
+    (void)total;
+    return ++*(int *)arg < 2;
+}
+
 static void test_errors_and_cache(void)
 {
     expect_error("drm.epub", "DRM-protected");
@@ -240,6 +248,19 @@ static void test_errors_and_cache(void)
     CHECK_EQ_STR(err, "cancelled");
     CHECK_EQ_INT(calls, 3);
     CHECK(!rd_book_cache_ok(dir));
+    /* a cancel lands inside one long chapter too, not only between chapters */
+    snprintf(epub, sizeof(epub), "%s/big-chapter.epub", t_epubs);
+    snprintf(dir, sizeof(dir), "%s/big.cache", t_work);
+    calls = 0;
+    CHECK_EQ_INT(rd_book_convert(epub, dir, cancel_in_chapter, &calls, err, sizeof(err)), -1);
+    CHECK_EQ_STR(err, "cancelled");
+    CHECK_EQ_INT(calls, 2);
+    CHECK(!rd_book_cache_ok(dir));
+    CHECK_EQ_INT(rd_book_convert(epub, dir, NULL, NULL, err, sizeof(err)), 0);
+    CHECK(rd_book_cache_ok(dir));
+    snprintf(epub, sizeof(epub), "%s/basic.epub", t_epubs);
+    snprintf(dir, sizeof(dir), "%s/cancel.cache", t_work);
+
     /* converting again over the half cache works, progress counts up to total */
     int prog[2] = {0, 0};
     CHECK_EQ_INT(rd_book_convert(epub, dir, count_progress, prog, err, sizeof(err)), 0);

@@ -27,6 +27,9 @@
 #include "rd_settings.h"
 #include "rd_wifi.h"
 #include "ui_screens.h"
+#if CONFIG_RD_TARGET_QEMU
+#include "rd_qemu.h"
+#endif
 
 static void post(const rd_ev_t *ev)
 {
@@ -265,8 +268,14 @@ static int cmd_settings(int argc, char **argv)
 
 static int cmd_batt(int argc, char **argv)
 {
+#if CONFIG_RD_TARGET_QEMU
+    if (argc >= 2) {
+        rd_qemu_set_battery(atoi(argv[1]), argc >= 3 && strcmp(argv[2], "charging") == 0);
+    }
+#else
     (void)argc;
     (void)argv;
+#endif
     t5_battery_t b;
     const esp_err_t err = t5_battery_read(&b);
     printf("battery: %s, %d mV, %d%%, %s, USB %s%s\n", b.present ? "present" : "absent", b.millivolts,
@@ -363,7 +372,7 @@ void rd_console_start(void)
     reg("rm", "rm <path>: delete a file or folder on the card", cmd_rm);
     reg("sd", "SD card state and free space", cmd_sd);
     reg("settings", "Config, account (no secrets), preferences and text settings", cmd_settings);
-    reg("batt", "Battery gauge", cmd_batt);
+    reg("batt", "Battery gauge (emulator: batt <percent> [charging] sets it)", cmd_batt);
     reg("light", "light [0-100]: front light level", cmd_light);
     reg("sleep", "Deep sleep now (BOOT wakes)", cmd_sleep);
     reg("heap", "Free heap (internal, PSRAM) and the tasks' stack high-water marks", cmd_heap);

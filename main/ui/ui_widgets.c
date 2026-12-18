@@ -33,6 +33,12 @@ void ui_header(const char *title, const char *sub)
     int right = W - MARGIN;
     if (pct >= 0) {
         right = gfx_battery(right, SUB_Y, pct, chg) - 12;
+        if (pct <= 15 && !chg) {
+            /* the icon alone is easy to miss: say it (ui_main.c warns at the same level) */
+            right -= gfx_text_width(TEXT_B, "Charge");
+            gfx_text(TEXT_B, right, SUB_Y, "Charge", GFX_INK);
+            right -= 12;
+        }
     }
     if (rd_wifi_state() == RD_WIFI_UP) {
         right -= gfx_text_width(TEXT_B, "Wi-Fi");

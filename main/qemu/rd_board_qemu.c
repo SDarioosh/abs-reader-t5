@@ -88,11 +88,20 @@ void t5_board_print_power(void)
     printf("power: no power management in the emulator build\n");
 }
 
+static int s_batt_pct = 80;
+static bool s_batt_charging;
+
+void rd_qemu_set_battery(int percent, bool charging)
+{
+    s_batt_pct = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    s_batt_charging = charging;
+}
+
 esp_err_t t5_battery_read(t5_battery_t *out)
 {
     *out = (t5_battery_t){
-        .present = true, .millivolts = 3950, .milliamps = -40, .percent = 80,
-        .charging = false, .vbus = true,
+        .present = true, .millivolts = 3950, .milliamps = s_batt_charging ? 400 : -40,
+        .percent = s_batt_pct, .charging = s_batt_charging, .vbus = true,
     };
     return ESP_OK;
 }

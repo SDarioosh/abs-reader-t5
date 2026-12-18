@@ -31,6 +31,14 @@ static const char *TAG = "ui";
 /* Deep sleep waits this long at most for the last push (Wi-Fi included). */
 #define SLEEP_PUSH_WIFI_MS 5000
 #define SLEEP_PUSH_WAIT_MS 12000
+/* and this long at most for a cancelled download or conversion to stop writing to the card */
+#define SLEEP_NET_IDLE_MS 20000
+/* Battery (not charging): a warning at BATT_LOW_PCT and below, once until it charges; at
+ * BATT_EMPTY_PCT and below (two readings in a row) the book is saved and the reader sleeps
+ * cleanly instead of dying in the middle of a write to the card. */
+#define BATT_LOW_PCT 15
+#define BATT_EMPTY_PCT 5
+#define BATT_CHECK_MS 60000
 
 typedef struct {
     EpdRect r;
@@ -342,12 +350,45 @@ static void on_job(rd_job_result_t *r)
     rd_job_result_free(r);
 }
 
+static void sleep_now(const char *note);
+
+static void check_battery(void)
+{
+    static int64_t next;
+    static bool warned;
+    static int empty;
+    if (mono_ms() < next) {
+        return;
+    }
+    next = mono_ms() + BATT_CHECK_MS;
+    bool chg = false;
+    const int pct = ui_battery_percent(&chg);
+    if (pct < 0 || chg) {
+        warned = false; /* unknown, or charging: a new discharge starts */
+        empty = 0;
+        return;
+    }
+    if (pct <= BATT_EMPTY_PCT) {
+        if (++empty >= 2) {
+            ESP_LOGW(TAG, "battery at %d%%: saving and sleeping", pct);
+            sleep_now("Battery empty. Plug in the charger, then press BOOT.");
+        }
+        return;
+    }
+    empty = 0;
+    if (pct <= BATT_LOW_PCT && !warned) {
+        warned = true;
+        ui_toast("Battery low (%d%%): plug in the charger soon", pct);
+    }
+}
+
 static void on_tick(void)
 {
     if (s_toast[0] && mono_ms() > s_toast_until) {
         s_toast[0] = '\0';
         ui_invalidate();
     }
+    check_battery();
     const int sleep_ms = rd_app()->prefs.sleep_min * 60000;
     if (rd_app_idle_ms() > sleep_ms && !rd_net_long_job()) {
         ESP_LOGI(TAG, "%d min without input: sleeping", rd_app()->prefs.sleep_min);
@@ -445,7 +486,7 @@ _Static_assert(UI_SLEEP_W == W && UI_SLEEP_H == H, "the Asleep screen is the por
 _Static_assert(RD_SLEEP_COVER_W == UI_SLEEP_COVER_W && RD_SLEEP_COVER_H == UI_SLEEP_COVER_H,
                "sleep.rdc is rendered for the Asleep screen's box");
 
-static void draw_asleep(const char *title)
+static void draw_asleep(const char *title, const char *note)
 {
     gfx_begin(rd_epd_fb());
     rd_epd_clear_fb();
@@ -453,7 +494,9 @@ static void draw_asleep(const char *title)
     rd_settings_get_str("last_book", id, sizeof(id));
     rd_cover_img_t cover = {0};
     bool have = false;
-    if (id[0] && rd_sd_state() == RD_SD_OK) {
+    if (note) {
+        title = note; /* the text screen, so the note can't hide behind a cover */
+    } else if (id[0] && rd_sd_state() == RD_SD_OK) {
         char path[200];
         rd_app_cover_path(id, RD_COVER_SLEEP, path, sizeof(path));
         const int64_t t0 = mono_ms();
@@ -491,7 +534,34 @@ static void wait_for_push(void)
     ESP_LOGW(TAG, "before sleep: push didn't finish in time (kept locally, pushed later)");
 }
 
+/* Wait until the network task has stopped (it may be writing to the card: a download, a
+ * conversion, a cover); events are dropped, as in wait_for_push. */
+static void wait_for_net_idle(void)
+{
+    const int64_t until = mono_ms() + SLEEP_NET_IDLE_MS;
+    while (rd_net_busy() && mono_ms() < until) {
+        rd_ev_t ev;
+        if (!rd_app_wait(&ev, 100)) {
+            continue;
+        }
+        if (ev.type == RD_EV_JOB) {
+            rd_job_result_free(ev.data);
+        } else if (ev.type == RD_EV_SCREEN) {
+            free(ev.data);
+        }
+    }
+    if (rd_net_busy()) {
+        ESP_LOGW(TAG, "before sleep: the network task is still busy after %d s", SLEEP_NET_IDLE_MS / 1000);
+    }
+}
+
 void ui_sleep_now(void)
+{
+    sleep_now(NULL);
+}
+
+/* note: shown on the Asleep screen instead of the cover (a reason to act on), or NULL. */
+static void sleep_now(const char *note)
 {
     ESP_LOGI(TAG, "going to sleep");
     const bool reading = ui_reader_is_open();
@@ -500,14 +570,16 @@ void ui_sleep_now(void)
         snprintf(title, sizeof(title), "%s", ui_reader_title());
     }
     rd_settings_set_int("resume", reading ? 1 : 0);
-    if (rd_net_long_job()) {
-        rd_net_cancel();
-    }
-    draw_asleep(title);
+    /* Nothing new starts, and what runs stops at its next check (a download's next read, a
+     * conversion's next few thousand tokens). */
+    rd_net_cancel();
+    rd_net_covers_abandon();
+    rd_net_drop_queued();
+    draw_asleep(title, note);
     rd_epd_update(RD_EPD_CLEAN); /* the image stays for hours: no ghosting */
     if (reading) {
         rd_app_book_save(true);
-        if (rd_app_book_dirty() && rd_app()->signed_in) {
+        if (rd_app_book_dirty() && rd_app()->signed_in && !note) { /* empty battery: no Wi-Fi */
             /* "before deep sleep if Wi-Fi connects quickly" */
             char id[ABS_ID_LEN];
             rd_settings_get_str("last_book", id, sizeof(id));
@@ -519,6 +591,7 @@ void ui_sleep_now(void)
         }
         rd_app_book_save(true);
     }
+    wait_for_net_idle();
     rd_wifi_stop();
     rd_touch_sleep();
     t5_board_deep_sleep(0);

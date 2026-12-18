@@ -300,6 +300,23 @@ def simple_parts(extra=None, opf_path="content.opf", container=True):
     return parts
 
 
+def big_chapter_epub():
+    """One chapter with tens of thousands of tags, so converting it takes many steps: a cancel
+    has to be able to stop it part way through the chapter, not only between chapters."""
+    opf = """<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Big</dc:title></metadata>
+  <manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="a"/></spine>
+</package>
+"""
+    body = "\n".join(f"<p>Line {i} of a very long chapter.</p>" for i in range(12000))
+    return zip_bytes([entry("mimetype", "application/epub+zip", method=0),
+                      entry("META-INF/container.xml", CONTAINER.format(opf="content.opf")),
+                      entry("content.opf", opf),
+                      entry("a.xhtml", xhtml("Big", body))])
+
+
 def encryption(uri, algo):
     return f"""<?xml version="1.0"?>
 <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"
@@ -325,6 +342,7 @@ def main():
         "nocontainer.epub": zip_bytes(simple_parts(container=False, opf_path="x.opf")),
         "badcrc.epub": zip_bytes([dict(e, bad_crc=e["name"] == "a.xhtml") for e in simple_parts()]),
         "encrypted-entry.epub": zip_bytes([dict(e, encrypted=e["name"] == "a.xhtml") for e in simple_parts()]),
+        "big-chapter.epub": big_chapter_epub(),
         "malformed.epub": b"PK\x03\x04 this is not really a zip file" + bytes(range(256)) * 4,
     }
     # a truncated copy of a good book: the central directory is gone

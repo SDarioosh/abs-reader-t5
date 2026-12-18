@@ -846,6 +846,22 @@ bool rd_net_downloading(const char *item_id)
     return found;
 }
 
+void rd_net_drop_queued(void)
+{
+    rd_job_t j;
+    while (s_q && xQueueReceive(s_q, &j, 0) == pdTRUE) {
+        ESP_LOGI(TAG, "%s %s: dropped (going to sleep)", rd_job_name(j.kind), j.id);
+        free(j.ids);
+    }
+    portENTER_CRITICAL(&s_longs_mux);
+    for (int i = 0; i < QUEUE_LEN + 1; i++) {
+        if (i != s_cur_long) {
+            s_longs[i].used = false;
+        }
+    }
+    portEXIT_CRITICAL(&s_longs_mux);
+}
+
 bool rd_net_busy(void)
 {
     return s_running || (s_q && uxQueueMessagesWaiting(s_q) > 0);

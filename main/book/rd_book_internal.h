@@ -104,9 +104,12 @@ typedef struct {
 } rd_chapter_build_t;
 
 /* Converts one XHTML document into blocks. ids/nids: element ids to locate (TOC fragments);
- * id_blocks[i] gets the block index of ids[i] or -1. Returns 0 or -1 (out of memory). */
+ * id_blocks[i] gets the block index of ids[i] or -1. keep_going (may be NULL) is asked every
+ * few thousand tokens, so one huge document can be cancelled. Returns 0, -1 (out of memory)
+ * or -2 (keep_going said no). */
+typedef bool (*rd_keep_going_fn)(void *arg);
 int rd_xhtml_convert(const char *doc, size_t len, rd_chapter_build_t *out, const char *const *ids,
-                     int nids, int *id_blocks);
+                     int nids, int *id_blocks, rd_keep_going_fn keep_going, void *arg);
 void rd_chapter_build_free(rd_chapter_build_t *c);
 
 /* ---- cache files ---------------------------------------------------------------------------- */

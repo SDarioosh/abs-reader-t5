@@ -682,7 +682,7 @@ void rd_chapter_build_free(rd_chapter_build_t *c)
 }
 
 int rd_xhtml_convert(const char *doc, size_t len, rd_chapter_build_t *out, const char *const *ids, int nids,
-                     int *id_blocks)
+                     int *id_blocks, rd_keep_going_fn keep_going, void *arg)
 {
     memset(out, 0, sizeof(*out));
     ctx_t *x = calloc(1, sizeof(ctx_t));
@@ -703,9 +703,14 @@ int rd_xhtml_convert(const char *doc, size_t len, rd_chapter_build_t *out, const
     rd_xml_t t;
     rd_xml_init(&t, doc, len);
     char local[32];
-    for (;;) {
+    bool stopped = false;
+    for (unsigned ntok = 1;; ntok++) {
         rd_xml_tok_t tok = rd_xml_next(&t);
         if (tok == RX_EOF || out->oom) {
+            break;
+        }
+        if (keep_going && (ntok & 4095) == 0 && !keep_going(arg)) {
+            stopped = true;
             break;
         }
         if (tok == RX_TEXT) {
@@ -753,5 +758,5 @@ int rd_xhtml_convert(const char *doc, size_t len, rd_chapter_build_t *out, const
     bool oom = out->oom;
     free(st);
     free(x);
-    return oom ? -1 : 0;
+    return oom ? -1 : stopped ? -2 : 0;
 }

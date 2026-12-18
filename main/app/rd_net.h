@@ -76,6 +76,8 @@ void rd_net_cancel_item(const char *item_id);
 bool rd_net_downloading(const char *item_id);
 /* A job is running or queued. */
 bool rd_net_busy(void);
+/* Empties the queue (jobs not started yet are dropped without a result). For deep sleep. */
+void rd_net_drop_queued(void);
 /* A download or conversion is running (the sleep timer waits for it). */
 bool rd_net_long_job(void);
 /* The server has no cover for this item (asked this session): don't ask again. */

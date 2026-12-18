@@ -51,6 +51,9 @@ typedef struct {
     int ntoc, cap_toc;
     char *err;
     size_t err_len;
+    rd_book_progress_fn progress; /* asked inside long chapters too, for a cancel */
+    void *progress_arg;
+    int cur_spine;
 } conv_t;
 
 static char *dupstr(const char *s)
@@ -542,6 +545,12 @@ static void clear_cache_dir(const char *dir)
     closedir(d);
 }
 
+static bool keep_converting(void *arg)
+{
+    conv_t *c = arg;
+    return !c->progress || c->progress(c->cur_spine, c->nspine, c->progress_arg);
+}
+
 static int convert_spine(conv_t *c, int s, const char *cache_dir)
 {
     spine_t *sp = &c->spine[s];
@@ -568,11 +577,12 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
         /* a spine item missing from the zip reads as an empty chapter */
     }
     if (doc) {
-        int r = rd_xhtml_convert(doc, len, &ch, ids, nids, id_blocks);
+        c->cur_spine = s;
+        int r = rd_xhtml_convert(doc, len, &ch, ids, nids, id_blocks, keep_converting, c);
         free(doc);
         if (r != 0) {
             rd_chapter_build_free(&ch);
-            rd_set_err(c->err, c->err_len, "out of memory");
+            rd_set_err(c->err, c->err_len, r == -2 ? "cancelled" : "out of memory");
             return -1;
         }
         for (int i = 0; i < nids; i++) {
@@ -703,6 +713,8 @@ int rd_book_convert(const char *epub_path, const char *cache_dir, rd_book_progre
     }
     c->err = err;
     c->err_len = err_len;
+    c->progress = progress;
+    c->progress_arg = arg;
     int rc = -1;
     if (rd_zip_open(&c->zip, epub_path, err, err_len) != 0) {
         free(c);

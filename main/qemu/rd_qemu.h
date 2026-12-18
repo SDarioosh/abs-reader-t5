@@ -3,6 +3,8 @@
  * "Emulator run"). */
 #pragma once
 
+#include <stdbool.h>
+
 #include "epd_board.h"
 
 #ifdef __cplusplus
@@ -22,6 +24,9 @@ extern const EpdBoardDefinition rd_qemu_epd_board;
  * tools/qemu/fb2png.py turns it into a portrait PNG. stdout stays locked for the block, so
  * log lines from other tasks don't land inside it. */
 void rd_qemu_dump_fb(const char *tag);
+
+/* The battery the stub reports from now on (the console's `batt <percent> [charging]`). */
+void rd_qemu_set_battery(int percent, bool charging);
 
 #ifdef __cplusplus
 }
