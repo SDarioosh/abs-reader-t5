@@ -75,6 +75,9 @@ typedef struct {
 void rd_job_result_free(rd_job_result_t *r);
 const char *rd_job_name(rd_job_kind_t k);
 
+/* Create the job queue (call before ui_start); rd_net_start() then starts the task. The UI task
+ * is created first because both want big internal stacks and the UI one is the bigger worry. */
+void rd_net_prepare(void);
 void rd_net_start(void);
 /* Queue a job; false when the queue is full. */
 bool rd_net_submit(const rd_job_t *job);

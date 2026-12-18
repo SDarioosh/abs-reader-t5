@@ -144,8 +144,9 @@ void app_main(void)
     rd_app_activity(); /* the front light at its saved level */
     rd_wifi_init();
     rd_app_apply_wifi(); /* the networks added on the reader; config.json's join them once it is read */
-    rd_net_start();
+    rd_net_prepare();
     ui_start();
+    rd_net_start();
 #if CONFIG_RD_TARGET_QEMU || CONFIG_RD_DEBUG_CONSOLE
     rd_console_start(); /* the emulator is driven through it; on the reader, config.json "console": true */
 #endif

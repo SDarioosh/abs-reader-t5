@@ -715,5 +715,7 @@ void ui_start(void)
         esp_timer_start_periodic(s_tick, 1000 * 1000);
     }
     const bool resume = t5_board_wake_reason() == T5_WAKE_BUTTON && rd_settings_get_int("resume", 0);
-    xTaskCreatePinnedToCore(ui_task, "ui", TASK_STACK, (void *)(intptr_t)resume, 4, NULL, 0);
+    if (xTaskCreatePinnedToCore(ui_task, "ui", TASK_STACK, (void *)(intptr_t)resume, 4, NULL, 0) != pdPASS) {
+        ESP_LOGE(TAG, "the UI task didn't start: no internal RAM for its stack");
+    }
 }

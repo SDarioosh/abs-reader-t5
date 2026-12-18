@@ -913,10 +913,23 @@ static void net_task(void *arg)
     }
 }
 
+void rd_net_prepare(void)
+{
+    if (!s_q) {
+        s_q = xQueueCreate(QUEUE_LEN, sizeof(rd_job_t));
+    }
+}
+
 void rd_net_start(void)
 {
-    s_q = xQueueCreate(QUEUE_LEN, sizeof(rd_job_t));
-    xTaskCreatePinnedToCore(net_task, "net", TASK_STACK, NULL, 3, NULL, 1);
+    rd_net_prepare();
+    /* A static stack: a 16 KB block from the heap can fail once the radio and the UI have
+     * fragmented the internal RAM (the reader then started with a blank, frozen screen). */
+    static StackType_t s_stack[TASK_STACK];
+    static StaticTask_t s_tcb;
+    if (!xTaskCreateStaticPinnedToCore(net_task, "net", TASK_STACK, NULL, 3, s_stack, &s_tcb, 1)) {
+        ESP_LOGE(TAG, "the network task didn't start");
+    }
 }
 
 bool rd_net_submit(const rd_job_t *job)
