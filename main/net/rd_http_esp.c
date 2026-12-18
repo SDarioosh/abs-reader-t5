@@ -62,6 +62,14 @@ static esp_err_t on_event(esp_http_client_event_t *e)
         strcasecmp(e->header_key, "Date") == 0) {
         snprintf(resp->date, sizeof(resp->date), "%s", e->header_value);
     }
+    /* response headers only reach us here (esp_http_client_get_header reads the request's) */
+    if (e->event_id == HTTP_EVENT_ON_HEADER && resp && e->header_key && e->header_value &&
+        strcasecmp(e->header_key, "Content-Range") == 0) {
+        long long from = -1;
+        if (sscanf(e->header_value, "bytes %lld-", &from) == 1 && from >= 0) {
+            resp->range_from = from;
+        }
+    }
     return ESP_OK;
 }
 
@@ -115,6 +123,7 @@ static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int time
 {
     memset(resp, 0, sizeof(*resp));
     resp->content_length = -1;
+    resp->range_from = -1;
     const esp_http_client_config_t cfg = {
         .url = req->url,
         .event_handler = on_event,
@@ -309,18 +318,15 @@ static int http_download(void *ctx, const rd_http_req_t *req, const char *dest_p
         }
         if (have > 0 && resp->status == 206) {
             /* the rest only if it starts where the .part ends ("bytes <from>-<to>/<size>") */
-            char *cr = NULL;
-            long long from = -1;
-            if (esp_http_client_get_header(c, "Content-Range", &cr) == ESP_OK && cr) {
-                sscanf(cr, "bytes %lld-", &from);
-            }
-            if (from == have) {
+            if (resp->range_from == have) {
                 break;
             }
-        } else if (!(have > 0 && resp->status == 416)) {
-            break; /* 200 (the whole file again), or an error status for the caller */
+        } else if (have == 0 || resp->status == 200) {
+            break; /* the whole file (again), or an error status for the caller */
         }
-        /* the .part doesn't fit what the server has now: start again from byte 0 */
+        /* the .part doesn't fit what the server has now (a 206 from elsewhere, 416, or an
+         * error answer to the Range itself: Audiobookshelf answers 500 when the .part already
+         * holds the whole file): start again from byte 0, once */
         ESP_LOGW(TAG, "download: can't continue at %lld bytes (%d): from the start", (long long)have, resp->status);
         esp_http_client_cleanup(c);
         unlink(part);

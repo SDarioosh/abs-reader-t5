@@ -283,34 +283,41 @@ class Scenarios(walk.Walk):
         return "; ".join(notes)
 
     def sc_detail_edge(self):
-        """The no-cover book with a non-ASCII title: detail, then a download cut short."""
+        """The no-cover book with a non-ASCII title: detail, then a download cut short on
+        every try (no book on the card), then Download again carries on from the cut."""
         e = self.e
         item = self.ids[EDGE]
         state = self.open_detail(EDGE)
         e.settle(3)
         self.shot("detail")
         self.check(state == "on the server", f"detail says {state}")
-        self.proxy.add("GET", r"/api/items/.*/ebook", "truncate", arg=3000, count=1)
+        # the first try and both automatic retries are cut, 1000 bytes each
+        self.proxy.add("GET", r"/api/items/.*/ebook", "truncate", arg=1000, count=3)
         m = e.mark()
-        self.tap(walk.BOTTOM, wait=rf"net: download {item}: ", timeout=120)
+        self.tap(walk.BOTTOM, wait=rf"net: download {item}: ", timeout=180)
         e.settle(3)
         self.shot("download-cut")
         res = self.log_since(m, rf"net: download {item}: ")[-1]
         self.check(": ok" not in res, "a cut download counted as complete")
+        self.check(len(self.log_since(m, r"net: download dropped: trying again")) == 2,
+                   "a cut download wasn't tried again twice")
         m = e.mark()
         e.cmd(f"ls /sdcard/abs-reader/books/{item}")
         time.sleep(2)
         listing = " ".join(self.e.lines[m:])
-        self.check("book.epub" not in listing, "a partial book.epub is on the card")
+        self.check(not re.search(r"book\.epub(?!\.part)", listing), "a partial book.epub is on the card")
         m = e.mark()
         self.tap(walk.BOTTOM, wait=rf"net: download {item}: ok", timeout=180)
         e.settle(3)
         self.shot("downloaded")
-        return f"cut download: {res.split(': ', 2)[-1]}; retry ok"
+        self.check(self.log_since(m, r"http: download: continuing at 3000 bytes"),
+                   "Download again started over instead of carrying on from the cut")
+        return f"cut download: {res.split(': ', 2)[-1]}; retry carried on from 3000 bytes: ok"
 
     def sc_chunked(self):
         """Chunked answers (as reverse proxies send): a list and a whole download work, a
-        download cut before its last chunk doesn't count as a book."""
+        download cut before its last chunk (on every try) doesn't count as a book though
+        its retries carry on from the cut, and the next download finishes it."""
         e = self.e
         item = self.ids["Lantern Test Book"]
         self.home()
@@ -319,20 +326,26 @@ class Scenarios(walk.Walk):
         self.tap(REFRESH, wait=r"library: items \d+ of", timeout=90)
         e.settle(3)
         self.open_detail("Lantern Test Book")
-        self.proxy.add("GET", r"/api/items/.*/ebook", "chunked", arg=8192, count=1)
+        self.proxy.add("GET", r"/api/items/.*/ebook", "chunked", arg=4096, count=3)
         m = e.mark()
         self.tap(walk.BOTTOM, wait=rf"net: download {item}: ", timeout=120)
         e.settle(3)
         cut = self.log_since(m, rf"net: download {item}: ")[-1]
         self.shot("chunked-cut")
         self.check(": ok" not in cut, "a download cut before its last chunk counted as complete")
-        self.proxy.add("GET", r"/api/items/.*/ebook", "chunked", count=1)
+        self.check(self.log_since(m, r"http: download: continuing at 4096 bytes"),
+                   "the retry after a chunked cut started over instead of carrying on")
+        # the .part may already hold every byte (only the last chunk's end was missing): the
+        # server may then refuse the Range, and the download starts over, chunked again
+        self.proxy.add("GET", r"/api/items/.*/ebook", "chunked", count=2)
         m = e.mark()
         self.tap(walk.BOTTOM, wait=rf"net: download {item}: ", timeout=180)
         whole = self.log_since(m, rf"net: download {item}: ")[-1]
         self.check(": ok" in whole, f"a whole chunked download failed: {whole}")
         e.settle(3)
-        return f"cut: {cut.split(': ', 2)[-1]}; whole: ok"
+        how = self.log_since(m, r"http: download: (continuing|can't continue) at")
+        return (f"cut: {cut.split(': ', 2)[-1]} (retries carried on); whole: ok"
+                f"{' (' + how[-1].split('download: ')[1] + ')' if how else ''}")
 
     def sc_drm_book(self):
         """A DRM-marked EPUB: downloaded, refused with a message about the book (not the card)."""
@@ -357,7 +370,9 @@ class Scenarios(walk.Walk):
         item = self.ids["Harbour Ledger"]
         self.home()
         self.open_detail("Harbour Ledger")
-        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=10, count=1)
+        # long enough that the download is still running when the book screen is back, also
+        # when the emulator is slow to draw it
+        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=25, count=1)
         m = e.mark()
         self.tap(walk.BOTTOM, quiet=1)
         time.sleep(2)
@@ -632,9 +647,10 @@ class Scenarios(walk.Walk):
         return txt[-1].split("Asleep screen: ")[1] if txt else "no cover read (no last book)"
 
     def sc_token_dead(self):
-        """Tokens revoked: refresh rejected. Signed out with a clear message (last: the
-        password is gone from config.json, so the session stays signed out)."""
+        """Tokens revoked: refresh rejected. Signed out with a clear message, and signed in
+        again with the password config.json keeps (kept by default)."""
         e = self.e
+        self.home()                                      # the scenario before may leave a book open
         self.proxy.add(".*", r"/api/", "unauth")
         self.proxy.add("POST", r"/auth/refresh", "status", arg=(401, "Unauthorized"))
         m = e.mark()
@@ -692,17 +708,24 @@ class Scenarios(walk.Walk):
     def sc_damaged_chapter(self):
         """A chapter file lost from the cache: said once, and the next open repairs it."""
         e = self.e
+        title = "Lantern Test Book"
+        item = self.ids[title]
+        self.home()
+        if self.open_detail(title) != "on the card":
+            self.tap(walk.BOTTOM, wait=rf"net: download {item}: ok", timeout=180)
+            e.settle(3)
         m = e.mark()
-        self.reader()
-        opened = self.log_since(m, r"reader: opened ") or [x for x in e.lines if "reader: opened " in x]
-        item, at = re.search(r"opened (\S+) at (\d+):", opened[-1]).groups()
-        spine = int(at)
+        self.tap(walk.OPEN, wait=rf"reader: opened {item} at", timeout=180)
+        e.settle(3)
+        spine = int(re.search(r"opened \S+ at (\d+):", self.log_since(m, r"reader: opened ")[-1]).group(1))
         self.close_reader()
         cache = f"/sdcard/abs-reader/books/{item}/cache"
         m = e.mark()
         e.cmd(f"ls {cache}")
         time.sleep(2)
-        names = [x.split()[0] for x in e.lines[m:] if re.search(rf"(ch{spine:04d}\.blk|-{spine:04d}\.pg)", x)]
+        names = sorted({f.group(1) for x in e.lines[m:]
+                        for f in [re.search(rf"(ch{spine:04d}\.blk|\S+-{spine:04d}\.pg)\b", x)] if f})
+        self.check(names, f"no cache file for chapter {spine} to remove")
         for n in names:
             self.act(f"rm {cache}/{n}", frame=False, quiet=1)
         m = e.mark()

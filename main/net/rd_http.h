@@ -40,6 +40,7 @@ typedef struct {
     char *body;            /* malloc'd, NUL-terminated (may be NULL); free with free() */
     size_t body_len;
     int64_t content_length; /* -1 if unknown */
+    int64_t range_from;    /* first byte of a 206 answer (its Content-Range), -1 if none */
     char error[96];        /* transport error text when status == 0 */
     bool storage_error;    /* download(): the local file couldn't be written (SD full or
                             * missing), as opposed to a network failure */
