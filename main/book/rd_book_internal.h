@@ -124,6 +124,10 @@ void rd_chapter_build_free(rd_chapter_build_t *c);
 int rd_cache_write_chapter(const char *path, const rd_chapter_build_t *c);
 /* Writes buf to path via path.tmp + rename (FAT's rename does not replace, so remove first). */
 int rd_write_file_atomic(const char *path, const void *buf, size_t len);
+/* fwrite/fread through a small internal-RAM buffer (see rd_cache.c): the way to touch the SD card with
+ * a large or PSRAM buffer. Return the bytes done. */
+size_t rd_io_write(FILE *f, const void *buf, size_t len);
+size_t rd_io_read(FILE *f, void *buf, size_t len);
 /* Whole file into a malloc'd buffer (NUL-terminated); NULL if missing. */
 char *rd_read_file(const char *path, size_t *len);
 

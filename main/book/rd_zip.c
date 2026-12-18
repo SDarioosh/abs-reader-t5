@@ -8,6 +8,17 @@
 #include <string.h>
 #include <strings.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+/* The inflate state goes to PSRAM and the read buffer is a small internal DMA one: the 11 KB state and a
+ * 16 KB buffer taken from the internal heap left the SD driver unable to get even one 512-byte DMA
+ * buffer ("can't write to the SD card"). */
+#define ZALLOC_STATE(n) (heap_caps_malloc((n), MALLOC_CAP_SPIRAM) ?: malloc(n))
+#define ZALLOC_IO(n) (heap_caps_malloc((n), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) ?: malloc(n))
+#else
+#define ZALLOC_STATE(n) malloc(n)
+#define ZALLOC_IO(n) malloc(n)
+#endif
 #include "miniz_tinfl.h"
 #include "rd_book_internal.h"
 
@@ -84,7 +95,7 @@ int rd_zip_open(rd_zip_t *z, const char *path, char *err, size_t err_len)
         rd_zip_close(z);
         return -1;
     }
-    if (fseek(z->f, fsize - tail, SEEK_SET) != 0 || fread(buf, 1, (size_t)tail, z->f) != (size_t)tail) {
+    if (fseek(z->f, fsize - tail, SEEK_SET) != 0 || rd_io_read(z->f, buf, (size_t)tail) != (size_t)tail) {
         free(buf);
         goto bad;
     }
@@ -122,7 +133,7 @@ int rd_zip_open(rd_zip_t *z, const char *path, char *err, size_t err_len)
         rd_zip_close(z);
         return -1;
     }
-    if (fseek(z->f, (long)cd_off, SEEK_SET) != 0 || fread(cd, 1, cd_size, z->f) != cd_size) {
+    if (fseek(z->f, (long)cd_off, SEEK_SET) != 0 || rd_io_read(z->f, cd, cd_size) != cd_size) {
         free(cd);
         goto bad;
     }
@@ -232,16 +243,16 @@ static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *l
         return NULL;
     }
     if (en->method == 0) {
-        if (en->comp_size != en->size || fread(out, 1, want, z->f) != want) {
+        if (en->comp_size != en->size || rd_io_read(z->f, out, want) != want) {
             free(out);
             rd_set_err(err, err_len, "corrupt EPUB");
             return NULL;
         }
     } else {
         /* Stream the compressed bytes through a small buffer into the whole-size output. */
-        enum { IN_CHUNK = 16384 };
-        tinfl_decompressor *d = malloc(sizeof(*d));
-        uint8_t *in = malloc(IN_CHUNK);
+        enum { IN_CHUNK = 4096 };
+        tinfl_decompressor *d = ZALLOC_STATE(sizeof(*d));
+        uint8_t *in = ZALLOC_IO(IN_CHUNK);
         if (!d || !in) {
             free(d);
             free(in);
@@ -256,7 +267,7 @@ static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *l
         for (;;) {
             if (in_pos == in_have && left) {
                 size_t want = left < IN_CHUNK ? left : IN_CHUNK;
-                if (fread(in, 1, want, z->f) != want) {
+                if (rd_io_read(z->f, in, want) != want) {
                     break;
                 }
                 left -= (uint32_t)want;
