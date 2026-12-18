@@ -305,15 +305,22 @@ abs_err_t abs_login(abs_client_t *c, const char *username, const char *password,
     const cJSON *user = cJSON_GetObjectItemCaseSensitive(root, "user");
     const char *access = jstr(user, "accessToken");
     if (!access) access = jstr(user, "token"); /* servers before 2.26: legacy token only */
-    if (!access || strlen(access) >= ABS_TOKEN_LEN) {
+    const char *refresh = jstr(user, "refreshToken");
+    if (!access) {
         set_error(c, "The server didn't return a usable token");
         cJSON_Delete(root);
         return ABS_ERR_PARSE;
     }
+    /* A token cut short or dropped would sign the reader out later with no way back: say so
+     * now, while someone is looking at the setup screen. */
+    if (strlen(access) >= ABS_TOKEN_LEN || (refresh && strlen(refresh) >= ABS_TOKEN_LEN)) {
+        set_error(c, "The server's sign-in token is too long for this reader (%u characters, %d max)",
+                  (unsigned)strlen(strlen(access) >= ABS_TOKEN_LEN ? access : refresh), ABS_TOKEN_LEN - 1);
+        cJSON_Delete(root);
+        return ABS_ERR_PARSE;
+    }
     copy_utf8(c->tokens.access, sizeof(c->tokens.access), access);
-    const char *refresh = jstr(user, "refreshToken");
-    copy_utf8(c->tokens.refresh, sizeof(c->tokens.refresh),
-              refresh && strlen(refresh) < ABS_TOKEN_LEN ? refresh : "");
+    copy_utf8(c->tokens.refresh, sizeof(c->tokens.refresh), refresh ? refresh : "");
     if (user_id) copy_utf8(user_id, user_id_len, jstr(user, "id"));
     if (default_library_id) copy_utf8(default_library_id, lib_len, jstr(root, "userDefaultLibraryId"));
     cJSON_Delete(root);
@@ -352,14 +359,25 @@ abs_err_t abs_refresh(abs_client_t *c)
     const cJSON *user = cJSON_GetObjectItemCaseSensitive(root, "user");
     const char *access = jstr(user, "accessToken");
     if (!access) access = jstr(user, "token");
-    if (!access || strlen(access) >= ABS_TOKEN_LEN) {
+    if (!access) {
         set_error(c, "The server didn't return a token");
         cJSON_Delete(root);
         return ABS_ERR_HTTP;
     }
-    copy_utf8(c->tokens.access, sizeof(c->tokens.access), access);
     const char *refresh = jstr(user, "refreshToken");
-    if (refresh && strlen(refresh) < ABS_TOKEN_LEN) copy_utf8(c->tokens.refresh, sizeof(c->tokens.refresh), refresh);
+    if (strlen(access) >= ABS_TOKEN_LEN || (refresh && strlen(refresh) >= ABS_TOKEN_LEN)) {
+        /* ABS has already rotated the old refresh token, so keeping it would only fail later:
+         * forget the session now and say why (a sign-in reports the same). */
+        set_error(c, "The server's sign-in token is too long for this reader (%u characters, %d max)",
+                  (unsigned)strlen(strlen(access) >= ABS_TOKEN_LEN ? access : refresh), ABS_TOKEN_LEN - 1);
+        cJSON_Delete(root);
+        c->tokens.access[0] = '\0';
+        c->tokens.refresh[0] = '\0';
+        tokens_changed(c);
+        return ABS_ERR_UNAUTHORIZED;
+    }
+    copy_utf8(c->tokens.access, sizeof(c->tokens.access), access);
+    if (refresh) copy_utf8(c->tokens.refresh, sizeof(c->tokens.refresh), refresh);
     cJSON_Delete(root);
     /* ABS already rotated the refresh token: persist before anything else can fail. */
     tokens_changed(c);

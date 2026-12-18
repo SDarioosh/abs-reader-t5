@@ -4,8 +4,8 @@
  *   "wifi": [ {"ssid": "Home", "password": "..."} ],      1-4 networks, tried in order
  *   "server": "https://abs.example.com",                  ABS URL (sub-path ok)
  *   "username": "me",
- *   "password": "...",                                     removed after the first login
- *   "keep_password": false,                                true: leave it in the file
+ *   "password": "...",                                     kept, so a lost session signs in again
+ *   "keep_password": true,                                 false: remove it after the first login
  *   "headers": {"CF-Access-Client-Id": "..."},             optional, max 4
  *   "timezone": "EST5EDT,M3.2.0,M11.1.0",                  optional POSIX TZ for the clock
  *   "library": "Books"                                     optional default library name

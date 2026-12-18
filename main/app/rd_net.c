@@ -216,7 +216,7 @@ static void job_sign_in(rd_job_result_t *r)
     if (!a->cfg.password[0]) {
         r->err = ABS_ERR_BAD_LOGIN;
         snprintf(r->detail, sizeof(r->detail),
-                 "config.json has no \"password\": add it to sign in (it is removed again after)");
+                 "config.json has no \"password\": add it to sign in");
         return;
     }
     char user_id[ABS_ID_LEN] = "", lib[ABS_ID_LEN] = "";

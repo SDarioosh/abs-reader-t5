@@ -272,7 +272,11 @@ int rd_fs_write_all(const char *path, const void *data, size_t len)
     if (!f) {
         return -1;
     }
-    const bool ok = fwrite(data, 1, len, f) == len;
+    bool ok = fwrite(data, 1, len, f) == len;
+    /* On the card before the old copy goes: a power cut between the unlink and the rename
+     * leaves the complete .tmp, which readers that care (config.json, progress) fall back to. */
+    ok = fflush(f) == 0 && ok;
+    ok = fsync(fileno(f)) == 0 && ok;
     if (fclose(f) != 0 || !ok) {
         unlink(tmp);
         return -1;

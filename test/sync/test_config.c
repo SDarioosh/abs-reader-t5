@@ -52,6 +52,14 @@ static void minimal_and_single_wifi_object(void)
     CHECK(c.keep_password);
     CHECK_EQ_INT(c.nheaders, 0);
     CHECK_EQ_STR(c.timezone, "");
+
+    /* Without "keep_password" the password stays (a lost session signs in again by itself). */
+    const char *k = "{\"wifi\": {\"ssid\": \"Solo\"}, \"server\": \"s\", \"username\": \"u\", \"password\": \"p\"}";
+    CHECK_EQ_INT(rd_config_parse(k, &c, err, sizeof(err)), 0);
+    CHECK(c.keep_password);
+    const char *n = "{\"wifi\": {\"ssid\": \"Solo\"}, \"server\": \"s\", \"username\": \"u\", \"keep_password\": null}";
+    CHECK_EQ_INT(rd_config_parse(n, &c, err, sizeof(err)), 0);
+    CHECK(c.keep_password);
 }
 
 static void expect_error(const char *json, const char *needle)

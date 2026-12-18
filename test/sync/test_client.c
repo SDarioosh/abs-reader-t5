@@ -148,6 +148,54 @@ static void login_asks_for_refresh_tokens_and_parses_both_token_styles(void)
     CHECK_EQ_INT(token_changes, 0);
 }
 
+/* A refresh token longer than the reader keeps: the sign-in fails with a reason instead of
+ * storing an empty refresh token that signs the reader out for good later. */
+static char long_token[ABS_TOKEN_LEN + 200];
+
+static void h_login_long_refresh(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
+{
+    (void)f;
+    (void)req;
+    char *body = malloc(sizeof(long_token) + 200);
+    snprintf(body, sizeof(long_token) + 200,
+             "{\"user\":{\"id\":\"u1\",\"accessToken\":\"jwt\",\"refreshToken\":\"%s\"}}", long_token);
+    fake_respond(resp, 200, body);
+    free(body);
+}
+
+static void h_refresh_long(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
+{
+    (void)f;
+    (void)req;
+    char *body = malloc(sizeof(long_token) + 200);
+    snprintf(body, sizeof(long_token) + 200,
+             "{\"user\":{\"id\":\"u1\",\"accessToken\":\"new\",\"refreshToken\":\"%s\"}}", long_token);
+    fake_respond(resp, 200, body);
+    free(body);
+}
+
+static void too_long_tokens_fail_loudly(void)
+{
+    memset(long_token, 'x', sizeof(long_token) - 1);
+    long_token[sizeof(long_token) - 1] = '\0';
+    abs_client_t c;
+    fake_http_t f;
+    setup(&c, &f, h_login_long_refresh, "", "");
+    CHECK_EQ_INT(abs_login(&c, "sam", "pw", NULL, 0, NULL, 0), ABS_ERR_PARSE);
+    CHECK_CONTAINS(c.last_error, "too long");
+    CHECK_EQ_INT(token_changes, 0);
+    CHECK_EQ_STR(c.tokens.access, "");
+
+    /* A refresh answered with a token too long: the old refresh token is already spent, so
+     * the session is dropped (and saved as dropped) with the reason. */
+    setup(&c, &f, h_refresh_long, "old", "refresh-1");
+    CHECK_EQ_INT(abs_refresh(&c), ABS_ERR_UNAUTHORIZED);
+    CHECK_CONTAINS(c.last_error, "too long");
+    CHECK_EQ_INT(token_changes, 1);
+    CHECK_EQ_STR(last_tokens.refresh, "");
+    CHECK_EQ_STR(c.tokens.access, "");
+}
+
 /* ---- refresh ---- */
 
 static int library_calls, refresh_calls;
@@ -608,6 +656,7 @@ int main(void)
     RUN(normalizes_server_urls);
     RUN(status_checks_the_app);
     RUN(login_asks_for_refresh_tokens_and_parses_both_token_styles);
+    RUN(too_long_tokens_fail_loudly);
     RUN(refreshes_once_on_401_and_retries);
     RUN(rejected_refresh_token_surfaces_unauthorized);
     RUN(server_error_while_refreshing_is_not_an_expired_session);

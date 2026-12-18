@@ -119,7 +119,9 @@ int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_le
         fail(err, err_len, "\"keep_password\" must be true or false");
         goto done;
     }
-    out->keep_password = cJSON_IsTrue(keep);
+    /* Kept unless the owner asks otherwise: with the password gone, a lost session (server
+     * reset, NVS wiped, token revoked) can only be fixed with a PC. */
+    out->keep_password = !cJSON_IsFalse(keep);
 
     const cJSON *headers = cJSON_GetObjectItemCaseSensitive(root, "headers");
     if (headers && !cJSON_IsNull(headers)) {

@@ -7,6 +7,7 @@
 #include "gfx.h"
 #include "rd_app.h"
 #include "rd_sd.h"
+#include "rd_settings.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
 #include "ui_widgets.h"
@@ -50,7 +51,9 @@ static void setup_draw(void)
     const rd_app_state_t *a = rd_app();
     const rd_sd_state_t sd = rd_sd_state();
     int y = TOP + 36;
-    bool offline_ok = false;
+    /* The Downloaded tab needs only the card: whatever config.json's state, the books
+     * already on it can be read. */
+    const bool offline_ok = sd == RD_SD_OK;
     if (sd != RD_SD_OK) {
         ui_header("abs-reader", "microSD card");
         y = ui_paragraph(BIG, y + 10, sd == RD_SD_NOT_FAT ? "Card not readable" : "No microSD card", 2);
@@ -63,7 +66,7 @@ static void setup_draw(void)
                          "in it, like this (see README for all options):",
                          4);
         y = draw_example(y + 10);
-        y = ui_paragraph(TEXT, y, "The password is removed from the file after the first sign-in.", 3);
+        y = ui_paragraph(TEXT, y, "Books already on the card: tap Downloaded.", 2);
     } else if (a->cfg_state == RD_CFG_INVALID) {
         ui_header("abs-reader", "Setup");
         y = ui_paragraph(BIG, y + 10, "config.json has a problem", 2);
@@ -79,7 +82,6 @@ static void setup_draw(void)
         y = ui_paragraph(TEXT, y + 10, t, 3);
     } else {
         ui_header("abs-reader", a->server);
-        offline_ok = true;
         if (S.err) {
             y = ui_paragraph(BIG, y + 10, "Sign-in failed", 1);
             y = ui_paragraph(TEXT_B, y + 10, abs_err_str((abs_err_t)S.err), 2);
@@ -91,8 +93,13 @@ static void setup_draw(void)
         }
         if (!a->cfg.password[0]) {
             y = ui_paragraph(TEXT, y + 16,
-                             "config.json has no \"password\" (it is removed after a sign-in). Add "
-                             "\"password\" for the user in \"username\" and tap Retry.",
+                             rd_settings_was_reset()
+                                 ? "The reader's saved sign-in was lost (its memory was reset), and "
+                                   "config.json has no \"password\". Add \"password\" for the user in "
+                                   "\"username\" and tap Retry."
+                                 : "config.json has no \"password\" (\"keep_password\": false removes it "
+                                   "after a sign-in). Add \"password\" for the user in \"username\" and "
+                                   "tap Retry.",
                              5);
         }
         (void)y;

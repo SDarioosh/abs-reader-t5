@@ -81,6 +81,18 @@ rd_cfg_state_t rd_app_load_config(void)
     rd_app_state_t *a = &s_app;
     a->cfg_err[0] = '\0';
     char *json = rd_fs_read_all(RD_SD_CONFIG, CONFIG_MAX, NULL);
+    if (!json && !rd_fs_exists(RD_SD_CONFIG)) {
+        /* A rewrite (rd_fs_write_all) cut off between removing the old file and renaming the
+         * new one: the .tmp is the complete new copy. Put it back in place. */
+        const char *tmp = RD_SD_CONFIG ".tmp";
+        json = rd_fs_read_all(tmp, CONFIG_MAX, NULL);
+        if (json) {
+            ESP_LOGW(TAG, "config.json missing: using config.json.tmp");
+            if (rename(tmp, RD_SD_CONFIG) != 0) {
+                ESP_LOGW(TAG, "couldn't rename config.json.tmp back");
+            }
+        }
+    }
     if (!json) {
         a->cfg_state = rd_fs_exists(RD_SD_CONFIG) ? RD_CFG_INVALID : RD_CFG_MISSING;
         if (a->cfg_state == RD_CFG_INVALID) {

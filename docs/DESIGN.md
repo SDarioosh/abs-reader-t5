@@ -113,9 +113,11 @@ Wi-Fi is switched on only for server work (list, download, sync) and off again a
 ## Tokens and credentials
 
 `config.json` holds the server URL, username and password (and Wi-Fi networks). After the
-first successful login the access and refresh tokens go into NVS and the firmware rewrites
-`config.json` without the password (unless `"keep_password": true`), so the password does
-not stay on a removable card. Nothing is hard-coded or committed.
+first successful login the access and refresh tokens go into NVS. The password stays in
+`config.json` by default, so a lost session (server sessions reset, token revoked, NVS
+erased) signs in again without a PC; with `"keep_password": false` the firmware rewrites
+`config.json` without the password, so it does not stay on a removable card. Nothing is
+hard-coded or committed.
 
 HTTPS uses the ESP-IDF certificate bundle; a self-signed server works by putting its CA (or
 the certificate itself) in `ca.pem`. Plain `http://` works for a LAN server.

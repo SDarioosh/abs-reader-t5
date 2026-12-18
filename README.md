@@ -37,7 +37,6 @@ screen.
   "server": "https://<your-audiobookshelf-server>",
   "username": "<your ABS username>",
   "password": "<your ABS password>",
-  "keep_password": false,
   "headers": {"<Header-Name>": "<value>"},
   "timezone": "EST5EDT,M3.2.0,M11.1.0",
   "library": "<library name>"
@@ -49,7 +48,7 @@ screen.
 | `wifi` | 1 to 4 networks, tried in this order |
 | `server` | the ABS address as you open it in a browser (a sub-path like `https://host/audiobookshelf` works) |
 | `username`, `password` | your ABS account. The reader signs in once and keeps the session (tokens in its flash). |
-| `keep_password` | optional, default `false`: after the first successful sign-in the reader **removes `password` from the file**, so it doesn't sit on the card. `true` leaves it there (handy if the server signs you out often). |
+| `keep_password` | optional, default `true`: the password stays in the file, so when the session is lost (the server's sessions were reset, the token was revoked, the reader's flash was wiped) the reader signs in again by itself. `false` makes the reader **remove `password` from the file** after the first successful sign-in, so it doesn't sit on the card; a lost session then needs the password put back with a PC. |
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
 | `library` | optional name of the library to open first (else the first book library) |

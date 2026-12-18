@@ -12,12 +12,24 @@ static const char *TAG = "settings";
 
 void rd_settings_init(void)
 {
+    /* NO_FREE_PAGES (a full or damaged partition) and NEW_VERSION_FOUND (written by a newer
+     * ESP-IDF, i.e. after flashing an older build) can't be opened at all, so nothing can be
+     * copied out first: erase, and remember that it happened so the setup screen can say why
+     * the sign-in is gone. With the password kept in config.json (the default) the next
+     * server work simply signs in again. */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGW(TAG, "NVS %s: erased (tokens and settings reset)", esp_err_to_name(err));
         nvs_flash_erase();
-        nvs_flash_init();
+        if (nvs_flash_init() == ESP_OK) {
+            rd_settings_set_int("wiped", 1);
+        }
     }
+}
+
+bool rd_settings_was_reset(void)
+{
+    return rd_settings_get_int("wiped", 0) != 0;
 }
 
 static bool get_blob(const char *key, void *out, size_t len)
@@ -122,6 +134,9 @@ void rd_settings_save_tokens(const abs_tokens_t *t)
      * so commit at once. */
     nvs_set_str(h, "tok_a", t->access);
     nvs_set_str(h, "tok_r", t->refresh);
+    if (t->access[0]) {
+        nvs_erase_key(h, "wiped"); /* signed in again since the reset */
+    }
     if (nvs_commit(h) != ESP_OK) {
         ESP_LOGE(TAG, "tokens not committed");
     }

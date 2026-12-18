@@ -35,6 +35,8 @@ typedef struct {
 
 /* nvs_flash_init (erasing a full or newer-version partition). Call first. */
 void rd_settings_init(void);
+/* True after NVS had to be erased (the tokens and settings with it), until the next sign-in. */
+bool rd_settings_was_reset(void);
 
 void rd_settings_load_prefs(rd_prefs_t *p);
 void rd_settings_save_prefs(const rd_prefs_t *p);
