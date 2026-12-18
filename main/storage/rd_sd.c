@@ -276,6 +276,23 @@ char *rd_fs_read_all(const char *path, size_t max_len, size_t *len_out)
     return buf;
 }
 
+/* Writes in pieces of at most 4 KB. A big fwrite() from a PSRAM buffer makes the SD driver
+ * allocate a DMA bounce buffer of the whole size in internal RAM, which fails ("can't write
+ * to the SD card") once that heap is tight; a 4 KB piece needs only a small one. */
+static size_t write_chunked(FILE *f, const void *buf, size_t len)
+{
+    const unsigned char *p = buf;
+    size_t done = 0;
+    while (done < len) {
+        const size_t n = len - done > 4096 ? 4096 : len - done;
+        if (fwrite(p + done, 1, n, f) != n) {
+            break;
+        }
+        done += n;
+    }
+    return done;
+}
+
 int rd_fs_write_all(const char *path, const void *data, size_t len)
 {
     char tmp[264];
@@ -286,7 +303,7 @@ int rd_fs_write_all(const char *path, const void *data, size_t len)
     if (!f) {
         return -1;
     }
-    bool ok = fwrite(data, 1, len, f) == len;
+    bool ok = write_chunked(f, data, len) == len;
     /* On the card before the old copy goes: a power cut between the unlink and the rename
      * leaves the complete .tmp, which readers that care (config.json, progress) fall back to. */
     ok = fflush(f) == 0 && ok;

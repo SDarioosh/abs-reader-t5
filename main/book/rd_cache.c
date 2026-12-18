@@ -75,6 +75,23 @@ void rd_buf_free(rd_buf_t *b)
     memset(b, 0, sizeof(*b));
 }
 
+/* Writes in pieces of at most 4 KB. A big fwrite() from a PSRAM buffer makes the SD driver
+ * allocate a DMA bounce buffer of the whole size in internal RAM, which fails ("can't write
+ * to the SD card") once that heap is tight; a 4 KB piece needs only a small one. */
+static size_t write_chunked(FILE *f, const void *buf, size_t len)
+{
+    const unsigned char *p = buf;
+    size_t done = 0;
+    while (done < len) {
+        const size_t n = len - done > 4096 ? 4096 : len - done;
+        if (fwrite(p + done, 1, n, f) != n) {
+            break;
+        }
+        done += n;
+    }
+    return done;
+}
+
 int rd_write_file_atomic(const char *path, const void *buf, size_t len)
 {
     char tmp[300];
@@ -86,7 +103,7 @@ int rd_write_file_atomic(const char *path, const void *buf, size_t len)
     if (!f) {
         return -1;
     }
-    bool ok = fwrite(buf, 1, len, f) == len;
+    bool ok = write_chunked(f, buf, len) == len;
     int e = errno;
     ok = (fflush(f) == 0) && ok;
     if (!ok && !e) {
