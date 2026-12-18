@@ -181,6 +181,14 @@ static void start_sntp(void)
     }
 }
 
+/* Battery: sleep the modem between beacons while associated and idle (the linger after a job),
+ * and cap TX power at 15 dBm (units of 0.25 dBm), plenty for a reader used next to its router. */
+static void radio_tune(void)
+{
+    esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+    esp_wifi_set_max_tx_power(60);
+}
+
 bool rd_wifi_acquire(int timeout_ms)
 {
     if (!s_inited) {
@@ -204,6 +212,7 @@ bool rd_wifi_acquire(int timeout_ms)
             if (!s_started) {
                 if (esp_wifi_start() == ESP_OK) {
                     s_started = true;
+                    radio_tune();
                 }
             }
             const int64_t deadline = now_ms() + timeout_ms;
@@ -274,6 +283,7 @@ static bool start_radio_locked(void)
             return false;
         }
         s_started = true;
+        radio_tune();
     }
     return true;
 }
