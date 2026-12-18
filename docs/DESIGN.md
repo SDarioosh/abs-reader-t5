@@ -119,6 +119,15 @@ erased) signs in again without a PC; with `"keep_password": false` the firmware 
 `config.json` without the password, so it does not stay on a removable card. Nothing is
 hard-coded or committed.
 
+Wi-Fi networks come from two places: `config.json` (read at every start) and the reader's own
+list, added on the Settings > Wi-Fi screen (`ui_wifi.c`, up to 4, in NVS blob `wifi_saved`,
+newest first; passwords included, as the tokens are, and never on the card or in the log).
+`rd_app_apply_wifi` hands the radio the saved ones first, then config.json's (a name once,
+the saved one winning). Adding a network goes through the network task: `RD_JOB_WIFI_SCAN`
+lists what the radio hears (`rd_wifi_scan`), `RD_JOB_WIFI_TEST` joins the chosen network once
+(`rd_wifi_try`) before it is saved. The keyboard (`ui_keyboard.c`) takes its key taps in
+`on_gesture`, not as hit regions, so typing repaints only the text field.
+
 HTTPS uses the ESP-IDF certificate bundle; a self-signed server works by putting its CA (or
 the certificate itself) in `ca.pem`. Plain `http://` works for a LAN server.
 

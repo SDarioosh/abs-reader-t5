@@ -71,6 +71,11 @@ rd_app_state_t *rd_app(void);
 /* (Re)read config.json (SD must be mounted), apply TZ and the Wi-Fi networks, and work out
  * whether the stored tokens still belong to it. Returns the config state. */
 rd_cfg_state_t rd_app_load_config(void);
+/* The Wi-Fi networks the reader tries, in order: those added on the reader (NVS), then
+ * config.json's, a name once. Returns how many (at most max). */
+int rd_app_wifi_networks(rd_wifi_net_t *out, int max);
+/* Hand that list to the radio (after config.json was read, or a network added or forgotten). */
+void rd_app_apply_wifi(void);
 /* After a successful sign-in (network task): remember the account. */
 void rd_app_set_signed_in(const char *user_id);
 /* "Sign out" on the Status screen, or the server said the tokens are dead. */

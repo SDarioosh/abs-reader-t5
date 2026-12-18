@@ -56,6 +56,18 @@ double ui_reader_progress(void);
 int ui_reader_toc(const rd_toc_entry_t **out); /* the open book's contents */
 int ui_reader_spine(void);                      /* current chapter, -1 none */
 
+/* ui_keyboard.c: an on-screen keyboard over the whole screen. cb runs once the keyboard is
+ * gone: text = what was typed, or NULL when it was cancelled (Back, BOOT). The text is only
+ * valid during the call. maxlen: at most 71 characters. A password: secret (shown as stars
+ * until "Show"). allow_empty: Done with nothing typed is an answer. */
+typedef void (*ui_text_cb_t)(const char *text, void *ctx);
+void ui_text_input(const char *title, const char *prompt, const char *initial, bool secret, int maxlen,
+                   bool allow_empty, ui_text_cb_t cb, void *ctx);
+
+/* ui_wifi.c: Settings > Wi-Fi: the networks the reader knows, and adding one (look for
+ * networks, pick one, type its password, check it works, keep it). */
+void ui_wifi_open(void);
+
 /* ui_status.c */
 void ui_status_open(void); /* the Settings list */
 /* ui_light.c: brightness and how long the light stays on. */

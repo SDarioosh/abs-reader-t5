@@ -44,7 +44,7 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
 
 | key | |
 |---|---|
-| `wifi` | 1 to 4 networks, tried in this order |
+| `wifi` | optional, 1 to 4 networks, tried in this order. You can leave it out and add networks on the reader itself: [Wi-Fi](#wi-fi) below. |
 | `server` | the ABS address as you open it in a browser (a sub-path like `https://host/audiobookshelf` works) |
 | `username`, `password` | your ABS account. The reader signs in once and keeps the session (tokens in its flash). |
 | `keep_password` | optional, default `true`: the password stays in the file, so when the session is lost (the server's sessions were reset, the token was revoked, the reader's flash was wiped) the reader signs in again by itself. `false` makes the reader **remove `password` from the file** after the first successful sign-in, so it doesn't sit on the card; a lost session then needs the password put back with a PC. |
@@ -188,10 +188,31 @@ BOOT" as before. BOOT wakes it on the same page.
 whatever it showed last and nothing responds, so the reader looks dead. Unplug the cable and
 plug it in again without touching BOOT and it starts normally.
 
-**Settings** (button at the bottom of the library): *Light*, *Sync my books now*, *Turn the
-screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
+**Settings** (button at the bottom of the library): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
+the screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
 account, battery, card, version, last sync) and *Sign out*. Every screen above the library has
 a **Back** button at the top left.
+
+### Wi-Fi
+
+**Settings > Wi-Fi** lists the networks the reader knows and adds new ones without a
+computer, for example after moving house or on a trip:
+
+1. **Add a network.** The reader listens for a few seconds and lists the networks it hears,
+   strongest first (only 2.4 GHz networks show; a hidden one: **Other…**, then type its exact
+   name).
+2. Tap yours and type its password on the on-screen keyboard (**Shift** once for a capital,
+   hold it for caps lock; **?123** for digits and symbols; **Del**, hold it to clear; the
+   password shows as stars until you tap **Show**).
+3. The reader tries the network once with that password, so a typo shows up now: *Saved*, or
+   *Couldn't join* with the reason and **Save anyway** (a network that is simply out of reach
+   right now) or **Try again**.
+
+The reader keeps up to 4 such networks and tries the newest first, then the ones in
+`config.json`. Tap a network in the list to **forget** it. Networks from `config.json` show
+with a "config.json" tag and are changed in the file, which the reader never rewrites for
+this. The passwords of networks added on the reader are kept in its flash (like the sign-in),
+not on the card.
 
 **Light** (Settings, or the reader's menu): brightness by tapping a bar, Dimmer/Brighter or
 quick levels, and how long the light stays on after the last touch (1, 3, 10 minutes or

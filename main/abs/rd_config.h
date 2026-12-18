@@ -1,7 +1,8 @@
 /* /sdcard/abs-reader/config.json: what the owner writes on the SD card (README "Setup").
  *
  * {
- *   "wifi": [ {"ssid": "Home", "password": "..."} ],      1-4 networks, tried in order
+ *   "wifi": [ {"ssid": "Home", "password": "..."} ],      optional, 1-4 networks, tried in order
+ *                                                          (Settings > Wi-Fi on the reader adds more)
  *   "server": "https://abs.example.com",                  ABS URL (sub-path ok)
  *   "username": "me",
  *   "password": "...",                                     kept, so a lost session signs in again
@@ -24,11 +25,25 @@ extern "C" {
 
 #define RD_CFG_MAX_WIFI 4
 #define RD_CFG_MAX_HEADERS 4
+/* Networks added on the reader itself (Settings > Wi-Fi), kept in NVS. */
+#define RD_WIFI_SAVED_MAX 4
+/* What the radio tries: the saved ones first, then config.json's. */
+#define RD_WIFI_MAX (RD_WIFI_SAVED_MAX + RD_CFG_MAX_WIFI)
 
 typedef struct {
     char ssid[33];
     char password[65];
 } rd_wifi_net_t;
+
+/* Lists of networks (pure, host-tested). Newest first: add puts net at the front, replacing
+ * an entry with the same ssid, and drops the oldest when the list is full (max). Returns the
+ * new count. */
+int rd_wifilist_add(rd_wifi_net_t *list, int n, int max, const rd_wifi_net_t *net);
+/* Removes the entry with this ssid; returns the new count (n when there was none). */
+int rd_wifilist_remove(rd_wifi_net_t *list, int n, const char *ssid);
+/* first, then those of `then` whose ssid isn't in first, at most max; returns the count. */
+int rd_wifilist_merge(rd_wifi_net_t *out, int max, const rd_wifi_net_t *first, int nfirst,
+                      const rd_wifi_net_t *then, int nthen);
 
 typedef struct {
     rd_wifi_net_t wifi[RD_CFG_MAX_WIFI];

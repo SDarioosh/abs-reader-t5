@@ -85,6 +85,23 @@ rd_app_state_t *rd_app(void)
 
 /* ---- config ---- */
 
+int rd_app_wifi_networks(rd_wifi_net_t *out, int max)
+{
+    rd_wifi_net_t saved[RD_WIFI_SAVED_MAX];
+    const int ns = rd_settings_load_wifi(saved, RD_WIFI_SAVED_MAX);
+    const int n = rd_wifilist_merge(out, max, saved, ns, s_app.cfg.wifi, s_app.cfg.nwifi);
+    memset(saved, 0, sizeof(saved));
+    return n;
+}
+
+void rd_app_apply_wifi(void)
+{
+    rd_wifi_net_t all[RD_WIFI_MAX];
+    const int n = rd_app_wifi_networks(all, RD_WIFI_MAX);
+    rd_wifi_set_networks(all, n);
+    memset(all, 0, sizeof(all));
+}
+
 rd_cfg_state_t rd_app_load_config(void)
 {
     rd_app_state_t *a = &s_app;
@@ -128,7 +145,7 @@ rd_cfg_state_t rd_app_load_config(void)
         setenv("TZ", cfg.timezone, 1);
         tzset();
     }
-    rd_wifi_set_networks(cfg.wifi, cfg.nwifi);
+    rd_app_apply_wifi();
     if (cfg.console) {
         rd_console_start(); /* off unless config.json asks for it: it can drive the whole reader */
     }
@@ -148,7 +165,7 @@ rd_cfg_state_t rd_app_load_config(void)
         a->user_id[0] = '\0';
     }
     memset(&tok, 0, sizeof(tok));
-    ESP_LOGI(TAG, "config: %d Wi-Fi network(s), %s, %s", cfg.nwifi,
+    ESP_LOGI(TAG, "config: %d Wi-Fi network(s) in config.json, %s, %s", cfg.nwifi,
              a->signed_in ? "signed in" : "not signed in",
              cfg.password[0] ? "password present" : "no password");
     return a->cfg_state;

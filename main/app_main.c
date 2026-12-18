@@ -143,6 +143,7 @@ void app_main(void)
     t5_board_start_buttons(on_button, NULL);
     rd_app_activity(); /* the front light at its saved level */
     rd_wifi_init();
+    rd_app_apply_wifi(); /* the networks added on the reader; config.json's join them once it is read */
     rd_net_start();
     ui_start();
 #if CONFIG_RD_TARGET_QEMU || CONFIG_RD_DEBUG_CONSOLE

@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "rd_config.h"
 
@@ -27,8 +28,24 @@ typedef enum {
 
 /* netif, default event loop and the Wi-Fi driver (radio stays off). Once, at boot. */
 void rd_wifi_init(void);
-/* The networks to try (copied). */
+/* The networks to try (copied; at most RD_WIFI_MAX). */
 void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n);
+
+/* A network the radio heard (Settings > Wi-Fi > Add a network). */
+typedef struct {
+    char ssid[33];
+    int8_t rssi;
+    bool open; /* no password */
+} rd_wifi_ap_t;
+#define RD_WIFI_SCAN_MAX 12
+/* Look for networks (the radio comes on if needed and goes off RD_WIFI_IDLE_MS later; takes
+ * a few seconds). Fills out with the strongest max, each name once, hidden ones left out.
+ * Returns how many, or -1 (rd_wifi_last_error() says why). Network task only. */
+int rd_wifi_scan(rd_wifi_ap_t *out, int max);
+/* Join this network now, whatever the list holds: true = it answered and gave an address
+ * (the radio then stays up for the idle time, like after rd_wifi_acquire). On false,
+ * rd_wifi_last_error() says why. Network task only. */
+bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms);
 
 /* Connect if needed (each network in order, within timeout_ms in all) and hold the radio
  * and the CPU clock up until rd_wifi_release(). Returns false when no network answered;

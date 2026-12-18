@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "abs_client.h"
+#include "rd_config.h"
 #include "rd_layout.h"
 #include "rd_sync.h"
 
@@ -55,6 +56,11 @@ bool rd_settings_load_account(char *server, size_t server_len, char *username, s
 void rd_settings_save_account(const char *server, const char *username, const char *user_id);
 /* Sign out: tokens and account gone (the next server work signs in again). */
 void rd_settings_sign_out(void);
+
+/* The Wi-Fi networks added on the reader (Settings > Wi-Fi), newest first; passwords included.
+ * Returns how many were loaded (at most max). Like the tokens, they stay in NVS only. */
+int rd_settings_load_wifi(rd_wifi_net_t *out, int max);
+void rd_settings_save_wifi(const rd_wifi_net_t *nets, int n);
 
 bool rd_settings_load_clock(rd_clock_t *c);
 void rd_settings_save_clock(const rd_clock_t *c);

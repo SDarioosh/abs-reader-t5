@@ -1,6 +1,7 @@
 #include "rd_wifi.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
@@ -25,7 +26,7 @@ static const char *TAG = "wifi";
 /* One network gets at most this long before the next is tried. */
 #define PER_NET_MS 12000
 
-static rd_wifi_net_t s_nets[RD_CFG_MAX_WIFI];
+static rd_wifi_net_t s_nets[RD_WIFI_MAX];
 static int s_nnets;
 static SemaphoreHandle_t s_lock;
 static EventGroupHandle_t s_ev;
@@ -106,7 +107,8 @@ void rd_wifi_init(void)
         init_failed("driver", err);
         return;
     }
-    /* Credentials come from config.json every boot; nothing to keep in flash. */
+    /* Credentials come from config.json and the reader's own NVS list (rd_settings) at every
+     * boot, and are handed to the driver per connection; the driver keeps none in flash. */
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
@@ -119,7 +121,7 @@ void rd_wifi_init(void)
 void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n)
 {
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    s_nnets = n < 0 ? 0 : n > RD_CFG_MAX_WIFI ? RD_CFG_MAX_WIFI : n;
+    s_nnets = n < 0 ? 0 : n > RD_WIFI_MAX ? RD_WIFI_MAX : n;
     memcpy(s_nets, nets, sizeof(rd_wifi_net_t) * (size_t)s_nnets);
     xSemaphoreGiveRecursive(s_lock);
 }
@@ -128,7 +130,7 @@ static const char *reason_text(int r)
 {
     switch (r) {
     case WIFI_REASON_NO_AP_FOUND:
-        return "not found. Check the name in config.json; this reader needs a 2.4 GHz network";
+        return "not found. Check the name; this reader needs a 2.4 GHz network";
     case WIFI_REASON_AUTH_FAIL:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_HANDSHAKE_TIMEOUT: return "password refused (it may have changed)";
@@ -197,7 +199,7 @@ bool rd_wifi_acquire(int timeout_ms)
     bool ok = s_state == RD_WIFI_UP && (xEventGroupGetBits(s_ev) & BIT_GOT_IP);
     if (!ok) {
         if (s_nnets == 0) {
-            snprintf(s_err, sizeof(s_err), "no Wi-Fi network in config.json");
+            snprintf(s_err, sizeof(s_err), "no Wi-Fi network saved (Settings > Wi-Fi adds one)");
         } else {
             if (!s_started) {
                 if (esp_wifi_start() == ESP_OK) {
@@ -239,6 +241,125 @@ bool rd_wifi_acquire(int timeout_ms)
             }
         }
     }
+    xSemaphoreGiveRecursive(s_lock);
+    return ok;
+}
+
+/* Keep the CPU up and out of light sleep while a scan or a trial runs (lock held). */
+static void hold_locked(void)
+{
+    if (s_holders++ == 0 && s_pm_cpu) {
+        esp_pm_lock_acquire(s_pm_cpu);
+        esp_pm_lock_acquire(s_pm_nosleep);
+    }
+}
+
+static void unhold_locked(void)
+{
+    if (s_holders > 0 && --s_holders == 0) {
+        s_idle_since_ms = now_ms();
+        if (s_pm_cpu) {
+            esp_pm_lock_release(s_pm_cpu);
+            esp_pm_lock_release(s_pm_nosleep);
+        }
+    }
+}
+
+static bool start_radio_locked(void)
+{
+    if (!s_started) {
+        const esp_err_t err = esp_wifi_start();
+        if (err != ESP_OK) {
+            snprintf(s_err, sizeof(s_err), "Wi-Fi didn't start (%s)", esp_err_to_name(err));
+            return false;
+        }
+        s_started = true;
+    }
+    return true;
+}
+
+int rd_wifi_scan(rd_wifi_ap_t *out, int max)
+{
+    if (!s_inited) {
+        if (!s_err[0]) {
+            snprintf(s_err, sizeof(s_err), "Wi-Fi not initialised");
+        }
+        return -1;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    hold_locked();
+    int n = -1;
+    if (start_radio_locked()) {
+        const wifi_scan_config_t sc = {0}; /* all channels, visible networks */
+        const esp_err_t err = esp_wifi_scan_start(&sc, true);
+        if (err != ESP_OK) {
+            snprintf(s_err, sizeof(s_err), "Wi-Fi scan failed (%s)", esp_err_to_name(err));
+        } else {
+            uint16_t found = 0;
+            esp_wifi_scan_get_ap_num(&found);
+            uint16_t take = found > 32 ? 32 : found;
+            wifi_ap_record_t *recs = take ? calloc(take, sizeof(*recs)) : NULL;
+            /* Always fetch (even into nothing): it frees the driver's list. */
+            esp_wifi_scan_get_ap_records(&take, recs);
+            if (found && !recs) {
+                snprintf(s_err, sizeof(s_err), "Out of memory for the scan");
+            } else {
+                n = 0;
+                /* The driver sorts by signal, strongest first; a name shows once. */
+                for (int i = 0; i < take && n < max; i++) {
+                    const char *ssid = (const char *)recs[i].ssid;
+                    bool dup = !ssid[0];
+                    for (int k = 0; k < n && !dup; k++) {
+                        dup = strcmp(out[k].ssid, ssid) == 0;
+                    }
+                    if (dup) {
+                        continue;
+                    }
+                    snprintf(out[n].ssid, sizeof(out[n].ssid), "%s", ssid);
+                    out[n].rssi = recs[i].rssi;
+                    out[n].open = recs[i].authmode == WIFI_AUTH_OPEN;
+                    n++;
+                }
+                ESP_LOGI(TAG, "scan: %d network(s) heard, %d listed", (int)take, n);
+            }
+            free(recs);
+        }
+    }
+    unhold_locked();
+    xSemaphoreGiveRecursive(s_lock);
+    return n;
+}
+
+bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
+{
+    if (!s_inited) {
+        if (!s_err[0]) {
+            snprintf(s_err, sizeof(s_err), "Wi-Fi not initialised");
+        }
+        return false;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    hold_locked();
+    bool ok = false;
+    if (start_radio_locked()) {
+        if (s_state == RD_WIFI_UP) {
+            /* joined to another network (or this one): leave it first, and let its
+             * disconnect event pass so it can't be taken for this attempt's failure */
+            esp_wifi_disconnect();
+            xEventGroupWaitBits(s_ev, BIT_FAILED, pdTRUE, pdFALSE, pdMS_TO_TICKS(1500));
+            s_state = RD_WIFI_CONNECTING;
+        }
+        ok = try_network(net, timeout_ms);
+    }
+    if (ok) {
+        s_state = RD_WIFI_UP;
+        s_err[0] = '\0';
+        start_sntp();
+    } else {
+        s_state = s_started ? RD_WIFI_CONNECTING : RD_WIFI_OFF;
+        ESP_LOGW(TAG, "trial: %s", s_err);
+    }
+    unhold_locked();
     xSemaphoreGiveRecursive(s_lock);
     return ok;
 }

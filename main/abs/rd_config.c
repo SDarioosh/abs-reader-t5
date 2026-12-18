@@ -53,6 +53,55 @@ static int parse_wifi(const cJSON *w, rd_wifi_net_t *net, char *err, size_t err_
     return 0;
 }
 
+int rd_wifilist_add(rd_wifi_net_t *list, int n, int max, const rd_wifi_net_t *net)
+{
+    int at = -1;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(list[i].ssid, net->ssid) == 0) {
+            at = i;
+            break;
+        }
+    }
+    if (at < 0) {
+        if (n < max) n++;
+        at = n - 1; /* a full list loses its last (oldest) entry to the shift */
+    }
+    memmove(&list[1], &list[0], (size_t)at * sizeof(*list));
+    list[0] = *net;
+    return n;
+}
+
+int rd_wifilist_remove(rd_wifi_net_t *list, int n, const char *ssid)
+{
+    for (int i = 0; i < n; i++) {
+        if (strcmp(list[i].ssid, ssid) == 0) {
+            memmove(&list[i], &list[i + 1], (size_t)(n - i - 1) * sizeof(*list));
+            memset(&list[n - 1], 0, sizeof(*list));
+            return n - 1;
+        }
+    }
+    return n;
+}
+
+int rd_wifilist_merge(rd_wifi_net_t *out, int max, const rd_wifi_net_t *first, int nfirst,
+                      const rd_wifi_net_t *then, int nthen)
+{
+    int n = 0;
+    for (int i = 0; i < nfirst && n < max; i++) {
+        out[n++] = first[i];
+    }
+    for (int i = 0; i < nthen && n < max; i++) {
+        bool dup = false;
+        for (int k = 0; k < nfirst && !dup; k++) {
+            dup = strcmp(first[k].ssid, then[i].ssid) == 0;
+        }
+        if (!dup) {
+            out[n++] = then[i];
+        }
+    }
+    return n;
+}
+
 int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_len)
 {
     memset(out, 0, sizeof(*out));
@@ -94,10 +143,7 @@ int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_le
         fail(err, err_len, "\"wifi\" must be a list of {\"ssid\", \"password\"}");
         goto done;
     }
-    if (out->nwifi == 0) {
-        fail(err, err_len, "\"wifi\" is missing (add at least one network)");
-        goto done;
-    }
+    /* No "wifi" is fine: networks can be added on the reader (Settings > Wi-Fi). */
 
     int r = get_str(root, "server", out->server, sizeof(out->server), err, err_len, "server");
     if (r < 0) goto done;

@@ -14,7 +14,7 @@ The `sync_*` tests (sources in `test/sync/`):
 
 | Test | What it covers |
 |---|---|
-| `sync_config` | `config.json` parsing and errors, stripping the password after the first login |
+| `sync_config` | `config.json` parsing and errors (no `wifi` is allowed), the lists of Wi-Fi networks added on the reader (newest first, same name replaced, oldest dropped, forget, merge with config.json's), stripping the password after the first login |
 | `sync_merge` | the merge rules: every case of the Android app's `ProgressMergeTest` and `ClockSkewTest`, plus push log, apply, resetMissing rules and HTTP `Date` parsing |
 | `sync_progress` | `progress.json` JSON round trip and atomic save/load (including the FAT `.tmp` fallback) |
 | `sync_client` | `abs_client` against a fake transport: login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me` walked record by record (and the progress list left out of the login and refresh answers), libraries beyond the limit (book libraries kept), downloads via `.part` (network drop keeps it and the next try continues with Range, a server that ignores Range, cancel, 404, SD error) |

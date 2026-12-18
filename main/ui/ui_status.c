@@ -1,4 +1,4 @@
-/* Settings: a short list of plain actions (light, sync, turn the screen, clear ghosting,
+/* Settings: a short list of plain actions (light, Wi-Fi, sync, turn the screen, clear ghosting,
  * update, sign out) and a second screen, "About this reader", with what the reader knows
  * about itself (Wi-Fi, server, account, battery, card, firmware, last sync). */
 #include <stdio.h>
@@ -18,7 +18,7 @@
 
 extern const ui_screen_t ui_status_screen_def;
 
-enum { A_SIGNOUT = 1, A_ROTATE, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE, A_ABOUT };
+enum { A_SIGNOUT = 1, A_ROTATE, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE, A_ABOUT, A_WIFI };
 
 extern const ui_screen_t ui_about_screen;
 
@@ -98,6 +98,15 @@ static void st_draw(void)
         snprintf(v, sizeof(v), "Off");
     }
     y = ui_list_row(y, "Light", v, A_LIGHT, 0);
+    rd_wifi_net_t nets[RD_WIFI_MAX];
+    const int nnets = rd_app_wifi_networks(nets, RD_WIFI_MAX);
+    memset(nets, 0, sizeof(nets));
+    if (nnets > 0) {
+        snprintf(v, sizeof(v), "%d saved", nnets);
+    } else {
+        snprintf(v, sizeof(v), "none yet");
+    }
+    y = ui_list_row(y, "Wi-Fi", v, A_WIFI, 0);
     y = ui_list_row(y, "Sync my books now", NULL, A_SYNC, 0);
     y = ui_list_row(y, "Turn the screen around", NULL, A_ROTATE, 0);
     y = ui_list_row(y, "Clear ghosting", NULL, A_CLEAN, 0);
@@ -187,6 +196,7 @@ static void st_hit(int id, int arg, bool lng)
         ui_invalidate_clean();
         break;
     case A_LIGHT: ui_light_open(); break;
+    case A_WIFI: ui_wifi_open(); break;
     case A_ABOUT: ui_push(&ui_about_screen); break;
     case A_CLEAN: ui_invalidate_clean(); break;
     case A_SYNC:

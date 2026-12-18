@@ -41,7 +41,7 @@ static void post(const rd_ev_t *ev)
 static int cmd_screen(int argc, char **argv)
 {
     if (argc < 2) {
-        printf("usage: screen <setup|library|downloaded|status|reader|menu>\n");
+        printf("usage: screen <setup|library|downloaded|status|wifi|reader|menu>\n");
         return 1;
     }
     char *name = strdup(argv[1]);
@@ -392,7 +392,7 @@ void rd_console_start(void)
     }
 #endif
     esp_console_register_help_command();
-    reg("screen", "screen <setup|library|downloaded|status|reader|menu>: show a screen", cmd_screen);
+    reg("screen", "screen <setup|library|downloaded|status|wifi|reader|menu>: show a screen", cmd_screen);
     reg("tap", "tap <x> <y> [long]: a touch at portrait pixels", cmd_tap);
     reg("swipe", "swipe <left|right|up|down>", cmd_swipe);
     reg("button", "button <boot|side> [long]: as if pressed", cmd_button);

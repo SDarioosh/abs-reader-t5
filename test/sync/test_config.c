@@ -1,5 +1,7 @@
 /* config.json parsing and the password strip after the first login. */
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "check.h"
 #include "rd_config.h"
@@ -95,8 +97,6 @@ static void reports_errors(void)
 {
     expect_error("{\"wifi\": [{\"ssid\": \"a\"}], \"username\": \"u\", \"password\": \"p\"}", "\"server\" is missing");
     expect_error("{\"wifi\": [{\"ssid\": \"a\"}], \"server\": \"s\"}", "\"username\" is missing");
-    expect_error("{\"server\": \"s\", \"username\": \"u\"}", "\"wifi\" is missing");
-    expect_error("{\"wifi\": [], \"server\": \"s\", \"username\": \"u\"}", "\"wifi\" is missing");
     expect_error("{\"wifi\": [{\"password\": \"x\"}], \"server\": \"s\", \"username\": \"u\"}", "no \"ssid\"");
     expect_error("{\"wifi\": [{\"ssid\":\"1\"},{\"ssid\":\"2\"},{\"ssid\":\"3\"},{\"ssid\":\"4\"},{\"ssid\":\"5\"}],"
                  " \"server\": \"s\", \"username\": \"u\"}", "at most 4");
@@ -117,6 +117,82 @@ static void reports_errors(void)
                  "\"update_url\" must be a string");
     rd_config_t c;
     CHECK_EQ_INT(rd_config_parse(NULL, &c, NULL, 0), -1); /* no err buffer is fine */
+}
+
+/* Networks can be added on the reader (Settings > Wi-Fi), so config.json needn't name any. */
+static void wifi_is_optional(void)
+{
+    rd_config_t c;
+    char err[128] = "";
+    CHECK_EQ_INT(rd_config_parse("{\"server\": \"s\", \"username\": \"u\"}", &c, err, sizeof(err)), 0);
+    CHECK_EQ_INT(c.nwifi, 0);
+    CHECK_EQ_INT(rd_config_parse("{\"wifi\": [], \"server\": \"s\", \"username\": \"u\"}", &c, err, sizeof(err)), 0);
+    CHECK_EQ_INT(c.nwifi, 0);
+}
+
+static rd_wifi_net_t net(const char *ssid, const char *pw)
+{
+    rd_wifi_net_t n;
+    memset(&n, 0, sizeof(n));
+    snprintf(n.ssid, sizeof(n.ssid), "%s", ssid);
+    snprintf(n.password, sizeof(n.password), "%s", pw);
+    return n;
+}
+
+static void wifi_lists(void)
+{
+    rd_wifi_net_t l[RD_WIFI_SAVED_MAX];
+    memset(l, 0, sizeof(l));
+    int n = 0;
+    rd_wifi_net_t a = net("A", "pa"), b = net("B", "pb"), c = net("C", "pc"), d = net("D", "pd"),
+                  e = net("E", "pe");
+    n = rd_wifilist_add(l, n, RD_WIFI_SAVED_MAX, &a);
+    n = rd_wifilist_add(l, n, RD_WIFI_SAVED_MAX, &b);
+    CHECK_EQ_INT(n, 2);
+    CHECK_EQ_STR(l[0].ssid, "B"); /* newest first: tried first */
+    CHECK_EQ_STR(l[1].ssid, "A");
+    /* the same name again replaces it (a new password) and moves it to the front */
+    rd_wifi_net_t a2 = net("A", "new");
+    n = rd_wifilist_add(l, n, RD_WIFI_SAVED_MAX, &a2);
+    CHECK_EQ_INT(n, 2);
+    CHECK_EQ_STR(l[0].ssid, "A");
+    CHECK_EQ_STR(l[0].password, "new");
+    CHECK_EQ_STR(l[1].ssid, "B");
+    /* full: the oldest goes */
+    n = rd_wifilist_add(l, n, RD_WIFI_SAVED_MAX, &c);
+    n = rd_wifilist_add(l, n, RD_WIFI_SAVED_MAX, &d);
+    CHECK_EQ_INT(n, 4);
+    n = rd_wifilist_add(l, n, RD_WIFI_SAVED_MAX, &e);
+    CHECK_EQ_INT(n, 4);
+    CHECK_EQ_STR(l[0].ssid, "E");
+    CHECK_EQ_STR(l[3].ssid, "A"); /* B, the oldest, is gone */
+    /* a full list replacing the oldest entry by name keeps four */
+    rd_wifi_net_t a3 = net("A", "again");
+    n = rd_wifilist_add(l, n, RD_WIFI_SAVED_MAX, &a3);
+    CHECK_EQ_INT(n, 4);
+    CHECK_EQ_STR(l[0].ssid, "A");
+    CHECK_EQ_STR(l[1].ssid, "E");
+    CHECK_EQ_STR(l[3].ssid, "C");
+
+    n = rd_wifilist_remove(l, n, "E");
+    CHECK_EQ_INT(n, 3);
+    CHECK_EQ_STR(l[0].ssid, "A");
+    CHECK_EQ_STR(l[1].ssid, "D");
+    CHECK_EQ_STR(l[2].ssid, "C");
+    CHECK_EQ_STR(l[3].password, ""); /* nothing left behind */
+    CHECK_EQ_INT(rd_wifilist_remove(l, n, "nope"), 3);
+
+    /* merge: the saved ones first, config.json's after, a name once (the saved one wins) */
+    rd_wifi_net_t cfg[2] = {net("C", "from-config"), net("Home", "h")};
+    rd_wifi_net_t all[RD_WIFI_MAX];
+    const int m = rd_wifilist_merge(all, RD_WIFI_MAX, l, n, cfg, 2);
+    CHECK_EQ_INT(m, 4);
+    CHECK_EQ_STR(all[2].ssid, "C");
+    CHECK_EQ_STR(all[2].password, "pc");
+    CHECK_EQ_STR(all[3].ssid, "Home");
+    CHECK_EQ_INT(rd_wifilist_merge(all, 2, l, n, cfg, 2), 2); /* limited by max */
+    CHECK_EQ_INT(rd_wifilist_merge(all, RD_WIFI_MAX, NULL, 0, cfg, 2), 2);
+    CHECK_EQ_INT(rd_wifilist_merge(all, RD_WIFI_MAX, NULL, 0, NULL, 0), 0);
 }
 
 static void strips_only_the_server_password(void)
@@ -148,6 +224,8 @@ int main(void)
     RUN(parses_full_example);
     RUN(minimal_and_single_wifi_object);
     RUN(reports_errors);
+    RUN(wifi_is_optional);
+    RUN(wifi_lists);
     RUN(strips_only_the_server_password);
     CHECK_DONE();
 }

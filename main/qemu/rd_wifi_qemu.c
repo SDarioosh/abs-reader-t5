@@ -89,7 +89,7 @@ void rd_wifi_init(void)
 void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n)
 {
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    s_nnets = n < 0 ? 0 : n > RD_CFG_MAX_WIFI ? RD_CFG_MAX_WIFI : n;
+    s_nnets = n < 0 ? 0 : n > RD_WIFI_MAX ? RD_WIFI_MAX : n;
     snprintf(s_name, sizeof(s_name), "%s", s_nnets ? nets[0].ssid : "");
     xSemaphoreGiveRecursive(s_lock);
 }
@@ -110,7 +110,7 @@ bool rd_wifi_acquire(int timeout_ms)
     }
     if (!ok) {
         if (s_nnets == 0) {
-            snprintf(s_err, sizeof(s_err), "no Wi-Fi network in config.json");
+            snprintf(s_err, sizeof(s_err), "no Wi-Fi network saved (Settings > Wi-Fi adds one)");
         } else {
             if (!s_started && esp_eth_start(s_eth) == ESP_OK) {
                 s_started = true;
@@ -140,6 +140,45 @@ bool rd_wifi_acquire(int timeout_ms)
         }
     }
     xSemaphoreGiveRecursive(s_lock);
+    return ok;
+}
+
+/* The emulator hears three made-up networks (an open one, and a name that tests the
+ * on-screen keyboard's characters); a trial "joins" whatever name is given whose password is
+ * not "wrong" (the way tools/qemu/scenarios.py makes a refused password), over the
+ * Ethernet link. */
+int rd_wifi_scan(rd_wifi_ap_t *out, int max)
+{
+    static const rd_wifi_ap_t fake[] = {
+        {"QEMU-Home", -48, false},
+        {"Cafe Open", -63, true},
+        {"Neighbour's 2.4", -81, false},
+    };
+    int n = 0;
+    for (; n < max && n < (int)(sizeof(fake) / sizeof(fake[0])); n++) {
+        out[n] = fake[n];
+    }
+    ESP_LOGI(TAG, "scan: %d made-up network(s)", n);
+    return n;
+}
+
+bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
+{
+    if (strcmp(net->password, "wrong") == 0) {
+        snprintf(s_err, sizeof(s_err), "\"%s\": password refused (it may have changed)", net->ssid);
+        return false;
+    }
+    /* acquire wants a network in the list; the emulator's link doesn't care which */
+    const int saved = s_nnets;
+    if (s_nnets == 0) {
+        s_nnets = 1;
+    }
+    const bool ok = rd_wifi_acquire(timeout_ms);
+    s_nnets = saved;
+    if (ok) {
+        snprintf(s_name, sizeof(s_name), "%s", net->ssid);
+        rd_wifi_release();
+    }
     return ok;
 }
 

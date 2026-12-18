@@ -10,6 +10,7 @@
 
 #include "abs_client.h"
 #include "rd_sync.h"
+#include "rd_wifi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,8 @@ typedef enum {
     RD_JOB_UPDATE_CHECK, /* read the image at config.json "update_url": detail = its version,
                             changed = it isn't the running build (rd_ota.h) */
     RD_JOB_UPDATE,      /* install that image (id = the version checked); ok = restart to run it */
+    RD_JOB_WIFI_SCAN,   /* look for networks: result.aps (count of them); no account needed */
+    RD_JOB_WIFI_TEST,   /* join job.ssid / job.wifi_pw once; err != ok: detail says why */
     RD_JOB_COUNT
 } rd_job_kind_t;
 
@@ -48,6 +51,8 @@ typedef struct {
     char (*ids)[ABS_ID_LEN]; /* COVERS: nids item ids, malloc'd; the network task frees them
                               * (the caller does when rd_net_submit returns false) */
     int nids;
+    char ssid[33];        /* WIFI_TEST: the network, and its password (wiped after the job) */
+    char wifi_pw[65];
     uint32_t seq;         /* set by rd_net_submit */
     uint32_t tag;         /* the caller's, copied to the result (which request it answers) */
 } rd_job_t;
@@ -61,6 +66,7 @@ typedef struct {
     uint32_t tag;         /* the job's tag */
     abs_library_t *libs;  /* LIBRARIES (count) */
     abs_item_t *items;    /* ITEMS (count of total) */
+    rd_wifi_ap_t *aps;    /* WIFI_SCAN (count) */
     bool changed;         /* PULL / SYNC_BOOK: the server has another, newer position;
                            * UPDATE_CHECK: the image isn't the running build */
     rd_progress_t remote; /* ... merged record to jump to (its locator is empty) */

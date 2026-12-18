@@ -187,6 +187,42 @@ void rd_settings_sign_out(void)
 }
 
 typedef struct {
+    int32_t n;
+    rd_wifi_net_t nets[RD_WIFI_SAVED_MAX];
+} wifi_blob_t;
+
+int rd_settings_load_wifi(rd_wifi_net_t *out, int max)
+{
+    wifi_blob_t b;
+    int n = 0;
+    if (get_blob("wifi_saved", &b, sizeof(b)) && b.n > 0) {
+        for (int i = 0; i < b.n && i < RD_WIFI_SAVED_MAX && n < max; i++) {
+            if (b.nets[i].ssid[0]) {
+                out[n] = b.nets[i];
+                /* a blob from elsewhere could lack the NULs */
+                out[n].ssid[sizeof(out[n].ssid) - 1] = '\0';
+                out[n].password[sizeof(out[n].password) - 1] = '\0';
+                n++;
+            }
+        }
+    }
+    memset(&b, 0, sizeof(b));
+    return n;
+}
+
+void rd_settings_save_wifi(const rd_wifi_net_t *nets, int n)
+{
+    wifi_blob_t b;
+    memset(&b, 0, sizeof(b));
+    b.n = n < 0 ? 0 : n > RD_WIFI_SAVED_MAX ? RD_WIFI_SAVED_MAX : n;
+    if (b.n) {
+        memcpy(b.nets, nets, (size_t)b.n * sizeof(b.nets[0]));
+    }
+    set_blob("wifi_saved", &b, sizeof(b));
+    memset(&b, 0, sizeof(b));
+}
+
+typedef struct {
     int64_t offset_ms;
     uint8_t known;
 } clock_blob_t;

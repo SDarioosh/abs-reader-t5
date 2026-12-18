@@ -61,7 +61,7 @@ const char *rd_job_name(rd_job_kind_t k)
 {
     static const char *const names[RD_JOB_COUNT] = {
         "sign-in", "libraries", "items", "sync all", "download", "convert", "push", "pull",
-        "sync book", "mark", "covers", "cover", "update check", "update",
+        "sync book", "mark", "covers", "cover", "update check", "update", "wifi scan", "wifi test",
     };
     return (unsigned)k < RD_JOB_COUNT ? names[k] : "?";
 }
@@ -103,6 +103,7 @@ void rd_job_result_free(rd_job_result_t *r)
     if (r) {
         free(r->libs);
         free(r->items);
+        free(r->aps);
         free(r);
     }
 }
@@ -250,6 +251,40 @@ static void job_sign_in(rd_job_result_t *r)
         free(stripped);
     }
     r->err = ABS_OK;
+}
+
+/* ---- Wi-Fi setup (Settings > Wi-Fi) ---- */
+
+static void job_wifi_scan(rd_job_result_t *r)
+{
+    r->aps = calloc(RD_WIFI_SCAN_MAX, sizeof(rd_wifi_ap_t));
+    if (!r->aps) {
+        r->err = ABS_ERR_NOMEM;
+        return;
+    }
+    const int n = rd_wifi_scan(r->aps, RD_WIFI_SCAN_MAX);
+    if (n < 0) {
+        r->err = ABS_ERR_NETWORK;
+        snprintf(r->detail, sizeof(r->detail), "%s", rd_wifi_last_error());
+        return;
+    }
+    r->count = n;
+    r->err = ABS_OK;
+}
+
+static void job_wifi_test(const rd_job_t *j, rd_job_result_t *r)
+{
+    rd_wifi_net_t net;
+    memset(&net, 0, sizeof(net));
+    snprintf(net.ssid, sizeof(net.ssid), "%s", j->ssid);
+    snprintf(net.password, sizeof(net.password), "%s", j->wifi_pw);
+    if (rd_wifi_try(&net, 15000)) {
+        r->err = ABS_OK;
+    } else {
+        r->err = ABS_ERR_NETWORK;
+        snprintf(r->detail, sizeof(r->detail), "%s", rd_wifi_last_error());
+    }
+    memset(&net, 0, sizeof(net));
 }
 
 static void job_libraries(rd_job_result_t *r)
@@ -763,7 +798,8 @@ static int long_find(const rd_job_t *j, bool *cancelled)
 
 static bool needs_wifi(rd_job_kind_t k)
 {
-    return k != RD_JOB_CONVERT && k != RD_JOB_COVERS; /* COVERS: only when a cover is missing */
+    /* COVERS: only when a cover is missing; the Wi-Fi setup jobs run the radio themselves */
+    return k != RD_JOB_CONVERT && k != RD_JOB_COVERS && k != RD_JOB_WIFI_SCAN && k != RD_JOB_WIFI_TEST;
 }
 
 static void run(const rd_job_t *j)
@@ -825,6 +861,8 @@ static void run(const rd_job_t *j)
     case RD_JOB_COVER: job_cover(j, r); break;
     case RD_JOB_UPDATE_CHECK: job_update_check(r); break;
     case RD_JOB_UPDATE: job_update(j, r); break;
+    case RD_JOB_WIFI_SCAN: job_wifi_scan(r); break;
+    case RD_JOB_WIFI_TEST: job_wifi_test(j, r); break;
     default: r->err = ABS_ERR_HTTP; break;
     }
     if (held && r->err == ABS_OK) {
@@ -868,6 +906,7 @@ static void net_task(void *arg)
             s_running = true;
             run(&j);
             s_running = false;
+            memset(j.wifi_pw, 0, sizeof(j.wifi_pw)); /* a Wi-Fi password doesn't linger on the stack */
         } else {
             rd_wifi_poll_idle();
         }
