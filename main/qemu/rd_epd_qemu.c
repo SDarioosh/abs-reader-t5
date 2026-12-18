@@ -88,6 +88,10 @@ void rd_qemu_dump_fb(const char *tag)
     static unsigned seq;
     static uint8_t *enc;
     const size_t total = RD_EPD_W / 2 * RD_EPD_H;
+    if (!rd_epd_ready()) {
+        printf("QEMU-FB none (%s): the screen isn't running\n", tag);
+        return;
+    }
     if (!enc) {
         enc = malloc(total + total / 64 + 16); /* worst case: one control byte per 128 */
         if (!enc) {

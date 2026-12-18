@@ -63,6 +63,8 @@ typedef struct {
  * framebuffers start white, so make the first update RD_EPD_CLEAN, or redraw what the
  * panel shows and call rd_epd_mark_shown() before partial updates. */
 esp_err_t rd_epd_init(i2c_master_bus_handle_t bus);
+/* rd_epd_init() succeeded. */
+bool rd_epd_ready(void);
 
 /* 90 or 270; kept in NVS ("rd"/"rot"). Takes effect for the next drawing; the caller
  * redraws everything. */

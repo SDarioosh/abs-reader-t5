@@ -27,6 +27,11 @@ extern "C" {
  * battery_pct < 0: unknown, not shown. */
 void ui_sleep_draw(const rd_cover_img_t *cover, const char *title, int battery_pct, bool charging);
 
+/* The screen left up when the reader can't start (app_main, before deep sleep): what
+ * happened in plain words, "Press BOOT to try again", and detail (may be NULL) in small
+ * text for whoever looks after the reader. Same framebuffer rules as above. */
+void ui_fault_draw(const char *message, const char *detail);
+
 #ifdef __cplusplus
 }
 #endif

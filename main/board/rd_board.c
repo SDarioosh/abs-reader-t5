@@ -268,8 +268,9 @@ esp_err_t t5_board_init(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    esp_err_t err = i2c_new_master_bus(&bus, &s_bus);
+    esp_err_t err = s_bus ? ESP_OK : i2c_new_master_bus(&bus, &s_bus);
     if (err != ESP_OK) {
+        s_bus = NULL;
         ESP_LOGE(TAG, "I2C bus: %s", esp_err_to_name(err));
         return err;
     }
@@ -283,24 +284,38 @@ esp_err_t t5_board_init(void)
         {T5_ADDR_CHARGER, &s_charger},
     };
     for (size_t i = 0; i < sizeof(devs) / sizeof(devs[0]); i++) {
+        if (*devs[i].h) {
+            continue; /* added by an earlier call */
+        }
         err = add_dev(devs[i].addr, devs[i].h);
         if (err != ESP_OK) {
             return err;
         }
     }
 
-    /* LoRa/GPS rail off: output register first, then make the pin an output. */
-    uint8_t v = 0;
-    if (reg_read(s_pca, PCA_OUT0, &v, 1) == ESP_OK) {
-        reg_write8(s_pca, PCA_OUT0, (uint8_t)(v & ~T5_PCA_P0_LORA_EN));
-    }
-    if (reg_read(s_pca, PCA_CFG0, &v, 1) == ESP_OK) {
-        err = reg_write8(s_pca, PCA_CFG0, (uint8_t)(v & ~T5_PCA_P0_LORA_EN));
-    } else {
-        err = ESP_ERR_NOT_FOUND;
+    /* LoRa/GPS rail off: output register first, then make the pin an output. The PCA9535 is
+     * the first chip asked anything: a bus glitch at power-on gets three tries, 200 ms apart,
+     * before the boot gives up (app_main then shows an error and sleeps, no reboot loop). */
+    for (int attempt = 1; attempt <= T5_BOARD_INIT_TRIES; attempt++) {
+        uint8_t v = 0;
+        if (reg_read(s_pca, PCA_OUT0, &v, 1) == ESP_OK) {
+            reg_write8(s_pca, PCA_OUT0, (uint8_t)(v & ~T5_PCA_P0_LORA_EN));
+        }
+        if (reg_read(s_pca, PCA_CFG0, &v, 1) == ESP_OK) {
+            err = reg_write8(s_pca, PCA_CFG0, (uint8_t)(v & ~T5_PCA_P0_LORA_EN));
+        } else {
+            err = ESP_ERR_NOT_FOUND;
+        }
+        if (err == ESP_OK) {
+            break;
+        }
+        ESP_LOGE(TAG, "PCA9535 not answering (try %d of %d): %s", attempt, T5_BOARD_INIT_TRIES,
+                 esp_err_to_name(err));
+        if (attempt < T5_BOARD_INIT_TRIES) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
     }
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "PCA9535 not answering: %s", esp_err_to_name(err));
         return err;
     }
     t5_board_log_i2c();

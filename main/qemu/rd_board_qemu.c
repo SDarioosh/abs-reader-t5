@@ -18,6 +18,7 @@
 #include "rd_board.h"
 #include "rd_epd.h"
 #include "rd_qemu.h"
+#include "rd_settings.h"
 #include "rd_time.h"
 #include "rd_touch.h"
 
@@ -48,8 +49,21 @@ bool t5_board_woke_from_sleep(void)
     return t5_board_wake_reason() != T5_WAKE_RESET;
 }
 
+/* Start-up faults for the scenarios (the console's `bootfault`, kept in NVS): "board" makes
+ * the next t5_board_init() fail once, "crash" makes every start-up abort until `bootfault
+ * off` (the reboot-loop guard in app_main stops it after three). */
 esp_err_t t5_board_init(void)
 {
+    const int fault = rd_settings_get_int("qfault", 0);
+    if (fault == RD_QEMU_FAULT_BOARD) {
+        rd_settings_set_int("qfault", 0);
+        ESP_LOGE(TAG, "emulator fault: the board chips don't answer");
+        return ESP_ERR_TIMEOUT;
+    }
+    if (fault == RD_QEMU_FAULT_CRASH) {
+        ESP_LOGE(TAG, "emulator fault: crash during start-up");
+        abort();
+    }
     ESP_LOGI(TAG, "emulator build: I2C chips, buttons, touch and front light are stubs");
     esp_log_level_set("jpeg", ESP_LOG_DEBUG); /* which decoder each cover took */
     return ESP_OK;

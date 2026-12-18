@@ -28,6 +28,10 @@ void rd_qemu_dump_fb(const char *tag);
 /* The battery the stub reports from now on (the console's `batt <percent> [charging]`). */
 void rd_qemu_set_battery(int percent, bool charging);
 
+/* Start-up faults for the next boot (the console's `bootfault board|crash|off`). */
+#define RD_QEMU_FAULT_BOARD 1
+#define RD_QEMU_FAULT_CRASH 2
+
 #ifdef __cplusplus
 }
 #endif

@@ -61,3 +61,17 @@ void ui_sleep_draw(const rd_cover_img_t *cover, const char *title, int battery_p
         gfx_text(f, (W - lw) / 2, base, line, GFX_INK);
     }
 }
+
+void ui_fault_draw(const char *message, const char *detail)
+{
+    const EpdFont *big = &FONT_BIG, *text = &FONT_TEXT;
+    const int lines = gfx_wrap(big, MARGIN, 300, W - 2 * MARGIN, message, GFX_INK, 0, 4);
+    int y = 300 + ((lines < 4 ? lines : 4) - 1) * gfx_line(big);
+    const char *hint = "Press BOOT to try again.";
+    y += 30;
+    gfx_text(text, MARGIN, y, hint, GFX_INK);
+    if (detail && *detail) {
+        gfx_hline(MARGIN, y + 40, W - 2 * MARGIN, 0x00);
+        gfx_wrap(text, MARGIN, y + 90, W - 2 * MARGIN, detail, GFX_INK, 0, 4);
+    }
+}

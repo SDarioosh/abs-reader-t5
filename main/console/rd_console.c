@@ -224,6 +224,19 @@ static int cmd_rm(int argc, char **argv)
     return rc == 0 ? 0 : 1;
 }
 
+static int cmd_mv(int argc, char **argv)
+{
+    if (argc < 3 || !under_card(argv[1]) || !under_card(argv[2])) {
+        printf("usage: mv <from> <to> (both under " RD_SD_MOUNT "/; <to> must not exist)\n");
+        return 1;
+    }
+    rd_app_files_lock();
+    const int rc = rename(argv[1], argv[2]);
+    rd_app_files_unlock();
+    printf("%s\n", rc == 0 ? "moved" : "failed");
+    return rc == 0 ? 0 : 1;
+}
+
 static int cmd_sd(int argc, char **argv)
 {
     (void)argc;
@@ -283,6 +296,21 @@ static int cmd_batt(int argc, char **argv)
            err == ESP_OK ? "" : " (read error)");
     return 0;
 }
+
+#if CONFIG_RD_TARGET_QEMU
+static int cmd_bootfault(int argc, char **argv)
+{
+    const char *m = argc >= 2 ? argv[1] : "";
+    const int v = strcmp(m, "board") == 0 ? RD_QEMU_FAULT_BOARD : strcmp(m, "crash") == 0 ? RD_QEMU_FAULT_CRASH : 0;
+    if (v == 0 && strcmp(m, "off") != 0) {
+        printf("usage: bootfault board|crash|off\n");
+        return 1;
+    }
+    rd_settings_set_int("qfault", v);
+    printf("bootfault %s (from the next start-up)\n", m);
+    return 0;
+}
+#endif
 
 static int cmd_light(int argc, char **argv)
 {
@@ -370,9 +398,13 @@ void rd_console_start(void)
     reg("sync", "Sync positions now (the open book, or every downloaded book)", cmd_sync);
     reg("ls", "ls [path]: list a folder (default: the books folder)", cmd_ls);
     reg("rm", "rm <path>: delete a file or folder on the card", cmd_rm);
+    reg("mv", "mv <from> <to>: rename a file on the card", cmd_mv);
     reg("sd", "SD card state and free space", cmd_sd);
     reg("settings", "Config, account (no secrets), preferences and text settings", cmd_settings);
     reg("batt", "Battery gauge (emulator: batt <percent> [charging] sets it)", cmd_batt);
+#if CONFIG_RD_TARGET_QEMU
+    reg("bootfault", "Emulator: board|crash|off, a start-up fault from the next boot", cmd_bootfault);
+#endif
     reg("light", "light [0-100]: front light level", cmd_light);
     reg("sleep", "Deep sleep now (BOOT wakes)", cmd_sleep);
     reg("heap", "Free heap (internal, PSRAM) and the tasks' stack high-water marks", cmd_heap);

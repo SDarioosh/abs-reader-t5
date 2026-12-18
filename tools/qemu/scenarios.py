@@ -644,6 +644,107 @@ class Scenarios(walk.Walk):
         self.proxy.clear()
         return self.log_since(m, r"toast: Signed out")[-1].split("toast: ")[1]
 
+    def sc_battery(self):
+        """Low battery: "Charge" in the header and one toast; empty: the reader sleeps."""
+        e = self.e
+        self.home()
+        m = e.mark()
+        e.cmd("batt 12")
+        e.wait_for(r"toast: Battery low \(12%\)", 90, since=m)
+        e.settle(2)
+        self.shot("low")
+        time.sleep(65)  # the next check: no second toast
+        self.check(len(self.log_since(m, r"toast: Battery low")) == 1, "the low-battery toast came twice")
+        e.cmd("batt 4")
+        e.wait_for(r"QEMU-DEEP-SLEEP", 200, since=m)
+        fr = next(f for f in reversed(e.frames) if f["tag"] == "sleep")
+        self.shot("empty", fr)
+        e.cmd("batt 80")
+        time.sleep(1)
+        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        return "low toast once, slept at 4%"
+
+    def sc_sleep_with_download_queued(self):
+        """BOOT held in the library with a download running: it stops before Wi-Fi goes."""
+        e = self.e
+        item = self.ids["Zz Filler 03"]
+        self.home()
+        self.open_detail("Zz Filler 03")
+        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=8, count=1)
+        self.tap(walk.BOTTOM, quiet=1)
+        self.e.cmd("button boot")  # back to the library, the download still running
+        time.sleep(2)
+        m = e.mark()
+        e.cmd("button boot long")
+        e.wait_for(r"QEMU-DEEP-SLEEP", 120, since=m)
+        rule.count = 0
+        lines = " ".join(e.lines[m:])
+        self.check("cancel" in lines.lower(), "no cancel before sleep")
+        wifi_off = [i for i, x in enumerate(e.lines[m:]) if re.search(r"wifi.*: off|eth.*off", x)]
+        m2 = e.mark()
+        self.act("reboot", wait=r"(library: items|reader: opened)", timeout=180, quiet=5)
+        e.cmd(f"ls /sdcard/abs-reader/books/{item}")
+        time.sleep(2)
+        listing = " ".join(e.lines[m2:])
+        self.check(".part" not in listing, "a .part file was left on the card")
+        return f"cancelled before sleep; {'Wi-Fi off logged' if wifi_off else 'no Wi-Fi line'}"
+
+    def sc_config_tmp(self):
+        """Only config.json.tmp on the card (a rewrite cut off): it is put back and used."""
+        e = self.e
+        cfg = "/sdcard/abs-reader/config.json"
+        self.act(f"mv {cfg} {cfg}.tmp", frame=False, quiet=1)
+        m = e.mark()
+        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        self.check(self.log_since(m, r"using config.json.tmp"), "config.json.tmp not used")
+        e.cmd("ls /sdcard/abs-reader")
+        time.sleep(2)
+        listing = " ".join(e.lines[m:])
+        self.check("config.json.tmp" not in listing.split("using config.json.tmp")[-1],
+                   "config.json.tmp still there")
+        return "config.json restored from config.json.tmp"
+
+    def sc_config_missing(self):
+        """No config.json: the setup screen still offers the books already on the card."""
+        e = self.e
+        cfg = "/sdcard/abs-reader/config.json"
+        self.act(f"mv {cfg} {cfg}.bak", frame=False, quiet=1)
+        m = e.mark()
+        self.act("reboot", wait=r"config", timeout=180, quiet=5)
+        e.settle(3)
+        self.shot("setup")
+        self.tap((270, 914), wait=r"book\(s\) on the card", timeout=60)
+        self.shot("downloaded")
+        n = self.log_since(m, r"book\(s\) on the card")[-1]
+        self.act(f"mv {cfg}.bak {cfg}", frame=False, quiet=1)
+        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        return n.split("library: ")[-1]
+
+    def sc_boot_fault(self):
+        """The board chips don't answer at start-up: an error screen and sleep, no reboot
+        loop; BOOT (reboot) starts normally."""
+        e = self.e
+        self.act("bootfault board", frame=False, quiet=1)
+        m = e.mark()
+        e.cmd("reboot")
+        e.wait_for(r"QEMU-DEEP-SLEEP", 120, since=m)
+        e.settle(2)
+        fr = next(f for f in reversed(e.frames) if f["tag"] == "sleep")
+        self.shot("board", fr)
+        self.check(self.log_since(m, r"can't start: Board chips"), "no start-up error")
+        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        # a crash on every start-up: stopped after three, asleep instead of looping
+        self.act("bootfault crash", frame=False, quiet=1)
+        m = e.mark()
+        e.cmd("reboot")
+        e.wait_for(r"QEMU-DEEP-SLEEP", 240, since=m)
+        crashes = len(self.log_since(m, r"emulator fault: crash"))
+        self.check(crashes == 3, f"{crashes} crashes before it stopped")
+        self.check(self.log_since(m, r"can't start: It stopped 3 times"), "no crash-loop stop")
+        self.act("bootfault off", frame=False, quiet=1)
+        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        return "error screen for the board; crash loop stopped after 3"
+
     # ---- running ----
 
     def run(self, only=None):
@@ -665,6 +766,11 @@ class Scenarios(walk.Walk):
             "sleep_cycles",
             "sleep_during_download",
             "delete_last_then_sleep",
+            "battery",
+            "sleep_with_download_queued",
+            "config_tmp",
+            "config_missing",
+            "boot_fault",
             "token_dead",
         ]
         for n in names:

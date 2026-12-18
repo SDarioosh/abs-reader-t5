@@ -96,6 +96,11 @@ void rd_epd_touch_to_screen(int px, int py, int *x, int *y)
     }
 }
 
+bool rd_epd_ready(void)
+{
+    return s_ready;
+}
+
 uint8_t *rd_epd_fb(void)
 {
     return epd_hl_get_framebuffer(&s_hl);

@@ -40,7 +40,10 @@ typedef void (*t5_button_cb_t)(t5_button_t button, t5_press_t press, void *ctx);
 
 /* Bus, backlight off, LoRa/GPS rail off, SD and LoRa chip selects high, automatic light
  * sleep on. Call first. Also undoes what deep sleep left on
- * the pins (the BOOT pad as an RTC pin, the backlight pin held low). */
+ * the pins (the BOOT pad as an RTC pin, the backlight pin held low). The port expander gets
+ * T5_BOARD_INIT_TRIES tries before an error is returned; t5_board_i2c() is still valid then
+ * when the bus itself came up. */
+#define T5_BOARD_INIT_TRIES 3
 esp_err_t t5_board_init(void);
 i2c_master_bus_handle_t t5_board_i2c(void);
 

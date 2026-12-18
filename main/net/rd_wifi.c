@@ -73,6 +73,15 @@ static void on_time_sync(struct timeval *tv)
     ESP_LOGI(TAG, "SNTP: clock set");
 }
 
+/* A failure here leaves Wi-Fi off for this boot (rd_wifi_acquire says why) instead of
+ * aborting: the books already on the card can still be read. */
+static void init_failed(const char *step, esp_err_t err)
+{
+    snprintf(s_err, sizeof(s_err), "Wi-Fi didn't start (%s: %s); restart the reader to try again",
+             step, esp_err_to_name(err));
+    ESP_LOGE(TAG, "%s", s_err);
+}
+
 void rd_wifi_init(void)
 {
     if (s_inited) {
@@ -80,14 +89,23 @@ void rd_wifi_init(void)
     }
     s_lock = xSemaphoreCreateRecursiveMutex();
     s_ev = xEventGroupCreate();
-    ESP_ERROR_CHECK(esp_netif_init());
-    esp_err_t err = esp_event_loop_create_default();
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK) {
+        init_failed("netif", err);
+        return;
+    }
+    err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_ERROR_CHECK(err);
+        init_failed("event loop", err);
+        return;
     }
     s_netif = esp_netif_create_default_wifi_sta();
     const wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK) {
+        init_failed("driver", err);
+        return;
+    }
     /* Credentials come from config.json every boot; nothing to keep in flash. */
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
@@ -163,7 +181,9 @@ static void start_sntp(void)
 bool rd_wifi_acquire(int timeout_ms)
 {
     if (!s_inited) {
-        snprintf(s_err, sizeof(s_err), "Wi-Fi not initialised");
+        if (!s_err[0]) {
+            snprintf(s_err, sizeof(s_err), "Wi-Fi not initialised");
+        }
         return false;
     }
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
