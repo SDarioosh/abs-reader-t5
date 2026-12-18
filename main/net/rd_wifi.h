@@ -18,7 +18,9 @@
 extern "C" {
 #endif
 
-#define RD_WIFI_IDLE_MS 30000
+/* 15 s keeps back-to-back jobs (library, then a book, then its download) on one
+ * connection without leaving the radio up long after the last one. */
+#define RD_WIFI_IDLE_MS 15000
 
 typedef enum {
     RD_WIFI_OFF,

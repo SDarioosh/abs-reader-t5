@@ -24,9 +24,10 @@ static const char *TAG = "board";
 /* Both buttons are polled: the side button sits on the PCA9535, whose INT line epdiy owns
  * (GPIO38), and BOOT costs nothing extra in the same loop (no I2C). Every poll is a wake from
  * light sleep and, for the side button, an I2C read, so this is the T5's main idle cost:
- * 50 ms is 20 wakes a second instead of 50. A quick human press lasts 80-100 ms or more, so it
- * still spans at least one poll; the 1 s long press is timed to within 50 ms. */
-#define BUTTON_POLL_MS 50
+ * 100 ms is 10 wakes a second (it was 50 at 20 ms, then 20 at 50 ms). A quick human press
+ * lasts 80-100 ms or more, so it still spans a poll (any down sample counts as a press); the
+ * 1 s long press is timed to within 100 ms. */
+#define BUTTON_POLL_MS 100
 /* USB power (BQ25896 power good) is checked this often; while it is there the T5 stays out
  * of light sleep so the USB Serial/JTAG console keeps working. */
 #define USB_CHECK_MS 1000

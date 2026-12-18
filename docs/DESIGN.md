@@ -108,7 +108,7 @@ tests:
 - reaching the last page offers "Mark as finished" (`isFinished:true`).
 
 Wi-Fi is switched on only for server work (list, download, sync) and off again after
-30 s idle, so reading stays on battery like the PDA.
+15 s idle, so reading stays on battery like the PDA.
 
 ## Tokens and credentials
 

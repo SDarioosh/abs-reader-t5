@@ -262,7 +262,7 @@ web reader opens at the same place. The device's clock is corrected from the ser
 `Date` header so "newer" means the same thing on both sides. *Mark unread* deletes the
 server's record, so the book is unread everywhere.
 
-Wi-Fi is only on while something needs the server and goes off 30 s later.
+Wi-Fi is only on while something needs the server and goes off 15 s later.
 
 ## Formats
 
