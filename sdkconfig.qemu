@@ -29,3 +29,10 @@ CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
 # DIO reads correctly.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=n
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+
+# Updates: the emulator's test server is plain http (device builds take https only). No
+# rollback here: the bootloader's own flash writes (ROM erase) hang in this QEMU, and
+# rollback needs them (marking a new image on trial, then good or bad). run.sh flash writes
+# the otadata entry the bootloader would write on a first start. Rollback is tested on the T5.
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n

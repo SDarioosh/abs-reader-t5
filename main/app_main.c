@@ -20,6 +20,7 @@
 #include "gfx.h"
 #include "rd_epd.h"
 #include "rd_net.h"
+#include "rd_ota.h"
 #include "rd_settings.h"
 #include "rd_time.h"
 #include "rd_touch.h"
@@ -147,5 +148,6 @@ void app_main(void)
 #if CONFIG_RD_TARGET_QEMU
     rd_console_start(); /* the emulator is driven through it; on the reader, config.json "console": true */
 #endif
+    rd_ota_confirm(); /* started: an update that got this far is kept (no rollback) */
     s_boot_mark = 0; /* started: a crash from here on isn't a start-up crash */
 }

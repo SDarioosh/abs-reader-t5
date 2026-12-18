@@ -14,4 +14,15 @@ config RD_TARGET_QEMU
         the same /sdcard path; deep sleep stops instead of sleeping. Never enable this for
         the real device: sdkconfig.qemu sets it, the normal build leaves it off.
 
+config RD_UPDATE_URL
+    string "Where Status > Update gets new firmware"
+    default "https://github.com/SDarioosh/abs-reader-t5/releases/latest/download/abs_reader_t5.bin"
+    help
+        The firmware image Status > Update checks and installs when config.json has no
+        "update_url": by default the abs_reader_t5.bin of the repository's latest GitHub
+        release (.github/workflows/release.yml attaches it to every v* tag). GitHub answers
+        with a redirect to its file server, which the update follows. Checked against the
+        certificate bundle, never ca.pem (ca.pem is for the ABS server). Empty: no default,
+        updates need "update_url".
+
 endmenu

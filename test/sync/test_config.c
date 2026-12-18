@@ -53,6 +53,7 @@ static void minimal_and_single_wifi_object(void)
     CHECK(c.keep_password);
     CHECK_EQ_INT(c.nheaders, 0);
     CHECK_EQ_STR(c.timezone, "");
+    CHECK_EQ_STR(c.update_url, ""); /* no updates unless asked for */
 
     /* Without "keep_password" the password stays (a lost session signs in again by itself). */
     const char *k = "{\"wifi\": {\"ssid\": \"Solo\"}, \"server\": \"s\", \"username\": \"u\", \"password\": \"p\"}";
@@ -69,6 +70,15 @@ static void minimal_and_single_wifi_object(void)
     const char *bad = "{\"wifi\": {\"ssid\": \"S\"}, \"server\": \"s\", \"username\": \"u\", \"console\": \"yes\"}";
     CHECK_EQ_INT(rd_config_parse(bad, &c, err, sizeof(err)), -1);
     CHECK_CONTAINS(err, "\"console\" must be true or false");
+
+    /* "update_url": where Status > Update looks; blank counts as absent */
+    const char *up = "{\"wifi\": {\"ssid\": \"S\"}, \"server\": \"s\", \"username\": \"u\","
+                     " \"update_url\": \"https://files.example.com/abs-reader.bin\"}";
+    CHECK_EQ_INT(rd_config_parse(up, &c, err, sizeof(err)), 0);
+    CHECK_EQ_STR(c.update_url, "https://files.example.com/abs-reader.bin");
+    const char *blank = "{\"wifi\": {\"ssid\": \"S\"}, \"server\": \"s\", \"username\": \"u\", \"update_url\": \" \"}";
+    CHECK_EQ_INT(rd_config_parse(blank, &c, err, sizeof(err)), 0);
+    CHECK_EQ_STR(c.update_url, "");
 }
 
 static void expect_error(const char *json, const char *needle)
@@ -101,6 +111,10 @@ static void reports_errors(void)
                  "too long");
     expect_error("{\"wifi\": [{\"ssid\": \"a\"}], \"server\": \"s\", \"username\": \"u\","
                  " \"headers\": {\"A\":\"1\",\"B\":\"2\",\"C\":\"3\",\"D\":\"4\",\"E\":\"5\"}}", "at most 4");
+    expect_error("{\"wifi\": [{\"ssid\": \"a\"}], \"server\": \"s\", \"username\": \"u\","
+                 " \"update_url\": \"files.example.com/fw.bin\"}", "\"update_url\" must start with https://");
+    expect_error("{\"wifi\": [{\"ssid\": \"a\"}], \"server\": \"s\", \"username\": \"u\", \"update_url\": 1}",
+                 "\"update_url\" must be a string");
     rd_config_t c;
     CHECK_EQ_INT(rd_config_parse(NULL, &c, NULL, 0), -1); /* no err buffer is fine */
 }

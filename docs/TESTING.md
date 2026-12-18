@@ -194,3 +194,10 @@ the tasks' stack high-water marks) for the leak check.
 | `sleep_during_download` | sleep while a download runs: no `.part` left |
 | `delete_last_then_sleep` | the last read book deleted: the Asleep screen falls back to text |
 | `token_dead` | tokens revoked (refresh rejected): signed out with a message |
+| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
+
+The update scenario can't test the rollback of a build that fails its first start: the
+bootloader's flash writes hang in Espressif's QEMU, so the emulator build turns rollback off
+and `run.sh` writes the OTA data itself. Test that on a real T5: flash build A over USB, then
+update to a build B that crashes in `app_main` before `rd_ota_confirm()`; after the crash the
+reader should be back on A and Status should show A's version.

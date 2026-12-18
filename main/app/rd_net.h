@@ -30,6 +30,9 @@ typedef enum {
                            if one is missing; stops early after rd_net_covers_abandon() */
     RD_JOB_COVER,       /* one book's big cover (id): the book screen's image, the Asleep image
                            when the book is on the card, the thumbnail if missing; count = 1 */
+    RD_JOB_UPDATE_CHECK, /* read the image at config.json "update_url": detail = its version,
+                            changed = it isn't the running build (rd_ota.h) */
+    RD_JOB_UPDATE,      /* install that image (id = the version checked); ok = restart to run it */
     RD_JOB_COUNT
 } rd_job_kind_t;
 
@@ -58,7 +61,8 @@ typedef struct {
     uint32_t tag;         /* the job's tag */
     abs_library_t *libs;  /* LIBRARIES (count) */
     abs_item_t *items;    /* ITEMS (count of total) */
-    bool changed;         /* PULL / SYNC_BOOK: the server has another, newer position */
+    bool changed;         /* PULL / SYNC_BOOK: the server has another, newer position;
+                           * UPDATE_CHECK: the image isn't the running build */
     rd_progress_t remote; /* ... merged record to jump to (its locator is empty) */
 } rd_job_result_t;
 

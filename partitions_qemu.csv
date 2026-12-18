@@ -1,7 +1,10 @@
 # Name,     Type, SubType,  Offset,    Size,  Flags
-# Emulator build only (sdkconfig.qemu): the 16 MB flash with a smaller app slot and the
+# Emulator build only (sdkconfig.qemu): the 16 MB flash with two smaller app slots and the
 # "sdcard" FAT partition that stands in for the microSD card (main/qemu/rd_sd_qemu.c).
+# tools/qemu/run.sh writes the card image at the sdcard offset: keep the two in step.
 nvs,        data, nvs,      0x9000,    0x6000,
-phy_init,   data, phy,      0xf000,    0x1000,
-factory,    app,  factory,  0x10000,   0x5F0000,
-sdcard,     data, fat,      0x600000,  0xA00000,
+otadata,    data, ota,      0xf000,    0x2000,
+phy_init,   data, phy,      0x11000,   0x1000,
+ota_0,      app,  ota_0,    0x20000,   0x3E0000,
+ota_1,      app,  ota_1,    0x400000,  0x3E0000,
+sdcard,     data, fat,      0x7E0000,  0x820000,

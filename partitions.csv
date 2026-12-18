@@ -1,6 +1,11 @@
 # Name,     Type, SubType,  Offset,    Size,  Flags
 # 16 MB flash. nvs: tokens, reader settings, clock offset, rotation. Books and their caches
-# live on the microSD card, never in flash.
+# live on the microSD card, never in flash. Two app slots for updates over Wi-Fi (README
+# "Updates"): an update goes to the slot that isn't running, and otadata says which to boot.
+# nvs keeps its offset and size from the one-slot table, so changing tables over USB keeps
+# the sign-in and the reader's settings.
 nvs,        data, nvs,      0x9000,    0x6000,
-phy_init,   data, phy,      0xf000,    0x1000,
-factory,    app,  factory,  0x10000,   8M,
+otadata,    data, ota,      0xf000,    0x2000,
+phy_init,   data, phy,      0x11000,   0x1000,
+ota_0,      app,  ota_0,    0x20000,   7M,
+ota_1,      app,  ota_1,    0x720000,  7M,

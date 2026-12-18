@@ -56,8 +56,16 @@ void rd_app_init(void)
     s_last_input_ms = esp_timer_get_time() / 1000;
 }
 
+/* Ticks and progress come again soon: they leave the last places in the queue to the events
+ * that don't (a job's result, a button), so a slow UI (the panel busy, or the flash busy
+ * writing an update) drops a progress step, never a result. */
+#define QUEUE_KEEP_FREE 6
+
 bool rd_app_post(const rd_ev_t *ev)
 {
+    if ((ev->type == RD_EV_TICK || ev->type == RD_EV_PROGRESS) && uxQueueSpacesAvailable(s_q) <= QUEUE_KEEP_FREE) {
+        return false; /* the next one says the same, newer */
+    }
     if (xQueueSend(s_q, ev, 0) != pdTRUE) {
         ESP_LOGW(TAG, "event queue full: event %d dropped", ev->type);
         return false;

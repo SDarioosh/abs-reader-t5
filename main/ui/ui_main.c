@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -335,6 +336,15 @@ static void on_job(rd_job_result_t *r)
             ui_toast("Signed out: put the password back in config.json");
         }
     }
+    if (r->kind == RD_JOB_UPDATE) {
+        if (r->err == ABS_OK) {
+            ui_restart_after_update(r->detail); /* doesn't return */
+        } else if (r->err == ABS_ERR_CANCELLED) {
+            ui_toast("Update stopped: this firmware stays");
+        } else {
+            ui_toast("Update failed: %s", r->detail[0] ? r->detail : abs_err_str((abs_err_t)r->err));
+        }
+    }
     if (r->kind == RD_JOB_SIGN_IN && !ui_in_stack(&ui_setup_screen)) {
         if (r->err == ABS_OK) {
             ui_toast("Signed in");
@@ -596,6 +606,25 @@ static void sleep_now(const char *note)
     rd_wifi_stop();
     rd_touch_sleep();
     t5_board_deep_sleep(0);
+}
+
+void ui_restart_after_update(const char *version)
+{
+    ESP_LOGI(TAG, "restarting into %s", version);
+    ui_text_settings_flush();
+    if (ui_reader_is_open()) {
+        rd_app_book_save(true);
+    }
+    char note[96];
+    snprintf(note, sizeof(note), "Updated to %s. Restarting\xe2\x80\xa6", version);
+    draw_asleep("", note);
+    rd_epd_update(RD_EPD_CLEAN);
+    rd_net_drop_queued();
+    wait_for_net_idle();
+    rd_wifi_stop();
+    /* The new firmware runs on trial: if it doesn't get through start-up, the next reset
+     * brings this one back (rd_ota.h). */
+    esp_restart();
 }
 
 /* ---- the task ---- */

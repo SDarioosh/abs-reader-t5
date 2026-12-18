@@ -55,6 +55,11 @@ bool rd_http_esp_custom_ca(void)
     return s_ca_pem != NULL;
 }
 
+const char *rd_http_esp_ca_pem(void)
+{
+    return s_ca_pem;
+}
+
 static esp_err_t on_event(esp_http_client_event_t *e)
 {
     rd_http_resp_t *resp = e->user_data;

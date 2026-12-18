@@ -13,13 +13,17 @@ Scenarios run in order in one emulator session (later ones use books the earlier
 downloaded); --only runs a subset by name, which may then skip what it depends on.
 Exits non-zero when a scenario fails. Screens go to --out as <scenario>-<what>.png.
 """
+import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -27,6 +31,7 @@ import walk  # noqa: E402
 from faultproxy import FaultProxy  # noqa: E402
 
 PROXY_PORT = int(os.environ.get("PROXY_PORT", "13379"))
+UPDATE_PORT = int(os.environ.get("UPDATE_PORT", "13380"))
 EDGE = "Caf\u00e9 \u00dcnicode & \u65e5\u672c\u8a9e \u2014 Edge Book \U0001F600"
 LONG = ("The Extraordinarily Long and Winding Title of a Book Whose Name Does Not Fit on Any "
         "Line of This Small Screen, Volume Two")
@@ -44,6 +49,8 @@ STAY = (385, 560)
 MENU_GOTO, MENU_CLOSE = (270, 244), (270, 564)
 GOTO_BAR_Y, GO = 455, (270, 913)
 DELETE = (401, 913)
+UPDATE = (401, 916)  # Status: third row, second button
+DIALOG_FIRST_X = 155  # a two-button dialog's first button ("Install"); its y is in the log
 
 
 def row_xy(i):
@@ -60,6 +67,9 @@ class Scenarios(walk.Walk):
         super().__init__(out, work, port)
         self.proxy = None
         self.failed = []
+        self.updates = None  # the update server's folder (update_url's file)
+        self.update_srv = None
+        self.update_slow = 0
 
     # ---- set-up ----
 
@@ -114,6 +124,7 @@ class Scenarios(walk.Walk):
         with open(cfg_path) as f:
             cfg = json.load(f)
         cfg["server"] = f"http://10.0.2.2:{PROXY_PORT}"
+        cfg["update_url"] = f"http://10.0.2.2:{UPDATE_PORT}/latest/download/abs-reader.bin"  # sc_update: redirects, as GitHub does
         cfg["an_unknown_field"] = {"ignored": [1, 2, 3]}  # extra fields must not matter
         with open(cfg_path, "w") as f:
             json.dump(cfg, f, indent=1)
@@ -797,6 +808,126 @@ class Scenarios(walk.Walk):
         self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
         return "error screen for the board; crash loop stopped after 3"
 
+    def update_server(self):
+        """A plain http server for update_url: serves whatever is in self.updates."""
+        if self.update_srv:
+            return
+        self.updates = os.path.join(self.work, "updates")
+        shutil.rmtree(self.updates, ignore_errors=True)
+        os.makedirs(self.updates)
+
+        srv = self
+
+        class Quiet(SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                # /latest/download/X answers 302 to /X, as GitHub's latest-release links do
+                if self.path.startswith("/latest/download/"):
+                    self.send_response(302)
+                    self.send_header("Location", f"http://{self.headers['Host']}/" + self.path.rsplit("/", 1)[1])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                super().do_GET()
+
+            def copyfile(self, src, dst):
+                # self.update_slow: seconds between 32 KB pieces (time to press Stop)
+                while True:
+                    buf = src.read(32768)
+                    if not buf:
+                        break
+                    dst.write(buf)
+                    if srv.update_slow:
+                        time.sleep(srv.update_slow)
+
+        handler = functools.partial(Quiet, directory=self.updates)
+        self.update_srv = ThreadingHTTPServer(("0.0.0.0", UPDATE_PORT), handler)
+        threading.Thread(target=self.update_srv.serve_forever, daemon=True).start()
+
+    def serve_image(self, version=None, damage=False):
+        """update_url's file: this build as it is (version None), or a copy that says it is
+        `version` (tools/qemu/ota_image.py), damaged if asked."""
+        dst = os.path.join(self.updates, "abs-reader.bin")
+        src = os.path.join(walk.ROOT, "build-qemu", "abs_reader_t5.bin")
+        if version is None:
+            shutil.copyfile(src, dst)
+            return
+        args = [sys.executable, "-I", os.path.join(HERE, "ota_image.py"), src, dst, version]
+        walk.sh(*args, *(["--damage"] if damage else []))
+
+    def press_update(self, wait):
+        """Status > Update; waits for the check's result (a regex on the log)."""
+        e = self.e
+        self.act("screen status", quiet=2, frame=False)
+        m = e.mark()
+        e.cmd(f"tap {UPDATE[0]} {UPDATE[1]}")
+        e.wait_for(wait, 120, since=m)
+        e.settle(2, 60)
+        return m
+
+    def install(self, m):
+        """The "Install update?" dialog is up (since mark m): press Install."""
+        y = int(self.e.wait_for(r'dialog "Install update\?": buttons at y (\d+)', 30, since=m).group(1))
+        self.poke((DIALOG_FIRST_X, y), wait_s=1)
+
+    def sc_update(self):
+        """Updates over Wi-Fi: a missing file, the same build, a damaged image (refused, no
+        restart), one stopped halfway (the running firmware stays) and a good one (installed,
+        restarts into it). The rollback of a bad first start needs the T5 (sdkconfig.qemu)."""
+        e = self.e
+        self.update_server()
+        running = re.findall(r"App version:\s+(\S+)", " ".join(e.lines))[-1]
+
+        # no file at update_url
+        m = self.press_update(r"toast: Update check failed")
+        msg = self.log_since(m, r"toast: Update check failed")[-1].split("toast: ")[1]
+        self.check("HTTP 404" in msg, f"404 not reported: {msg}")
+
+        # the very build that runs
+        self.serve_image()
+        self.press_update(r"toast: Up to date")
+        self.shot("up-to-date")
+
+        # damaged: the header reads, the check at the end fails, nothing restarts
+        self.serve_image("0.9.1-damaged", damage=True)
+        m = self.press_update(r"the update has 0\.9\.1-damaged")
+        self.shot("ask")
+        self.install(m)
+        e.wait_for(r"toast: Update failed", 400, since=m)
+        msg = self.log_since(m, r"toast: Update failed")[-1].split("toast: ")[1]
+        self.check("damaged" in msg, f"damaged image not reported: {msg}")
+        self.check(not self.log_since(m, r"restarting into"), "restarted after a damaged image")
+        self.shot("damaged")
+
+        # stopped halfway: Stop update, the running firmware stays
+        self.serve_image("0.9.2-test")
+        m = self.press_update(r"the update has 0\.9\.2-test")
+        self.update_slow = 1.0                            # about two minutes for the image
+        self.install(m)
+        e.wait_for(r"ota: installing 0\.9\.2-test", 60, since=m)
+        time.sleep(5)
+        self.poke(UPDATE, wait_s=1)                       # now "Stop update"
+        e.wait_for(r"update 0\.9\.2-test: stop asked", 120, since=m)
+        e.wait_for(r"toast: Update stopped", 120, since=m)
+        self.update_slow = 0
+        self.check(not self.log_since(m, r"restarting into"), "restarted after a stop")
+        e.settle(3, 60)
+        self.shot("stopped")
+
+        # good: installed, restarts into it
+        m = self.press_update(r"the update has 0\.9\.2-test")
+        self.install(m)
+        e.wait_for(r"restarting into 0\.9\.2-test", 400, since=m)
+        e.wait_for(r"App version:\s+0\.9\.2-test", 180, since=m)
+        e.wait_for(r"Loaded app from partition at offset 0x400000", 10, since=m)
+        e.wait_for(r"library: items|reader: opened", 180, since=m)
+        e.settle(3, 60)
+        self.act("screen status", quiet=2)
+        self.shot("updated")
+        return f"{running} -> 0.9.2-test (slot ota_1); 404 and same build told; damaged refused; stop kept {running}"
+
     # ---- running ----
 
     def run(self, only=None):
@@ -825,6 +956,7 @@ class Scenarios(walk.Walk):
             "config_missing",
             "boot_fault",
             "token_dead",
+            "update",
         ]
         for n in names:
             if only and n not in only and n != "down_at_boot":
@@ -852,6 +984,8 @@ class Scenarios(walk.Walk):
     def teardown(self, keep):
         if self.proxy:
             self.proxy.stop()
+        if self.update_srv:
+            self.update_srv.shutdown()
         super().teardown(keep)
 
 

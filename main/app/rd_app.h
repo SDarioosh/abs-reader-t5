@@ -23,8 +23,6 @@
 extern "C" {
 #endif
 
-#define RD_FW_VERSION "0.1.0"
-
 typedef enum {
     RD_EV_GESTURE,  /* gesture (gesture_kind_t), x, y */
     RD_EV_BUTTON,   /* arg: (t5_button_t << 1) | long */

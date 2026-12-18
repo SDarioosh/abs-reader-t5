@@ -9,7 +9,8 @@
  *   "headers": {"CF-Access-Client-Id": "..."},             optional, max 4
  *   "timezone": "EST5EDT,M3.2.0,M11.1.0",                  optional POSIX TZ for the clock
  *   "library": "Books",                                    optional default library name
- *   "console": false                                       optional: true starts the USB console
+ *   "console": false,                                      optional: true starts the USB console
+ *   "update_url": "https://host/abs-reader.bin"            optional: where Status > Update looks
  * }
  * Pure (cJSON); host-tested. */
 #pragma once
@@ -42,6 +43,7 @@ typedef struct {
     char timezone[64];
     char library[96];
     bool console; /* the USB serial console (commands that drive the reader): off unless true */
+    char update_url[256]; /* firmware image for Status > Update; "" = the latest GitHub release */
 } rd_config_t;
 
 /* Parse config JSON text. Returns 0, or -1 with a one-line reason in err (shown on the

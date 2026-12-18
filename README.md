@@ -52,6 +52,7 @@ screen.
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
 | `library` | optional name of the library to open first (else the first book library). If it is gone, the reader says which library it shows instead. |
+| `update_url` | optional https address of a firmware image (`build/abs_reader_t5.bin`) for **Status > Update**, in place of the latest GitHub release. See [Updates](#updates). |
 | `console` | optional, default `false`: `true` starts the USB serial console (`abs>`), whose commands can drive the whole reader and read the card. Turn it on for testing; leave it off on a reader you give away. The emulator always has it. |
 
 3. Optional: **`/abs-reader/ca.pem`**, a PEM CA certificate, if your server uses a
@@ -112,6 +113,29 @@ idf.py -p <PORT> flash monitor
 A board that doesn't show up as a serial port: hold **BOOT**, tap **RST**, release BOOT
 (download mode), then flash again.
 
+## Updates
+
+After the first USB flash, the reader updates itself over Wi-Fi from this repository's
+latest GitHub release: **Status > Update** reads the release's version, asks before it
+installs, and *Stop update* during the download keeps the running firmware. The new build
+goes into the second app slot and the reader restarts into it. If it fails before it
+finishes starting, the bootloader goes back to the previous build by itself.
+
+To publish a release: raise `PROJECT_VER` in the top `CMakeLists.txt` (the reader offers a
+build whose version differs from its own), commit, and push a tag `v<PROJECT_VER>` (for
+example `v0.2.1`). `.github/workflows/release.yml` builds it and attaches
+`abs_reader_t5.bin` (what the reader installs) and `abs-reader-t5-usb.zip` (the files for a
+USB flash). The repository has to be public: the reader has no GitHub sign-in.
+
+To update from somewhere else, put that build's `abs_reader_t5.bin` on any https server and
+add `"update_url": "https://<host>/abs_reader_t5.bin"` to `config.json`; a server with a
+self-signed or home CA certificate needs that CA in `ca.pem`, as for ABS. The default
+address is `RD_UPDATE_URL` in `idf.py menuconfig` (abs-reader), for a fork.
+
+The first flash of this version must be over USB (`idf.py flash`, or `esptool write_flash
+@flash_args` from the release's zip), because it changes the partition table to two 7 MB app
+slots. Settings, the session and the card are kept.
+
 ## Using it
 
 **Library.** Two tabs: *Library* (the server's ebooks, needs Wi-Fi) and *Downloaded* (what is
@@ -160,9 +184,14 @@ when the book is downloaded (or at the next open or sync while online), so no Wi
 needed at sleep time. Without a cover the screen shows the book's title with "Asleep, press
 BOOT" as before. BOOT wakes it on the same page.
 
+**Charging.** Plug the USB cable in without holding BOOT. BOOT held while the cable goes in
+(or while the reader restarts) puts the chip into its flashing mode: the screen keeps
+whatever it showed last and nothing responds, so the reader looks dead. Unplug the cable and
+plug it in again without touching BOOT and it starts normally.
+
 **Status** (from the library): Wi-Fi, server, the signed-in user, battery, SD card space,
 firmware version, rotation (*Turn 180*), front light level, clean refresh, the last sync,
-*Sync now* and *Sign out*.
+*Sync now*, *Update* and *Sign out*.
 
 ### How sync works
 

@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_log.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 #include "gfx.h"
 #include "rd_board.h"
 #include "rd_wifi.h"
@@ -160,6 +162,10 @@ static void dlg_draw(void)
     gfx_text_fit(BIG, bx + 20, by + 48, bw - 40, s_dlg.title, GFX_INK);
     gfx_wrap(TEXT, bx + 20, by + 70 + 24, bw - 40, s_dlg.text, GFX_INK, 0, lines);
     const int btn_y = by + bh - 64 - 20;
+#if CONFIG_RD_TARGET_QEMU
+    /* where to tap (tools/qemu/scenarios.py): the text's line count moves the buttons */
+    ESP_LOGI("ui", "dialog \"%s\": buttons at y %d", s_dlg.title, btn_y + 32);
+#endif
     if (s_dlg.second[0]) {
         const int w2 = (bw - 60) / 2;
         ui_button((EpdRect){bx + 20, btn_y, w2, 64}, s_dlg.first, D_FIRST, 0, true);

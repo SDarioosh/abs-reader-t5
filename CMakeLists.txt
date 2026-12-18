@@ -2,5 +2,7 @@
 #   idf.py build        (ESP-IDF >= 5.4, tested with v5.5.2)
 cmake_minimum_required(VERSION 3.16)
 
+# The firmware's version (Status screen, updates over Wi-Fi): raise it for each release.
+set(PROJECT_VER "0.2.0")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(abs_reader_t5)

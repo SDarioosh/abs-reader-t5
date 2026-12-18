@@ -165,6 +165,13 @@ int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_le
 
     if (get_str(root, "timezone", out->timezone, sizeof(out->timezone), err, err_len, "timezone") < 0) goto done;
     if (get_str(root, "library", out->library, sizeof(out->library), err, err_len, "library") < 0) goto done;
+    if (get_str(root, "update_url", out->update_url, sizeof(out->update_url), err, err_len, "update_url") < 0) goto done;
+    if (blank(out->update_url)) {
+        out->update_url[0] = '\0';
+    } else if (strncmp(out->update_url, "https://", 8) != 0 && strncmp(out->update_url, "http://", 7) != 0) {
+        fail(err, err_len, "\"update_url\" must start with https://");
+        goto done;
+    }
     rc = 0;
 
 done:

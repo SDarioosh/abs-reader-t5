@@ -1,4 +1,5 @@
 #include "rd_net.h"
+#include "rd_ota.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,7 +61,7 @@ const char *rd_job_name(rd_job_kind_t k)
 {
     static const char *const names[RD_JOB_COUNT] = {
         "sign-in", "libraries", "items", "sync all", "download", "convert", "push", "pull",
-        "sync book", "mark", "covers", "cover",
+        "sync book", "mark", "covers", "cover", "update check", "update",
     };
     return (unsigned)k < RD_JOB_COUNT ? names[k] : "?";
 }
@@ -342,7 +343,13 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r)
     rd_app_book_path(j->id, "book.epub", epub, sizeof(epub));
     uint64_t free_b = 0;
     const uint64_t size = j->item.ebook_size > 0 ? (uint64_t)j->item.ebook_size : 0;
-    const uint64_t cache = size > 8ULL * 1024 * 1024 ? size : 8ULL * 1024 * 1024;
+#if CONFIG_RD_TARGET_QEMU
+    /* The emulator's card is an 8 MB flash partition: an 8 MB floor would refuse every book. */
+    const uint64_t floor_b = 2ULL * 1024 * 1024;
+#else
+    const uint64_t floor_b = 8ULL * 1024 * 1024;
+#endif
+    const uint64_t cache = size > floor_b ? size : floor_b;
     if (rd_sd_space(&free_b, NULL) == ESP_OK && size > 0 && free_b < size + cache) {
         /* The EPUB plus its cache. The cache is the book's text unpacked: up to about three
          * times a small, text-only EPUB (the 8 MB floor), much less than a big one, which is
@@ -675,7 +682,42 @@ static void job_mark_remote(const rd_job_t *j, rd_job_result_t *r)
 
 static bool is_long(rd_job_kind_t k)
 {
-    return k == RD_JOB_DOWNLOAD || k == RD_JOB_CONVERT;
+    return k == RD_JOB_DOWNLOAD || k == RD_JOB_CONVERT || k == RD_JOB_UPDATE;
+}
+
+/* ---- firmware updates (rd_ota.h) ---- */
+
+static bool ota_progress(int64_t done, int64_t total, void *arg)
+{
+    (void)arg;
+    post_progress(RD_JOB_UPDATE, 1, (int)(done / 1024), total > 0 ? (int)(total / 1024) : -1, false);
+    return !s_cancel;
+}
+
+static void job_update_check(rd_job_result_t *r)
+{
+    rd_ota_info_t info;
+    if (rd_ota_check(rd_app()->cfg.update_url, &info, r->detail, sizeof(r->detail)) != 0) {
+        r->err = ABS_ERR_NETWORK;
+        return;
+    }
+    snprintf(r->detail, sizeof(r->detail), "%s", info.version);
+    r->changed = !info.same;
+}
+
+static void job_update(const rd_job_t *j, rd_job_result_t *r)
+{
+    post_progress(RD_JOB_UPDATE, 1, 0, -1, true);
+    const int rc = rd_ota_install(rd_app()->cfg.update_url, j->id, ota_progress, NULL, r->detail,
+                                  sizeof(r->detail));
+    if (rc == -2) {
+        r->err = ABS_ERR_CANCELLED;
+        snprintf(r->detail, sizeof(r->detail), "cancelled");
+    } else if (rc != 0) {
+        r->err = ABS_ERR_NETWORK;
+    } else {
+        snprintf(r->detail, sizeof(r->detail), "%s", j->id);
+    }
 }
 
 static int long_add(const rd_job_t *j)
@@ -751,7 +793,9 @@ static void run(const rd_job_t *j)
         goto done;
     }
     if (needs_wifi(j->kind)) {
-        if (!rd_app()->signed_in && j->kind != RD_JOB_SIGN_IN) {
+        const bool own_server = j->kind != RD_JOB_SIGN_IN && j->kind != RD_JOB_UPDATE_CHECK &&
+                                j->kind != RD_JOB_UPDATE; /* updates don't need the ABS account */
+        if (!rd_app()->signed_in && own_server) {
             r->err = ABS_ERR_UNAUTHORIZED;
             snprintf(r->detail, sizeof(r->detail), "not signed in");
             goto done;
@@ -762,7 +806,9 @@ static void run(const rd_job_t *j)
             snprintf(r->detail, sizeof(r->detail), "Wi-Fi: %s", rd_wifi_last_error());
             goto done;
         }
-        client_prepare();
+        if (own_server || j->kind == RD_JOB_SIGN_IN) {
+            client_prepare();
+        }
     }
     switch (j->kind) {
     case RD_JOB_SIGN_IN: job_sign_in(r); break;
@@ -777,6 +823,8 @@ static void run(const rd_job_t *j)
     case RD_JOB_MARK_REMOTE: job_mark_remote(j, r); break;
     case RD_JOB_COVERS: job_covers(j, r, &held); break;
     case RD_JOB_COVER: job_cover(j, r); break;
+    case RD_JOB_UPDATE_CHECK: job_update_check(r); break;
+    case RD_JOB_UPDATE: job_update(j, r); break;
     default: r->err = ABS_ERR_HTTP; break;
     }
     if (held && r->err == ABS_OK) {

@@ -65,6 +65,10 @@ void ui_toast(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* Go to deep sleep now (BOOT held, idle timeout, console). Doesn't return. */
 void ui_sleep_now(void);
 
+/* An update was installed (Status > Update): save the open book, say so on the screen and
+ * restart into the new firmware. Doesn't return. */
+void ui_restart_after_update(const char *version);
+
 #ifdef __cplusplus
 }
 #endif

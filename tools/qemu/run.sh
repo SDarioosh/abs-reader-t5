@@ -22,8 +22,9 @@ if [ -z "${DOCKER:-}" ]; then
 fi
 B=build-qemu
 # partitions_qemu.csv: the "sdcard" partition
-SD_OFFSET=0x600000
-SD_SIZE=10485760
+SD_OFFSET=0x7E0000
+SD_SIZE=8519680
+OTADATA_OFFSET=0xf000
 
 idf() { $DOCKER run --rm --network host -v "$ROOT:/project" -w /project "$@"; }
 
@@ -39,6 +40,12 @@ flash)
             --partition_size $SD_SIZE --sector_size 4096 --long_name_support
         cd $B && python -m esptool --chip esp32s3 merge_bin --output qemu_flash.bin \
             --fill-flash-size 16MB @flash_args $SD_OFFSET sdcard.img
+        # otadata: boot ota_0. On a chip the bootloader writes this on the first start; in
+        # this QEMU its flash writes hang (sdkconfig.qemu), so the image carries it.
+        python -c \"import binascii, struct
+e = struct.pack('<I', 1) + b'\\xff' * 20 + struct.pack('<I', 2)
+e += struct.pack('<I', binascii.crc32(struct.pack('<I', 1), 0xFFFFFFFF) & 0xFFFFFFFF)
+f = open('qemu_flash.bin', 'r+b'); f.seek($OTADATA_OFFSET); f.write(e)\"
         # eFuses of a chip revision 0.3 ESP32-S3, as idf.py qemu writes them
         python -c \"open('qemu_efuse.bin', 'wb').write(bytes(38) + b'\\x0c' + bytes(1024 - 39))\"
         chown $(id -u):$(id -g) sdcard.img qemu_flash.bin qemu_efuse.bin"

@@ -1,0 +1,47 @@
+# A v* tag builds the firmware and publishes it as a GitHub release. The reader's
+# Status > Update installs the latest release's abs_reader_t5.bin (main/Kconfig.projbuild
+# RD_UPDATE_URL); abs-reader-t5-usb.zip has everything for a USB flash (README "Flash").
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The tag matches PROJECT_VER
+        run: |
+          ver=$(sed -n 's/^set(PROJECT_VER "\(.*\)")/\1/p' CMakeLists.txt)
+          if [ "v$ver" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME but CMakeLists.txt says PROJECT_VER $ver: the reader would see the wrong version" >&2
+            exit 1
+          fi
+      - name: idf.py build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.2
+          target: esp32s3
+          path: .
+          command: idf.py build
+      - name: Release files
+        run: |
+          mkdir -p out/usb
+          cp build/abs_reader_t5.bin out/
+          cd build
+          sudo cp --parents abs_reader_t5.bin bootloader/bootloader.bin \
+            partition_table/partition-table.bin ota_data_initial.bin flash_args ../out/usb/
+          cd ../out/usb && sudo zip -qr ../abs-reader-t5-usb.zip .
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/abs_reader_t5.bin out/abs-reader-t5-usb.zip \
+            --title "$GITHUB_REF_NAME" --generate-notes
