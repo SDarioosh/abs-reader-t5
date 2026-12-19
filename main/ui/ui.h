@@ -74,6 +74,9 @@ void ui_sleep_now(void);
 /* An update was installed (Status > Update): save the open book, say so on the screen and
  * restart into the new firmware. Doesn't return. */
 void ui_restart_after_update(const char *version);
+/* Erase everything the reader keeps in flash (rd_settings_erase_all) and, with erase_card,
+ * its folder on the card, then restart as a new reader. Doesn't return. */
+void ui_reset_reader(bool erase_card);
 
 #ifdef __cplusplus
 }

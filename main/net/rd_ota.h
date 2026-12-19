@@ -3,7 +3,8 @@
  * (CONFIG_RD_UPDATE_URL); the reader reads its header to say which version it is,
  * and on the owner's yes writes it to the other app slot (partitions.csv: ota_0 / ota_1)
  * and boots it. The bootloader runs a new image once on trial (rollback is on): if it
- * doesn't get through start-up (rd_ota_confirm), the next reset boots the old one again.
+ * doesn't get through start-up (rd_ota_confirm, called by ui_main.c once the first screen is
+ * drawn with the card mounted, or after a minute), the next reset boots the old one again.
  * Device builds take https:// only (the default against the certificate bundle; an
  * update_url against ca.pem when there is one, else the bundle); the emulator build also takes http://. Runs on the network task. */
 #pragma once

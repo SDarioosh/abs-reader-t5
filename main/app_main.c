@@ -20,7 +20,6 @@
 #include "gfx.h"
 #include "rd_epd.h"
 #include "rd_net.h"
-#include "rd_ota.h"
 #include "rd_settings.h"
 #include "rd_time.h"
 #include "rd_touch.h"
@@ -150,6 +149,7 @@ void app_main(void)
 #if CONFIG_RD_TARGET_QEMU || CONFIG_RD_DEBUG_CONSOLE
     rd_console_start(); /* the emulator is driven through it; on the reader, config.json "console": true */
 #endif
-    rd_ota_confirm(); /* started: an update that got this far is kept (no rollback) */
+    /* An update is kept (rd_ota_confirm) only once the UI has drawn its first screen and the
+     * card is mounted, or after a minute of running (ui_main.c): getting this far isn't enough. */
     s_boot_mark = 0; /* started: a crash from here on isn't a start-up crash */
 }
