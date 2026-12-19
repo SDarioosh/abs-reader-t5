@@ -69,7 +69,11 @@ None of this has fixed the failure; keep or drop it once the real cause is found
   set_url did not help; a retry on a fresh connection hid it but wasted a request. Would need a
   packet capture or a raw-socket comparison to find out why. Not worth more time unless the
   per-request TLS handshake shows up as a real cost.
-- H1 (phase-scoped PM locks), M2 (front-light lock): not started.
+- H1 (phase-scoped PM locks): tried a CPU_FREQ_MAX lock around the conversion only (PR 2 left it
+  with no lock). Convert time 13.4 s vs 14.8 s: noise, so dropped; it is not clock-bound. The
+  other idea (release the Wi-Fi no-light-sleep/CPU locks in idle gaps inside a job) can't be judged
+  without on-battery readings and may slow downloads; not built.
+- M2 (front-light lock): not started.
 
 ## Bench table (nothing measured yet)
 
