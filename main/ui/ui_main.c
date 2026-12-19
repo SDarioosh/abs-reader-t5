@@ -440,6 +440,8 @@ static void on_screen_request(const char *name)
         ui_status_open();
     } else if (strcmp(name, "wifi") == 0) {
         ui_wifi_open();
+    } else if (strcmp(name, "phone") == 0) {
+        ui_phone_setup_open();
     } else if (strcmp(name, "reader") == 0) {
         char id[ABS_ID_LEN];
         rd_settings_get_str("last_book", id, sizeof(id));

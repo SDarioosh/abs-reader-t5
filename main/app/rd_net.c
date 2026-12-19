@@ -19,6 +19,7 @@
 #include "rd_cover.h"
 #include "rd_http_esp.h"
 #include "rd_sd.h"
+#include "rd_setup_http.h"
 #include "rd_wifi.h"
 
 static const char *TAG = "net";
@@ -62,6 +63,7 @@ const char *rd_job_name(rd_job_kind_t k)
     static const char *const names[RD_JOB_COUNT] = {
         "sign-in", "libraries", "items", "sync all", "download", "convert", "push", "pull",
         "sync book", "mark", "covers", "cover", "update check", "update", "wifi scan", "wifi test",
+        "setup start", "setup stop",
     };
     return (unsigned)k < RD_JOB_COUNT ? names[k] : "?";
 }
@@ -272,6 +274,40 @@ static void job_wifi_test(const rd_job_t *j, rd_job_result_t *r)
         snprintf(r->detail, sizeof(r->detail), "%s", rd_wifi_last_error());
     }
     memset(&net, 0, sizeof(net));
+}
+
+/* ---- phone setup (ui_phone_setup.c) ---- */
+
+static bool s_setup_held; /* the page holds Wi-Fi up between SETUP_START and SETUP_STOP */
+
+static void setup_stop(void)
+{
+    rd_setup_http_stop();
+    if (s_setup_held) {
+        s_setup_held = false;
+        rd_wifi_release();
+    }
+}
+
+static void job_setup_start(const rd_job_t *j, rd_job_result_t *r)
+{
+    /* run() brought Wi-Fi up for this job; one more hold keeps it up for the page. */
+    if (!s_setup_held) {
+        if (!rd_wifi_acquire(DEFAULT_WIFI_MS)) {
+            r->err = ABS_ERR_NETWORK;
+            snprintf(r->detail, sizeof(r->detail), "Wi-Fi: %s", rd_wifi_last_error());
+            return;
+        }
+        s_setup_held = true;
+    }
+    /* job.flag: config.json names the server, so the page asks only for the key */
+    if (rd_setup_http_start(rd_app()->server, j->flag, r->detail, sizeof(r->detail)) != 0) {
+        setup_stop();
+        r->err = ABS_ERR_NETWORK;
+        return;
+    }
+    rd_setup_http_url(r->detail, sizeof(r->detail));
+    r->err = ABS_OK;
 }
 
 static void job_libraries(rd_job_result_t *r)
@@ -792,7 +828,8 @@ static int long_find(const rd_job_t *j, bool *cancelled)
 static bool needs_wifi(rd_job_kind_t k)
 {
     /* COVERS: only when a cover is missing; the Wi-Fi setup jobs run the radio themselves */
-    return k != RD_JOB_CONVERT && k != RD_JOB_COVERS && k != RD_JOB_WIFI_SCAN && k != RD_JOB_WIFI_TEST;
+    return k != RD_JOB_CONVERT && k != RD_JOB_COVERS && k != RD_JOB_WIFI_SCAN && k != RD_JOB_WIFI_TEST &&
+           k != RD_JOB_SETUP_STOP;
 }
 
 static void run(const rd_job_t *j)
@@ -823,7 +860,8 @@ static void run(const rd_job_t *j)
     }
     if (needs_wifi(j->kind)) {
         const bool own_server = j->kind != RD_JOB_SIGN_IN && j->kind != RD_JOB_UPDATE_CHECK &&
-                                j->kind != RD_JOB_UPDATE; /* updates don't need the ABS account */
+                                j->kind != RD_JOB_UPDATE && /* updates don't need the ABS account */
+                                j->kind != RD_JOB_SETUP_START; /* nor does setting it up */
         if (!rd_app()->signed_in && own_server) {
             r->err = ABS_ERR_UNAUTHORIZED;
             snprintf(r->detail, sizeof(r->detail), "not signed in");
@@ -856,6 +894,8 @@ static void run(const rd_job_t *j)
     case RD_JOB_UPDATE: job_update(j, r); break;
     case RD_JOB_WIFI_SCAN: job_wifi_scan(r); break;
     case RD_JOB_WIFI_TEST: job_wifi_test(j, r); break;
+    case RD_JOB_SETUP_START: job_setup_start(j, r); break;
+    case RD_JOB_SETUP_STOP: setup_stop(); r->err = ABS_OK; break;
     default: r->err = ABS_ERR_HTTP; break;
     }
     if (held && r->err == ABS_OK) {

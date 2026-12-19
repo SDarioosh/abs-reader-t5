@@ -7,6 +7,7 @@ set(MAIN_REQUIRES
     nvs_flash fatfs sdmmc esp_driver_sdspi esp_driver_spi
     esp_driver_i2c esp_driver_gpio esp_driver_ledc esp_driver_usb_serial_jtag
     esp_timer esp_pm console esp_rom esp_https_ota app_update esp_app_format
+    esp_http_server qrcodegen
     # for main/qemu/ (requirements can't depend on Kconfig values; these components are in
     # the normal build anyway, this only adds their headers to main's include path)
     esp_eth esp_driver_uart wear_levelling esp_partition)

@@ -1,6 +1,8 @@
 /* Setup / status screen for what keeps the T5 from the library: no card, a card that isn't
  * FAT, config.json missing or invalid (saying exactly what to put on the card), signing in,
- * a failed sign-in (abs_err_str + the server's detail). Retry runs the start-up flow again. */
+ * a failed sign-in (abs_err_str + the server's detail). Retry runs the start-up flow again.
+ * Without a key, or with one the server turned down, "Set up from your phone" opens the phone
+ * setup (ui_phone_setup.c); the USB console's "apikey" stays the fallback. */
 #include <stdio.h>
 #include <string.h>
 
@@ -13,7 +15,7 @@
 #include "ui_screens.h"
 #include "ui_widgets.h"
 
-enum { A_RETRY = 1, A_OFFLINE, A_STATUS, A_CANCEL, A_WIFI };
+enum { A_RETRY = 1, A_OFFLINE, A_STATUS, A_CANCEL, A_WIFI, A_PHONE };
 
 /* Wi-Fi (20 s), /status and the login (15 s each) fit well inside this; past it the result
  * is taken as lost and the screen offers Retry. A sign-in that does finish later still
@@ -66,6 +68,14 @@ static int draw_example(int y)
     return y + box.height + 20;
 }
 
+/* The big "Set up from your phone" button at y; returns the y below it. */
+static int phone_button(int y)
+{
+    const EpdRect r = {MARGIN, y, LIST_W, 72};
+    ui_button(r, "Set up from your phone", A_PHONE, 0, true);
+    return y + r.height;
+}
+
 static void setup_draw(void)
 {
     const rd_app_state_t *a = rd_app();
@@ -83,9 +93,10 @@ static void setup_draw(void)
         y = ui_paragraph(BIG, y + 10, "Let's set up your reader", 2);
         y = ui_paragraph(TEXT, y + 14, "1.  Tap Wi-Fi and join your home network.", 2);
         y = ui_paragraph(TEXT, y + 6,
-                         "2.  The reader signs in with a key. Whoever set it up adds the key over the "
-                         "USB cable; then tap Retry.", 4);
-        y = ui_paragraph(TEXT, y + 14, "Books already on the card: tap My books.", 2);
+                         "2.  Tap Set up from your phone and scan the code with the phone. You paste "
+                         "the reader's key from Audiobookshelf there.", 4);
+        y = phone_button(y + 20);
+        y = ui_paragraph(TEXT, y + 20, "Books already on the card: tap My books.", 2);
     } else if (a->cfg_state == RD_CFG_INVALID) {
         ui_header("abs-reader", "Setup");
         y = ui_paragraph(BIG, y + 10, "config.json has a problem", 2);
@@ -113,11 +124,14 @@ static void setup_draw(void)
             y = ui_paragraph(TEXT, y + 16,
                              rd_settings_was_reset()
                                  ? "The reader's saved sign-in key was lost (its memory was reset). "
-                                   "Connect it to a computer with the USB cable, add the key again "
-                                   "and tap Retry."
-                                 : "This reader has no sign-in key yet. Connect it to a computer with "
-                                   "the USB cable, add the key and tap Retry.",
+                                   "Add it again from your phone."
+                                 : "This reader has no sign-in key yet. Add it from your phone: the "
+                                   "reader shows a code to scan.",
                              5);
+            y = phone_button(y + 20);
+        } else if (S.err == ABS_ERR_BAD_LOGIN || S.err == ABS_ERR_UNAUTHORIZED) {
+            y = ui_paragraph(TEXT, y + 16, "To use a new key, set it from your phone.", 2);
+            y = phone_button(y + 14);
         }
         (void)y;
     }
@@ -154,6 +168,9 @@ static void setup_hit(int id, int arg, bool lng)
         break;
     case A_WIFI:
         ui_wifi_open();
+        break;
+    case A_PHONE:
+        ui_phone_setup_open();
         break;
     case A_OFFLINE:
         ui_library_show(true);

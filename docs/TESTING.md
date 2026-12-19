@@ -106,6 +106,15 @@ Look at the PNGs after changing the tone curve or the sleep layout.
 
 `tools/make_fonts.sh` regenerates the reader fonts; see `main/fonts/README.md`.
 
+## Setup from a phone (main/net/rd_setup_form.c)
+
+`test/setup` (ctest `setup_form`) checks the setup page's pure parts: form decoding (`+`,
+`%xx`, bad escapes, `%00`, overflow), the API key check shared with the console, server
+address cleanup (scheme, trailing slashes, spaces and quotes refused), the one-time code
+(alphabet, case-insensitive compare, empty never matches), HTML escaping, and that the
+longest setup address fits a small QR code. In the emulator, `screen phone` opens the screen;
+QEMU's user network needs `hostfwd=tcp::8080-:80` on `-nic` to reach the page from the host.
+
 ## Emulator run (main/qemu, tools/qemu)
 
 The whole firmware also runs in Espressif's QEMU (`qemu-system-xtensa` esp_develop_9.2.2,
