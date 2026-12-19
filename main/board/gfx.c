@@ -55,17 +55,26 @@ const EpdFont *gfx_fallback(const EpdFont *f)
     if (f == &FONT_BIG || f == &FONT_HUGE) {
         return &FONT_BIG_REGULAR;
     }
+    /* epdiy's Regular fonts lack Latin Extended-A, Greek and Cyrillic: those come from
+     * FiraSansX (tools/make_ui_fonts.sh). */
+    if (f == &FiraSans_12) {
+        return &FiraSansX_12;
+    }
+    if (f == &FiraSans_20) {
+        return &FiraSansX_20;
+    }
     return NULL;
 }
 
-/* The font that draws cp: f, else its fallback; NULL if neither has it. */
+/* The font that draws cp: f, else the first of its fallbacks that has it; NULL if none. */
 static const EpdFont *font_for(const EpdFont *f, uint32_t cp)
 {
-    if (epd_get_glyph(f, cp)) {
-        return f;
+    for (int i = 0; f && i < 3; i++, f = gfx_fallback(f)) {
+        if (epd_get_glyph(f, cp)) {
+            return f;
+        }
     }
-    const EpdFont *fb = gfx_fallback(f);
-    return fb && epd_get_glyph(fb, cp) ? fb : NULL;
+    return NULL;
 }
 
 static int glyph_w(const EpdFont *f, uint32_t cp)

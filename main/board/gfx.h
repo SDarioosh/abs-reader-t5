@@ -38,7 +38,8 @@ int gfx_wrap(const EpdFont *f, int x, int y, int w, const char *s, uint8_t color
  * (for strike-through). */
 int gfx_wrap_widths(int *out, int max);
 
-/* The Regular font that draws what a SemiBold one lacks (fonts.h), or NULL. */
+/* The next font to try for a character f lacks (ui_fonts.h): SemiBold -> Regular -> the
+ * Regular scripts-only font; NULL at the end. */
 const EpdFont *gfx_fallback(const EpdFont *f);
 
 /* Line height of a font. */

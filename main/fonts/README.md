@@ -30,22 +30,32 @@ setting scales `advance_y`.
 
 ## Coverage
 
-ASCII, Latin-1, Latin Extended-A, General Punctuation (U+2010-205F) and a few extras
-(ƒ, ˆ, ˜, €, ™, −), only the characters each font has. The soft hyphen, zero-width
+ASCII, Latin-1, Latin Extended-A, Greek (U+0370-03FF), Cyrillic (U+0400-045F and Ґ ґ),
+General Punctuation (U+2010-205F) and a few extras (ƒ, ˆ, ˜, €, ™, −), only the characters
+each font has (Literata lacks a few archaic Greek letters that Fira Sans has). The soft hyphen, zero-width
 and bidi control characters are left out on purpose: the layout handles them without a
 glyph. A character a font lacks is drawn as `?`.
 
 ## Size
 
-40 headers, about 365 glyphs each, compressed with `--compress`: about 1.5 MB of bitmaps
-plus glyph tables, 1.73 MB of flash in total (`reader_fonts.c.o` text size for ESP32-S3).
-The headers themselves are about 10 MB of C source.
+40 headers, about 560 (Literata) to 590 (Fira Sans) glyphs each, compressed with
+`--compress`: about 2.4 MB of bitmaps plus glyph tables (it was 1.5 MB before Greek and
+Cyrillic), well inside the 7 MB app slot.
+
+## UI fonts
+
+`firasans_12.h` and `firasans_20.h` (Regular) are epdiy's demo fonts, with its symbols. The
+SemiBold `firasans_sb_12.h` and `firasans_sb_20.h` and the scripts-only Regular
+`firasans_x_12.h` and `firasans_x_20.h` come from `tools/make_ui_fonts.sh`: Latin-1, Latin
+Extended-A, Greek, Cyrillic, punctuation and the keyboard's keys in SemiBold, and the same
+scripts in Regular for the demo fonts to fall back to (`gfx_fallback()` in `main/board/gfx.c`).
+`firasans_sb_32.h` (ASCII, the sleep screen) falls back to Regular 20.
 
 ## Regenerating
 
     tools/make_fonts.sh                 # all sizes
     SIZES="10 12" tools/make_fonts.sh   # some sizes
 
-It downloads the fonts into a fresh temporary directory, needs Python 3 with fontTools, and
-writes the headers here with `components/epdiy/scripts/fontconvert.py`. Changing the size
+`tools/make_ui_fonts.sh` does the same for the UI fonts. Both download the fonts into a fresh
+temporary directory, need Python 3 with freetype-py and fontTools, and write the headers here with `components/epdiy/scripts/fontconvert.py`. Changing the size
 list means updating `reader_fonts.c` too.
