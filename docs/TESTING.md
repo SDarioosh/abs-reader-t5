@@ -203,5 +203,6 @@ the tasks' stack high-water marks) for the leak check.
 The update scenario can't test the rollback of a build that fails its first start: the
 bootloader's flash writes hang in Espressif's QEMU, so the emulator build turns rollback off
 and `run.sh` writes the OTA data itself. Test that on a real T5: flash build A over USB, then
-update to a build B that crashes in `app_main` before `rd_ota_confirm()`; after the crash the
-reader should be back on A and Status should show A's version.
+update to a build B that crashes before its first screen is drawn (or on it, with the card
+mounted, before `rd_ota_confirm()` in `ui_main.c`); after the crash the reader should be back on
+A and Status should show A's version.

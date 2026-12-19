@@ -16,6 +16,7 @@
 #include "rd_console.h"
 #include "rd_cover.h"
 #include "rd_http_esp.h"
+#include "rd_ota.h"
 #include "rd_sd.h"
 #include "rd_touch.h"
 #include "rd_wifi.h"
@@ -374,6 +375,7 @@ static void on_job(rd_job_result_t *r)
 }
 
 static void sleep_now(const char *note);
+static void keep_update_if_started(bool going_to_sleep);
 
 static void check_battery(void)
 {
@@ -623,6 +625,7 @@ static void sleep_now(const char *note)
     wait_for_net_idle();
     rd_wifi_stop();
     rd_touch_sleep();
+    keep_update_if_started(true);
     t5_board_deep_sleep(0);
 }
 
@@ -645,6 +648,44 @@ void ui_restart_after_update(const char *version)
     esp_restart();
 }
 
+void ui_reset_reader(bool erase_card)
+{
+    ESP_LOGW(TAG, "reset this reader%s", erase_card ? " (and the card's folder)" : "");
+    draw_asleep("", "Resetting this reader\xe2\x80\xa6");
+    rd_epd_update(RD_EPD_CLEAN);
+    rd_net_cancel();
+    rd_net_covers_abandon();
+    rd_net_drop_queued();
+    wait_for_net_idle();
+    rd_wifi_stop();
+    if (erase_card && rd_sd_state() == RD_SD_OK && rd_fs_rmtree(RD_SD_APP_DIR) != 0) {
+        ESP_LOGE(TAG, "reset: the card's folder wasn't fully removed");
+    }
+    keep_update_if_started(true); /* a deliberate restart from a drawn screen */
+    rd_settings_erase_all();
+    esp_restart();
+}
+
+/* ---- keeping an update ---- */
+
+/* A new build runs on trial (rd_ota.h): it is kept only once it has really started, i.e. the
+ * first screen has been drawn and the card is mounted, or it has run for a minute (no card),
+ * or it is going to sleep from a drawn screen (a deliberate sleep: the next wake must not
+ * roll a working build back). Until then a crash or a reset boots the previous build. */
+#define KEEP_UPDATE_AFTER_US (60LL * 1000 * 1000)
+static bool s_first_drawn, s_update_kept;
+
+static void keep_update_if_started(bool going_to_sleep)
+{
+    if (s_update_kept || !s_first_drawn) {
+        return;
+    }
+    if (going_to_sleep || rd_sd_state() == RD_SD_OK || esp_timer_get_time() >= KEEP_UPDATE_AFTER_US) {
+        rd_ota_confirm();
+        s_update_kept = true;
+    }
+}
+
 /* ---- the task ---- */
 
 static void tick_cb(void *arg)
@@ -662,6 +703,8 @@ static void ui_task(void *arg)
      * refresh, a single flash, draws every pixel of the first screen. */
     s_ref = REF_CLEAN;
     refresh();
+    s_first_drawn = true;
+    keep_update_if_started(false);
     for (;;) {
         rd_ev_t ev;
         if (!rd_app_wait(&ev, 60000)) {
@@ -705,6 +748,7 @@ static void ui_task(void *arg)
             break;
         }
         refresh();
+        keep_update_if_started(false);
     }
 }
 

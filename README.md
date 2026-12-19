@@ -7,9 +7,27 @@ the reading position in sync with the server both ways, so the ABS web reader, t
 and this device pick up where the others left off. Reading works offline; positions are
 pushed when Wi-Fi is there.
 
-**Status: builds, not tested on hardware yet.** The board drivers come from a firmware that
-runs on the same T5; the reader, Wi-Fi, SD card and sync code is new and has only been
-exercised by host tests and a compile for the ESP32-S3.
+**Status: runs on the T5** (release v0.2.1): books download, convert, open and sync on the
+real reader. Not done yet: battery life per charge hasn't been measured
+([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)), and pictures inside books show as
+"[image]". What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+
+## Quick start (for the person reading)
+
+Once someone has set the reader up (below), this is all there is to it:
+
+- **Wake it:** press **BOOT**, the small button next to the USB socket. It opens on the page
+  you left.
+- **Turn pages:** tap the right side of the screen for the next page, the left side to go
+  back. Tap the middle for the menu (contents, text size, sync).
+- **Back to your books:** press **BOOT** once. Your place is saved and sent to the server.
+- **Light:** press the **side button** (next to BOOT) to switch the front light on or off.
+- **Sleep:** hold **BOOT** for a second, or just leave it: it sleeps by itself after 10
+  minutes and shows the cover of your book.
+- **Charge:** plug in the USB cable **without** holding BOOT. (Holding BOOT while plugging in
+  makes the reader look dead; unplug and plug in again.)
+- **A new book:** in the library, tap a book, then **Download**, then **Open**.
+- **Giving it away:** Settings > About this reader > **Reset this reader**.
 
 ## Hardware
 
@@ -140,8 +158,14 @@ A board that doesn't show up as a serial port: hold **BOOT**, tap **RST**, relea
 After the first USB flash, the reader updates itself over Wi-Fi from this repository's
 latest GitHub release: **Settings > Update the reader** reads the release's version, asks before it
 installs, and *Stop update* during the download keeps the running firmware. The new build
-goes into the second app slot and the reader restarts into it. If it fails before it
-finishes starting, the bootloader goes back to the previous build by itself.
+goes into the second app slot and the reader restarts into it. The new build is kept only
+once it has drawn its first screen with the memory card mounted (or run for a minute when there
+is no card, or gone to sleep from a screen); if it crashes or restarts before that, the
+bootloader goes back to the previous build by itself. Installing needs 30% battery or the
+charger plugged in.
+
+Release notes come from [CHANGELOG.md](CHANGELOG.md): write the new version's section (`## 0.2.2`)
+before tagging, and the release workflow uses it (GitHub's generated notes when there is none).
 
 To publish a release: raise `PROJECT_VER` in the top `CMakeLists.txt` (the reader offers a
 build whose version differs from its own), commit, and push a tag `v<PROJECT_VER>` (for
@@ -213,8 +237,14 @@ plug it in again without touching BOOT and it starts normally.
 
 **Settings** (button at the bottom of the library): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
 the screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
-account, battery, card, version, last sync). Every screen above the library has
-a **Back** button at the top left.
+account, battery, card, version, last sync, and *Reset this reader*). Every screen above the
+library has a **Back** button at the top left.
+
+**Reset this reader** (Settings > About this reader) erases everything the reader keeps in its
+flash: the sign-in key, the Wi-Fi networks added on the reader, and all settings. A second
+question offers to erase the reader's folder on the card too (`/abs-reader`: downloaded books,
+covers, and `config.json` with its Wi-Fi passwords and server). The reader then restarts as a new
+one and needs setting up again.
 
 ### Wi-Fi
 

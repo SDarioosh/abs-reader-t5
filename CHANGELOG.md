@@ -1,0 +1,39 @@
+# Changelog
+
+What changed in each release of the reader. `.github/workflows/release.yml` uses the section
+of a tag's version (`## 0.2.1`) as that GitHub release's notes, so write it before tagging.
+New work goes under **Unreleased** and moves to a version heading when `PROJECT_VER` is raised.
+
+## Unreleased
+
+- Updates are kept only once the new build has drawn its first screen with the memory card
+  mounted (or run for a minute without a card), so a build that fails on its first real
+  screen goes back to the previous one by itself.
+- Installing an update needs 30% battery or the charger.
+- **Settings > About this reader > Reset this reader** erases the sign-in key, saved Wi-Fi
+  networks and settings, and on a second question the reader's folder on the card, before
+  the reader is given to someone else.
+- Greek, Cyrillic and more Latin letters (Latin Extended-A) in the book text and on every
+  screen, in place of "?".
+- This changelog, and the README's status and quick start brought up to date.
+
+## 0.2.1 (2026-12-18)
+
+- Signs in with an Audiobookshelf API key instead of a password; the key is set over USB
+  (`apikey` or `tools/set-apikey.ps1`) and kept in the reader's flash only.
+- The USB console starts by itself on a reader that isn't signed in.
+- A redesigned UI for non-technical users, Light settings, and on-device Wi-Fi setup with an
+  on-screen keyboard.
+- The setup screen writes `config.json` to the card.
+- Fixed a frozen first screen (the UI task couldn't get its stack).
+- The panel runs at 20 MHz (64-byte data cache lines).
+- Battery: slower button polling, a shorter Wi-Fi linger, no Wi-Fi held during conversion,
+  modem sleep while connected and idle, and a 15 dBm transmit power cap.
+- SD card writes in 4 KB pieces, and the converter's tables in PSRAM.
+
+## 0.2.0 (2026-12-18)
+
+The first release: library and downloads from Audiobookshelf, EPUB conversion and reading
+with text settings, two-way position sync in ABS's own format, cover art and a cover sleep
+screen, plain error messages with Retry, a start-up crash guard, and updates over Wi-Fi from
+GitHub releases with rollback.

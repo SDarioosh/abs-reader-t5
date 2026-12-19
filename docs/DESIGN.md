@@ -62,8 +62,8 @@ needs:
   2 x child index from `<html>`), so a page's first block gives the CFI the ABS web reader
   understands, and a CFI from the web reader finds its block again.
 
-Text that falls outside Latin-1 + general punctuation (the font coverage) is drawn with the
-font's fallback glyph; the font converter can widen coverage later.
+Text that falls outside the font coverage (Latin-1, Latin Extended-A, Greek, Cyrillic and
+general punctuation: `main/fonts/README.md`) is drawn with the font's fallback glyph.
 
 ## Pagination and formatting options
 

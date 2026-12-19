@@ -32,6 +32,12 @@ bool rd_settings_was_reset(void)
     return rd_settings_get_int("wiped", 0) != 0;
 }
 
+void rd_settings_erase_all(void)
+{
+    const esp_err_t err = nvs_flash_erase(); /* de-initializes the partition first */
+    ESP_LOGW(TAG, "NVS erased by Reset this reader (%s)", esp_err_to_name(err));
+}
+
 static bool get_blob(const char *key, void *out, size_t len)
 {
     nvs_handle_t h;

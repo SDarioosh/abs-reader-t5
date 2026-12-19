@@ -1,6 +1,7 @@
 /* Settings: a short list of plain actions (light, Wi-Fi, sync, turn the screen, clear ghosting,
  * update) and a second screen, "About this reader", with what the reader knows
- * about itself (Wi-Fi, server, account, battery, card, firmware, last sync). */
+ * about itself (Wi-Fi, server, account, battery, card, firmware, last sync) and
+ * "Reset this reader". */
 #include <stdio.h>
 #include <string.h>
 
@@ -18,7 +19,7 @@
 
 extern const ui_screen_t ui_status_screen_def;
 
-enum { A_ROTATE = 1, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE, A_ABOUT, A_WIFI };
+enum { A_ROTATE = 1, A_LIGHT, A_CLEAN, A_SYNC, A_SETUP, A_UPDATE, A_ABOUT, A_WIFI, A_RESET };
 
 extern const ui_screen_t ui_about_screen;
 
@@ -66,6 +67,48 @@ static void about_draw(void)
     line(&y, "Version", rd_ota_version());
     rd_net_last_sync(v, sizeof(v));
     line(&y, "Last sync", v[0] ? v : "none yet");
+    ui_list_row(y + 20, "Reset this reader", NULL, A_RESET, 0);
+}
+
+/* Reset this reader: everything kept in flash (sign-in key, saved Wi-Fi, settings) goes, and
+ * on a second question the reader's folder on the card (books, covers, config.json), so it
+ * can be handed to someone else. Two questions, so one stray tap can't erase anything. */
+static void reset_card_chosen(int choice, void *ctx)
+{
+    (void)ctx;
+    if (choice < 0) {
+        return; /* BOOT: nothing erased */
+    }
+    ui_reset_reader(choice == 0);
+}
+
+static void reset_chosen(int choice, void *ctx)
+{
+    (void)ctx;
+    if (choice != 0) {
+        return;
+    }
+    const bool card = rd_sd_state() == RD_SD_OK;
+    if (!card) {
+        ui_reset_reader(false);
+        return;
+    }
+    ui_dialog("Erase the card too?",
+              "Also erase the reader's folder on the memory card: downloaded books, covers and "
+              "config.json (with its Wi-Fi passwords and server).",
+              "Erase it", "Keep it", reset_card_chosen, NULL);
+}
+
+static void about_hit(int id, int arg, bool lng)
+{
+    (void)arg;
+    (void)lng;
+    if (id == A_RESET) {
+        ui_dialog("Reset this reader?",
+                  "This erases the sign-in key, the saved Wi-Fi networks and all settings, then "
+                  "restarts. Do this before giving the reader to someone else.",
+                  "Reset", "Cancel", reset_chosen, NULL);
+    }
 }
 
 static void about_tick(void)
@@ -79,6 +122,7 @@ static void about_tick(void)
 const ui_screen_t ui_about_screen = {
     .name = "about",
     .draw = about_draw,
+    .on_hit = about_hit,
     .on_tick = about_tick,
 };
 
@@ -131,10 +175,29 @@ static void st_draw(void)
     (void)y;
 }
 
+/* An update takes a few minutes of Wi-Fi and flash writes, and a reader that dies halfway is
+ * only saved by the rollback: below this charge it waits for the charger. */
+#define UPDATE_MIN_BATTERY 30
+
+/* True when the battery is too low to install (and says so). Unknown charge doesn't stop it. */
+static bool battery_too_low(void)
+{
+    bool charging = false;
+    const int pct = ui_battery_percent(&charging);
+    if (pct >= 0 && pct < UPDATE_MIN_BATTERY && !charging) {
+        ui_toast("Battery %d%%: charge to %d%% or plug in first", pct, UPDATE_MIN_BATTERY);
+        return true;
+    }
+    return false;
+}
+
 static void install_chosen(int choice, void *ctx)
 {
     (void)ctx;
     if (choice != 0) {
+        return;
+    }
+    if (battery_too_low()) {
         return;
     }
     rd_job_t j = {.kind = RD_JOB_UPDATE};
@@ -214,12 +277,12 @@ static void st_job(const rd_job_result_t *r)
             ui_toast("Update check failed: %s", r->detail[0] ? r->detail : abs_err_str((abs_err_t)r->err));
         } else if (!r->changed) {
             ui_toast("Up to date (%s)", rd_ota_version());
-        } else if (ui_top() == &ui_status_screen_def) {
+        } else if (ui_top() == &ui_status_screen_def && !battery_too_low()) {
             static char text[200];
             snprintf(U.version, sizeof(U.version), "%.31s", r->detail);
             snprintf(text, sizeof(text),
                      "Version %s is ready (this reader has %s). The reader restarts to run it, and "
-                     "goes back to %s by itself if the new one doesn't start.",
+                     "goes back to %s by itself if the new one doesn't start properly.",
                      U.version, rd_ota_version(), rd_ota_version());
             ui_dialog("Install update?", text, "Install", "Not now", install_chosen, NULL);
         }

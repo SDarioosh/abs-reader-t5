@@ -38,6 +38,9 @@ typedef struct {
 void rd_settings_init(void);
 /* True after NVS had to be erased (the tokens and settings with it), until the next sign-in. */
 bool rd_settings_was_reset(void);
+/* Settings > About > Reset this reader: erase the whole NVS partition (key, account, saved
+ * Wi-Fi, settings, rotation; also the Wi-Fi driver's own data). Restart right after it. */
+void rd_settings_erase_all(void);
 
 void rd_settings_load_prefs(rd_prefs_t *p);
 void rd_settings_save_prefs(const rd_prefs_t *p);
