@@ -59,6 +59,18 @@ None of this has fixed the failure; keep or drop it once the real cause is found
 4. Once download + convert + open pass, check the side button, BOOT short press and BOOT long
    press, then record baselines below and start M4.
 
+## Status of the audit items
+
+- M4 (Wi-Fi MAX_MODEM + 15 dBm TX cap): done in `rd_wifi.c` (`radio_tune`), works (sync, download,
+  convert, buttons checked on the T5). Battery gain not measured.
+- M3 (HTTP keep-alive): tried and dropped. Reusing the `esp_http_client` after a GET (set_url on a
+  kept connection) made the author's nginx front end answer the second request with a plain
+  "400 Bad Request" every time, so the first sync on boot failed. Deleting headers before
+  set_url did not help; a retry on a fresh connection hid it but wasted a request. Would need a
+  packet capture or a raw-socket comparison to find out why. Not worth more time unless the
+  per-request TLS handshake shows up as a real cost.
+- H1 (phase-scoped PM locks), M2 (front-light lock): not started.
+
 ## Bench table (nothing measured yet)
 
 | State | Before | After M4 | After M3 | After H1 |
