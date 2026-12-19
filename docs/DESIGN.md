@@ -114,7 +114,7 @@ Wi-Fi is switched on only for server work (list, download, sync) and off again a
 
 The reader signs in with an Audiobookshelf **API key** (ABS 2.26+), not a username and
 password. An admin makes a key with no expiry; whoever provisions the reader sets it over the
-USB console (`apikey <server> <key>`, `rd_console.c`), and it is stored in NVS (`tok_a`, with the
+USB console (`apikey <server> <key>`, `rd_console.c`) or from a phone (below), and it is stored in NVS (`tok_a`, with the
 server in `lg_srv`), never on the card and never printed. `config.json` holds the server URL
 (unless the console set it) and Wi-Fi networks, and no credentials; old username, password and
 keep_password entries are ignored.
@@ -137,6 +137,25 @@ the saved one winning). Adding a network goes through the network task: `RD_JOB_
 lists what the radio hears (`rd_wifi_scan`), `RD_JOB_WIFI_TEST` joins the chosen network once
 (`rd_wifi_try`) before it is saved. The keyboard (`ui_keyboard.c`) takes its key taps in
 `on_gesture`, not as hit regions, so typing repaints only the text field.
+
+### Setup from a phone
+
+**Set up from your phone** on the setup screen opens `ui_phone_setup.c`. It submits
+`RD_JOB_SETUP_START`; the network task takes one extra `rd_wifi_acquire` so the radio stays up
+while the page is open, and `rd_setup_http.c` starts an `esp_http_server` on port 80 with a
+fresh 6-character code (from `esp_random`, no 0/O/1/I/L). The screen draws the address
+`http://<IP>/?c=<code>` as text and as a QR code (Nayuki's `qrcodegen`, vendored in
+`components/qrcodegen/`, ECC M). `GET /` shows the form only for the right code; `POST /save`
+checks the code (constant time; 10 wrong codes close the form), the server (fixed from
+`config.json` when the card has one) and the key (`rd_apikey_problem`, the same check as the
+console), then `rd_settings_save_key`. The UI task sees the save, toasts and runs the usual
+sign-in (`ui_flow_start`). Leaving the screen submits `RD_JOB_SETUP_STOP`: the server stops and
+the extra Wi-Fi hold is released. The key is never echoed, logged or put in a page; the code
+is not logged either. Responses carry `Cache-Control: no-store`, `Referrer-Policy: no-referrer`
+and a CSP that allows no scripts. The page is plain HTTP (no certificate on the reader), which
+is the trade-off for a cable-free setup on a home network; the README says so. The form
+parsing and checks are pure (`net/rd_setup_form.c`) and host-tested (`test/setup`). **Reset
+this reader** needs nothing extra: the key is in NVS, which it erases.
 
 HTTPS uses the ESP-IDF certificate bundle; a self-signed server works by putting its CA (or
 the certificate itself) in `ca.pem`. Plain `http://` works for a LAN server.

@@ -15,6 +15,9 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   the reader is given to someone else.
 - Greek, Cyrillic and more Latin letters (Latin Extended-A) in the book text and on every
   screen, in place of "?".
+- **Set up from your phone**: the setup screen shows a QR code; scan it on the same Wi-Fi,
+  paste the API key on the page that opens, and the reader signs in. No USB cable needed. The
+  console and `tools/set-apikey.ps1` still work.
 - This changelog, and the README's status and quick start brought up to date.
 
 ## 0.2.1 (2026-12-18)

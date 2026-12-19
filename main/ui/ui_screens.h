@@ -68,6 +68,10 @@ void ui_text_input(const char *title, const char *prompt, const char *initial, b
  * networks, pick one, type its password, check it works, keep it). */
 void ui_wifi_open(void);
 
+/* ui_phone_setup.c: set the reader up from a phone (a setup page on the home network, its
+ * address as a QR code); signs in once the phone has saved the key. */
+void ui_phone_setup_open(void);
+
 /* ui_status.c */
 void ui_status_open(void); /* the Settings list */
 /* ui_light.c: brightness and how long the light stays on. */

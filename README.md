@@ -80,7 +80,23 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
 The reader signs in with an **Audiobookshelf API key** (ABS 2.26 or later), not with a
 username and password. There is no password on the card or on the reader. An admin makes the
 key in ABS under *Settings > API Keys* (pick the user it acts as, and **no expiry**), and
-whoever sets the reader up puts it in over the USB cable, before the reader is handed over:
+whoever sets the reader up puts it on the reader from a phone, or over the USB cable.
+
+**From a phone (no cable).** On the setup screen, tap **Set up from your phone** (it shows when
+there is no key, and after a sign-in that failed because of the key). The reader joins its
+Wi-Fi (add a network on the reader first if it has none) and shows a QR code and an address
+like `http://192.168.1.40/?c=K7QX3M`. Connect the phone to the same Wi-Fi, scan the code (or
+type the address), paste the key and tap **Save**. The reader keeps the key and signs in by
+itself. If the card has a `config.json`, its `server` is used and the page asks only for the
+key; without one the page asks for the server address too.
+
+The page is open only while that screen is showing, and only for the one-time code in the QR
+code: a new code comes with each visit to the screen, and after 10 wrong codes the page closes.
+The page is plain HTTP on your own network (the reader has no certificate for it), so use it on
+a Wi-Fi you trust, not a public one. The key goes into the reader's flash, as with the console,
+and is never shown again or logged.
+
+**Over the USB cable.** In the serial console:
 
 ```
 abs> apikey https://<your-audiobookshelf-server> <the key>
@@ -103,7 +119,7 @@ the key (hidden as you type). It finds the reader's port itself (or pass `-Port 
 else.
 
 If an admin revokes the key, the reader says so and shows **Retry**; make a new key and set it
-the same way. Old `username`, `password` and `keep_password` entries in `config.json` are
+from a phone or the console. Old `username`, `password` and `keep_password` entries in `config.json` are
 ignored.
 
 The card holds everything else under `/abs-reader/`:
