@@ -12,7 +12,7 @@
 #include "ui_widgets.h"
 
 enum {
-    A_CONTENTS = 1, A_GOTO, A_TEXT, A_LIGHT, A_SYNC, A_FINISHED, A_CLOSE, A_RESUME,
+    A_CONTENTS = 1, A_GOTO, A_TEXT, A_LIGHT, A_SYNC, A_FINISHED, A_RESUME,
     A_TOC, A_PREV, A_NEXT,
     A_PCT, A_GO,
     A_SET, A_DONE,
@@ -34,7 +34,6 @@ static void menu_draw(void)
     y = ui_list_row(y, "Light", light, A_LIGHT, 0);
     y = ui_list_row(y, "Sync my place", NULL, A_SYNC, 0);
     y = ui_list_row(y, "Mark as finished", NULL, A_FINISHED, 0);
-    y = ui_list_row(y, "Close book", NULL, A_CLOSE, 0);
     (void)y;
     ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Back to the book", A_RESUME, 0, true);
 }
@@ -52,7 +51,6 @@ static void menu_hit(int id, int arg, bool lng)
     case A_LIGHT: ui_light_open(); break;
     case A_SYNC: ui_reader_sync_now(); break;
     case A_FINISHED: ui_reader_mark_finished(); break;
-    case A_CLOSE: ui_reader_close(); break;
     case A_RESUME: ui_pop(); break;
     default: break;
     }
@@ -69,11 +67,20 @@ static bool menu_gesture(gesture_kind_t k, int x, int y)
     return false;
 }
 
+/* Back (the header button or BOOT short) closes the book, as it does on the page itself;
+ * "Back to the book" and a swipe up return to the page. */
+static bool menu_back(void)
+{
+    ui_reader_close(); /* saves, pushes, and shows the library */
+    return true;
+}
+
 const ui_screen_t ui_menu_screen = {
     .name = "menu",
     .draw = menu_draw,
     .on_hit = menu_hit,
     .on_gesture = menu_gesture,
+    .on_back = menu_back,
 };
 
 void ui_reader_menu_open(void)
