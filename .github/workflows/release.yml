@@ -39,9 +39,19 @@ jobs:
           sudo cp --parents abs_reader_t5.bin bootloader/bootloader.bin \
             partition_table/partition-table.bin ota_data_initial.bin flash_args ../out/usb/
           cd ../out/usb && sudo zip -qr ../abs-reader-t5-usb.zip .
+      - name: Release notes from CHANGELOG.md
+        run: |
+          # The lines under "## <version>" up to the next "## " heading; empty if there is none.
+          ver="${GITHUB_REF_NAME#v}"
+          awk -v v="$ver" '
+            /^## / { if (on) exit; if ($2 == v) { on = 1; next } }
+            on { print }
+          ' CHANGELOG.md > out/notes.md
+          if [ -s out/notes.md ]; then echo "notes from CHANGELOG.md"; else echo "no CHANGELOG.md section for $ver"; fi
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ -s out/notes.md ]; then notes=(--notes-file out/notes.md); else notes=(--generate-notes); fi
           gh release create "$GITHUB_REF_NAME" out/abs_reader_t5.bin out/abs-reader-t5-usb.zip \
-            --title "$GITHUB_REF_NAME" --generate-notes
+            --title "$GITHUB_REF_NAME" "${notes[@]}"
