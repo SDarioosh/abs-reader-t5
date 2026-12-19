@@ -6,6 +6,8 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- In the book's menu, **Back** (or BOOT) now closes the book and goes to the library, and
+  **Back to the book** returns to the page. The separate Close book row is gone.
 - Updates are kept only once the new build has drawn its first screen with the memory card
   mounted (or run for a minute without a card), so a build that fails on its first real
   screen goes back to the previous one by itself.

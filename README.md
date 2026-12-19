@@ -232,7 +232,8 @@ it as finished.
 **Menu:** *Contents*, *Go to %*, *Text settings* (font Serif/Sans, size, line spacing,
 margins, justified or ragged, paragraph indent or space; plus how often the screen does a
 clean refresh, fast black-and-white page turns, and the sleep timeout), *Sync now*, *Mark as
-finished*, *Close book*. Changing the text settings re-paginates and keeps the first word of
+finished*. *Back* (or BOOT) in the menu closes the book and goes to the library; *Back to the
+book* (or a swipe up) returns to the page. Changing the text settings re-paginates and keeps the first word of
 the page on screen.
 
 **Screen refresh.** Page turns use a fast non-flashing update; every 10 pages (adjustable)
