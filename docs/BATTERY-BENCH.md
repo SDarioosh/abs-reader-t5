@@ -91,3 +91,35 @@ say nothing about sleep; measure on battery, or use relative checks (download ti
 `rd_net` "<job> <id>: ok (N ms)" durations, how long the radio stays up). The Wi-Fi driver
 already runs `pm start, type: 1` (MIN_MODEM) by default, so M4's gain is MAX_MODEM while
 associated-idle plus the TX power cap.
+
+## Deep sleep current (2026-12-21)
+
+Owner's overnight run on main e046bda (asleep by BOOT long press, on battery): about 8.75 mA
+for 16 h, then the battery cut off. That is the GT911 touch controller in normal mode (8 mA
+typical, GT911 datasheet 10.4): `rd_touch_sleep()` sent the sleep command with INT left as an
+input (the datasheet asks for INT low first), and INT and RST then floated through the sleep.
+LilyGo's factory firmware drives INT low, sends the command, holds RST low, and shows
+0.87 mA asleep on its README bench photo.
+
+Fixed in `rd_touch_sleep()` and `park_pins_for_sleep()` / `pca_int_clear()` /
+`quiet_chips()` in `rd_board.c`. Expected after the fix: under 1 mA, in the range of LilyGo's
+0.87 mA.
+
+What firmware can't reach (schematic V1.0 24-12-24): the two ME6217 LDOs' quiescent current
+(main 3.3 V and the switched LoRa/GPS rail), the BQ25896 on battery (32 uA typical, BATFET on),
+the BQ27220 gauge, the SD card's own standby current (on the main 3.3 V, no switch), and the
+10K pull-ups on PCA_INT and RTC_INT whenever a chip holds its INT low. Going lower than about
+0.5 mA would take a board change (a load switch on the SD card, BATFET off "ship mode" with a
+button wake).
+
+Bench check, on battery only (USB power keeps parts of the board up):
+1. Meter in series with the battery lead (mA range, then uA if it reads under 2 mA), USB
+   unplugged.
+2. Wake it, wait for the library, hold BOOT 1 s, wait 30 s for the Asleep screen to finish.
+3. Read the current for a minute. Expect under 1 mA; 8 mA or more means the touch chip is
+   still awake.
+4. Wake with BOOT and check a tap still works (touch comes back from its reset).
+
+| State | Before (e046bda) | After |
+|---|---|---|
+| Deep sleep, on battery | ~8.75 mA (16 h average) | |
