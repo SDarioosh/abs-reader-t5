@@ -28,6 +28,10 @@
 #define T5_SD_CS 12
 #define T5_LORA_CS 46
 
+/* UART0 TX also runs to the GPS module's RX through a 0R (schematic "GPSMODE"); the GPS sits
+ * on the switched rail, which stays off. The console is on USB, not UART0. */
+#define T5_UART0_TX 43
+
 /* 7-bit I2C addresses */
 #define T5_ADDR_PCA9535 0x20
 #define T5_ADDR_RTC 0x51     /* PCF8563 */

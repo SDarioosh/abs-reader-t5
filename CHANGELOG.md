@@ -6,6 +6,10 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- Much less battery used while asleep. The touch controller was left running in sleep (about
+  8 mA, a full battery in a week); it is now put to sleep and held in reset. The memory card's
+  select line is held, the switched-off LoRa/GPS rail is no longer fed through two pins, and
+  leftover interrupt flags on the clock and the I/O expander are cleared before sleeping.
 - In the book's menu, **Back** (or BOOT) now closes the book and goes to the library, and
   **Back to the book** returns to the page. The separate Close book row is gone.
 - Updates are kept only once the new build has drawn its first screen with the memory card

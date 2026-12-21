@@ -61,6 +61,10 @@ static esp_err_t wr8(uint16_t reg, uint8_t v)
 /* GT911 datasheet reset timing: INT low while RST rises selects address 0x5D. */
 static void hw_reset(void)
 {
+    /* t5_board_deep_sleep() held INT and RST low through the sleep: free them first, or
+     * nothing below reaches the pins. */
+    gpio_hold_dis(T5_TOUCH_RST);
+    gpio_hold_dis(T5_TOUCH_INT);
     gpio_config_t out = {
         .pin_bit_mask = (1ULL << T5_TOUCH_RST) | (1ULL << T5_TOUCH_INT),
         .mode = GPIO_MODE_OUTPUT,
@@ -338,7 +342,18 @@ void rd_touch_sleep(void)
             vTaskDelay(pdMS_TO_TICKS(10)); /* let a poll in progress finish */
         }
         int_disarm(); /* INT mustn't wake the T5 from deep sleep */
-        wr8(0x8040, 0x05); /* command register: screen off (sleep) */
+        /* The GT911 takes the sleep command only with INT driven low by the host (datasheet
+         * 8.1 d); with INT left as an input it stays in normal mode, about 8 mA, all night.
+         * t5_board_deep_sleep() then holds INT and RST low through the sleep. */
+        gpio_set_level(T5_TOUCH_INT, 0);
+        gpio_set_direction(T5_TOUCH_INT, GPIO_MODE_OUTPUT);
+        gpio_set_level(T5_TOUCH_INT, 0);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        const esp_err_t err = wr8(0x8040, 0x05); /* command register: screen off (sleep) */
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "sleep command: %s (RST is held low in sleep anyway)", esp_err_to_name(err));
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 

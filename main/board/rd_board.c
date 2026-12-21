@@ -224,6 +224,7 @@ t5_wake_t t5_board_wake_reason(void)
 
 static void gauge_heal(void);
 static bool gauge_provision(bool verbose);
+static void quiet_chips(void);
 
 esp_err_t t5_board_init(void)
 {
@@ -241,6 +242,7 @@ esp_err_t t5_board_init(void)
     /* The SD card and the LoRa radio share one SPI bus: both chip selects high (deselected)
      * before anything starts the bus, as LilyGO's sd_card example does. The radio's rail is
      * switched off below; its CS is still held high so it can never drive MISO. */
+    gpio_hold_dis(T5_SD_CS); /* held high through deep sleep (park_pins_for_sleep) */
     const gpio_config_t cs = {
         .pin_bit_mask = (1ULL << T5_LORA_CS) | (1ULL << T5_SD_CS),
         .mode = GPIO_MODE_OUTPUT,
@@ -320,6 +322,7 @@ esp_err_t t5_board_init(void)
         return err;
     }
     t5_board_log_i2c();
+    quiet_chips();
     gauge_provision(false);
     gauge_heal();
     power_init();
@@ -678,6 +681,35 @@ static void gauge_heal(void)
     }
 }
 
+/* ---- chips that keep their settings across our resets ---- */
+
+/* The PCF8563 (on its own backup cell) and the BQ25896 (on the battery) keep their registers
+ * through a reflash, so settings another firmware left on stay on. Each of these costs current
+ * in deep sleep:
+ * - PCF8563 alarm or timer interrupt: its INT line has a 10K pull-up (schematic, RTC_INT), so
+ *   a raised flag sinks 0.33 mA until cleared. This firmware uses neither.
+ * - BQ25896 continuous ADC (REG02 CONV_RATE, LilyGo's factory firmware turns it on) keeps the
+ *   charger's REGN supply up; OTG (REG03 OTG_CONFIG) with the OTG pin tied high (it is, to
+ *   VSYS) runs the 5 V boost on battery, about 5 mA (datasheet I_BOOST). Both are off by
+ *   default; clear them only if set (a write starts the charger's I2C watchdog, and when that
+ *   runs out the chip goes back to these same defaults). */
+static void quiet_chips(void)
+{
+    uint8_t v = 0;
+    if (reg_read(s_rtc, 0x01, &v, 1) == ESP_OK && (v & 0x1F) != 0) { /* TI_TP AF TF AIE TIE */
+        reg_write8(s_rtc, 0x01, 0x00);
+        ESP_LOGW(TAG, "RTC: alarm/timer interrupt was set (0x%02x): cleared", v);
+    }
+    if (reg_read(s_charger, 0x02, &v, 1) == ESP_OK && (v & 0x40)) {
+        reg_write8(s_charger, 0x02, (uint8_t)(v & ~0xC0)); /* CONV_RATE off, no conversion */
+        ESP_LOGW(TAG, "charger: continuous ADC was on: off");
+    }
+    if (reg_read(s_charger, 0x03, &v, 1) == ESP_OK && (v & 0x20)) {
+        reg_write8(s_charger, 0x03, (uint8_t)(v & ~0x20));
+        ESP_LOGW(TAG, "charger: OTG boost was enabled: off");
+    }
+}
+
 /* ---- RTC (PCF8563) ---- */
 
 static int bcd(uint8_t v)
@@ -819,9 +851,54 @@ void t5_board_sleep_if_button_stuck(void)
     esp_deep_sleep_start();
 }
 
+/* Pin states for deep sleep, as LilyGo's factory firmware sleeps (their bench: 0.87 mA).
+ * RTC pads (GPIO 0-21) keep a level only with gpio_hold_en; digital pads (22-48) keep their
+ * current state under gpio_deep_sleep_hold_en(), set by the caller.
+ * - GT911 INT (3) and RST (9) low: without this both float, and the touch chip can sit in
+ *   normal mode (8 mA typical) all night. rd_touch_init()'s reset frees them.
+ * - SD card CS (12) high: a floating CS can select the card on noise.
+ * - LoRa CS (46) and UART0 TX (43, wired to the GPS RX) as inputs: driven high they feed the
+ *   switched-off LoRa/GPS rail through the modules' input diodes. t5_board_init() and the
+ *   wake-up reset set them up again. */
+static void park_pins_for_sleep(void)
+{
+    const gpio_config_t low = {
+        .pin_bit_mask = (1ULL << T5_TOUCH_INT) | (1ULL << T5_TOUCH_RST),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_hold_dis(T5_TOUCH_INT);
+    gpio_hold_dis(T5_TOUCH_RST);
+    gpio_set_level(T5_TOUCH_INT, 0);
+    gpio_set_level(T5_TOUCH_RST, 0);
+    gpio_config(&low);
+    gpio_set_level(T5_TOUCH_INT, 0);
+    gpio_set_level(T5_TOUCH_RST, 0);
+    gpio_hold_en(T5_TOUCH_INT);
+    gpio_hold_en(T5_TOUCH_RST);
+
+    gpio_set_level(T5_SD_CS, 1);
+    gpio_hold_en(T5_SD_CS);
+
+    const gpio_config_t hiz = {
+        .pin_bit_mask = (1ULL << T5_LORA_CS) | (1ULL << T5_UART0_TX),
+        .mode = GPIO_MODE_INPUT,
+    };
+    gpio_config(&hiz);
+}
+
+/* The PCA9535 pulls its INT line (10K pull-up, GPIO38) low after any input change until a
+ * port is read; the TPS65185 raises one some time after the panel's power-off (epdiy's own
+ * deinit waits for it). Read both ports last, so the sleep starts with INT released. */
+static void pca_int_clear(void)
+{
+    uint8_t in[2];
+    reg_read(s_pca, PCA_IN0, in, 2);
+}
+
 void t5_board_deep_sleep(uint64_t timer_us)
 {
     light_sleep_off();
+    park_pins_for_sleep();
     /* Light off, and the pin held low through sleep: a floating EN would light the LEDs.
      * In a timer wake it is still held from the last sleep; holding it again is a no-op. */
     if (!s_bl_held) {
@@ -842,6 +919,7 @@ void t5_board_deep_sleep(uint64_t timer_us)
         sleep_until_released();
     }
 
+    pca_int_clear();
     rtc_gpio_pullup_en(T5_BOOT_BTN);
     rtc_gpio_pulldown_dis(T5_BOOT_BTN);
     esp_sleep_enable_ext0_wakeup(T5_BOOT_BTN, 0);
