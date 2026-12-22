@@ -44,6 +44,7 @@ after the download (Wi-Fi off), into a compact cache on the SD card:
     cache/                    made by book/convert.c, deleted and rebuilt on version change
       book.idx                header, spine table, TOC, chapter sizes
       ch0000.blk ...          one file per spine item: blocks + inline style runs
+      img0000.rdc ...         one per distinct picture, decoded and dithered at convert time
       pages-<hash>.pg         page break table for one settings hash, made lazily
     progress.json             local reading position + sync state (sync/progress_store.c)
 ```
@@ -53,7 +54,9 @@ miniz's tinfl), runs a small tolerant XHTML tokenizer, and keeps only what a ref
 needs:
 
 - block elements become blocks: paragraph, heading 1-6, blockquote, list item, preformatted,
-  horizontal rule, image placeholder ("[image]" plus alt text in v1);
+  horizontal rule, picture (`<img>`, or the `<image>` inside an `<svg>` wrapper; drawn from a
+  pre-decoded `.rdc` file, with "[image]" plus the alt text as the fallback, see
+  "Pictures in books" below);
 - inline `<b>/<strong>`, `<i>/<em>/<cite>`, `<sup>/<sub>` (drawn smaller), `<br>`, `&nbsp;`,
   soft hyphens and HTML entities become style runs inside the block's UTF-8 text;
 - `text-align:center` on a block (inline style or the common `.center` / `<center>` cases) is
@@ -200,6 +203,43 @@ cover's edges are dark), a strip with "Press BOOT to wake" and the battery when 
 least 44 px, and falls back to the text screen when there is no image. The sleep screen uses
 a clean (GC16) refresh.
 
+## Pictures in books
+
+Pictures are decoded **once, during conversion**, like covers, so a page turn only copies
+4-bit rows. After a chapter's XHTML is parsed, each picture block's `src` is resolved against
+the chapter's path in the zip (`../Images/a.png`, `%20` escapes, `#fragments` dropped; `data:`
+URIs and web addresses are not fetched). Each distinct file is decoded once per book and
+shared by every block that uses it (`img0000.rdc`, numbered in order of first use).
+
+- **Formats.** Baseline JPEG goes through the cover decoders (ROM TJpgDec or the built-in
+  one). PNG has its own decoder, `main/cover/rd_png.c`: every colour type and bit depth,
+  palette and `tRNS` transparency, Adam7 interlacing; transparent pixels are composited on
+  white (the page colour). It streams: tinfl inflates into a 32 KB window, each row is
+  unfiltered against the previous one and folded straight into an integer box reducer, so a
+  2400 x 3200 picture never exists at full size. Interlaced PNGs need the whole grey image
+  first and are capped at 4 Mpx. GIF, WebP, progressive JPEG and SVG drawings are not
+  decoded: the block keeps the "[image]" placeholder with its alt text.
+- **Size.** The stored size fits a 508 x 904 box (the text column at the narrowest margin and
+  the full text height) and never enlarges a picture more than 2x, so a small icon stays
+  small. Then the cover pipeline runs: tone stretch, area resample, Floyd-Steinberg to 16
+  greys. Pictures under 3 px either way (spacers, tracking pixels) are hidden.
+- **Limits.** Files over 6 MB, pictures over 8192 px a side or 24 Mpx, and damaged files are
+  refused per picture; the book still converts and those blocks show their alt text. All
+  decode buffers come from PSRAM. Cancelling a conversion is checked before each new picture.
+- **Layout.** A picture is one unbreakable "line" as tall as it is drawn: scaled down (never
+  up) to the column width and the page's text height, centred, and moved to the next page
+  when it does not fit under the text above it. A chapter that is only one picture (a plate or
+  an `<svg>` cover page) is also centred vertically. All positions inside a picture are offset
+  0, so a reading position or CFI on a picture page is the picture's block.
+- **Drawing.** The book keeps the last two decoded pictures in memory (a 508 x 762 picture is
+  about 190 KB, in PSRAM), so turning back and forth over a picture does not re-read it. At
+  the stored size the rows are copied; at a wider margin it is area-averaged and dithered
+  again on the fly. If the `.rdc` file is missing, a light frame marks the picture's place.
+
+The block record gained the picture id and its stored size, so `RD_BOOK_CACHE_VERSION` (2) and
+the layout version (2) were bumped: books converted by an older build are converted again on
+open and their page tables rebuilt.
+
 ## Module map
 
 ```
@@ -211,7 +251,7 @@ main/
   abs/                  ABS client (pure C over rd_http_ops_t), JSON models, config.json
   sync/                 progress store, merge rules, clock offset, sync engine
   book/                 zip + tinfl, OPF/NCX/nav, XHTML -> blocks converter, layout, render
-  cover/                JPEG probe/decoders (ROM TJpgDec, built-in), grey/dither, .rdc files
+  cover/                JPEG probe/decoders (ROM TJpgDec, built-in), PNG decoder, grey/dither, .rdc files
   ui/                   screens: setup, libraries, books, book detail, reader, menus, sleep
   fonts/                epdiy fonts (UI: Fira Sans; reading: Literata, Fira Sans)
 test/                   host tests (CMake + ctest, no ESP-IDF): abs, sync, book, layout, cover

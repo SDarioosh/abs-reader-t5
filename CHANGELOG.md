@@ -25,6 +25,11 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   paste the API key on the page that opens, and the reader signs in. No USB cable needed. The
   console and `tools/set-apikey.ps1` still work.
 - This changelog, and the README's status and quick start brought up to date.
+- Pictures inside books are shown: JPEG and PNG pictures (including transparent and
+  interlaced PNGs, and SVG-wrapped cover pages) are decoded once when the book is converted,
+  fitted to the page in 16 greys and centred, and a picture alone in a chapter is centred on
+  its page. Other formats and damaged files still show "[image]" with their description.
+  Books are converted again once after this update.
 
 ## 0.2.1 (2026-12-18)
 

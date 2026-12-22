@@ -9,8 +9,7 @@ pushed when Wi-Fi is there.
 
 **Status: runs on the T5** (release v0.2.1): books download, convert, open and sync on the
 real reader. Not done yet: battery life per charge hasn't been measured
-([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)), and pictures inside books show as
-"[image]". What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)). What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start (for the person reading)
 
@@ -316,8 +315,10 @@ Wi-Fi is only on while something needs the server and goes off 15 s later.
 **EPUB only.** Text formatting needs reflowable text: EPUB (XHTML) can be re-laid out for
 any font size, but PDF would need a full rendering engine and fixed pages that are too small
 on a 4.7" screen, and comics (CBZ/CBR) are images. MOBI/AZW3 are not supported either.
-Those books are listed, marked as not supported. EPUBs with DRM cannot be read. Images
-inside books are shown as "[image]" for now (only the cover is drawn).
+Those books are listed, marked as not supported. EPUBs with DRM cannot be read. Pictures
+inside books (JPEG and PNG) are drawn in 16 greys, fitted to the page and centred; GIF, WebP,
+progressive JPEG and SVG drawings show as "[image]" with the book's description of the
+picture, if it has one.
 
 Each EPUB is converted once after download into a compact cache on the card (this takes
 seconds to a minute for a long book), so page turns don't parse XHTML.

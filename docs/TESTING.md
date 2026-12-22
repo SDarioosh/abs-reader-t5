@@ -58,17 +58,22 @@ structs and zlib for the compressed glyphs). The test EPUBs are generated at bui
 `tools/make_test_epubs.py` (fictional text) and cover EPUB 3 nav and EPUB 2 NCX books,
 sloppy HTML, entities, CDATA, nested divs, lists, a 126 KB chapter, a data descriptor, a
 missing spine file, DRM (`encryption.xml`), font obfuscation (allowed), a bad CRC, an
-encrypted zip entry, a truncated file and a book with no container.xml.
+encrypted zip entry, a truncated file and a book with no container.xml. `images.epub` holds
+pictures of every kind the converter meets (the generator writes its own PNGs and baseline
+JPEGs): grey and colour JPEG, PNG in each colour type and depth, palette and alpha
+transparency, interlaced, a 2400 x 3200 photo, a tall strip, a 1 px spacer, a lone plate page
+and an `<svg>`-wrapped cover, `../../Images` paths, a picture used twice, and the failures
+(damaged PNG and JPEG, too many pixels, too wide, missing file, GIF, web address, SVG drawing).
 
     cmake -S test -B build-host && cmake --build build-host -j
     ctest --test-dir build-host -R book --output-on-failure
 
 | Test | What it checks |
 |---|---|
-| `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; a damaged chapter left empty and an oversized one cut short while the rest of the book converts; cancel and progress callback; cache rebuild |
+| `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; a damaged chapter left empty and an oversized one cut short while the rest of the book converts; cancel and progress callback; cache rebuild; pictures: stored sizes, transparency on white, the spacer hidden, failures left as alt text, a reused picture stored once |
 | `book_positions` | CFI parsing (epub.js forms, ranges, `^` escapes, id assertions) and round trips; progress to position and back |
-| `book_layout` | every byte on exactly one page in order, for six settings sets; a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; timings |
-| `book_render` | renders pages for each family and size to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
+| `book_layout` | every byte on exactly one page in order, for six settings sets; a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; pictures fit the column and page, a too-tall one starts a page, a lone plate is centred; timings |
+| `book_render` | renders pages for each family and size, and every page of `images.epub` at two margins, to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
 
 Look at the PNGs after changing the layout or fonts: descenders, margins, justification,
 footer.
@@ -99,6 +104,12 @@ host decoder (libjpeg, `test/host/rd_jpeg_libjpeg.c`) and test JPEGs generated i
 | file format | `.rdc` header, nibble order, odd widths, round trip, damaged files rejected |
 | make | JPEG file to `.rdc` for each kind |
 | sleep screen | `gfx_image4` nibble order; renders the sleep screen (light, dark, square, tall cover, and the text fallback) to PNGs in `build-host/cover/render` and checks bars, the strip and centring |
+
+`cover_png` (needs libpng's dev headers) checks the PNG decoder (`main/cover/rd_png.c`)
+against libpng: 54 PNGs written by libpng with every filter, in each colour type, bit depth,
+interlace and transparency, compared pixel for pixel at reductions 1 to 3; then truncated
+data, a bad filter byte, missing rows, no IDAT, illegal depth, a palette PNG without a
+palette, too wide and too many pixels, all refused with an error.
 
 Look at the PNGs after changing the tone curve or the sleep layout.
 
