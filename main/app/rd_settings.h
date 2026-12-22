@@ -12,21 +12,20 @@
 #include "abs_client.h"
 #include "rd_config.h"
 #include "rd_layout.h"
+#include "rd_reading.h" /* rd_footer_t */
 #include "rd_sync.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* What the reading page's footer shows (Text and font > Page footer). */
+/* What the side button does on the reading page (Screen and sleep > Side button). Elsewhere it
+ * always switches the light (held: a clean refresh). */
 typedef enum {
-    RD_FOOTER_CHAPTER = 0, /* the chapter's title and the book's percent (the default) */
-    RD_FOOTER_PAGES,       /* the chapter's title and "Page 3 of 12" in the chapter */
-    RD_FOOTER_TIME,        /* the chapter's title and the time left in it, at the learnt pace */
-    RD_FOOTER_BAR,         /* a thin bar of the book's progress with chapter marks */
-    RD_FOOTER_NONE,        /* nothing (the battery still shows when it runs low) */
-    RD_FOOTER_COUNT
-} rd_footer_t;
+    RD_SIDE_TURN = 0, /* short: next page, held: previous page (the default) */
+    RD_SIDE_LIGHT,    /* the light, as on every other screen */
+    RD_SIDE_COUNT
+} rd_side_t;
 
 typedef struct {
     uint8_t clean_every; /* clean refresh every N counted updates (page turns), 1..50 */
@@ -39,12 +38,14 @@ typedef struct {
     /* Added later: kept at the end, so the blob of an older build still loads (its fields
      * come from the defaults). */
     uint8_t footer;      /* rd_footer_t */
+    uint8_t side_button; /* rd_side_t */
 } rd_prefs_t;
 
 #define RD_PREFS_DEFAULT                                                                     \
     {                                                                                        \
         .clean_every = 10, .sleep_min = 10, .fast_turns = false, .sort = ABS_SORT_TITLE,     \
         .sort_desc = false, .light = 0, .light_on = 50, .footer = RD_FOOTER_CHAPTER,         \
+        .side_button = RD_SIDE_TURN,                                                        \
     }
 
 /* nvs_flash_init (erasing a full or newer-version partition). Call first. */

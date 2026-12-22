@@ -118,6 +118,9 @@ void rd_settings_load_prefs(rd_prefs_t *p)
     if (p->footer >= RD_FOOTER_COUNT) {
         p->footer = def.footer;
     }
+    if (p->side_button >= RD_SIDE_COUNT) {
+        p->side_button = def.side_button;
+    }
 }
 
 void rd_settings_save_prefs(const rd_prefs_t *p)
