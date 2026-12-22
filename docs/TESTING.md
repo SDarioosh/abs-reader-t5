@@ -67,7 +67,9 @@ encrypted zip entry, a truncated file and a book with no container.xml.
 |---|---|
 | `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; a damaged chapter left empty and an oversized one cut short while the rest of the book converts; cancel and progress callback; cache rebuild |
 | `book_positions` | CFI parsing (epub.js forms, ranges, `^` escapes, id assertions) and round trips; progress to position and back |
-| `book_layout` | every byte on exactly one page in order, for six settings sets; a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; timings |
+| `book_layout` | every byte on exactly one page in order, for eight settings sets (with and without hyphenation); a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; crafted chapters at many page heights: no orphan or widow line, a heading never ends a page, no blank paragraph at a page top, hyphen minimums (2 and 3 letters) and at most 2 in a row, no dictionary hyphens in all-caps words, digits or URLs, none in a French book; writes the Text and font sample and the progress bar footer to PNGs; timings |
+| `book_hyph` | Liang hyphenation of known English words, capitals, minimum lengths, long words, the language check; speed |
+| `book_pace` | reading speed learning, flips and long pauses ignored, outliers, NVS packing, the "time left" wording |
 | `book_render` | renders pages for each family and size to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
 
 Look at the PNGs after changing the layout or fonts: descenders, margins, justification,

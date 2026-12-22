@@ -25,6 +25,18 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   paste the API key on the page that opens, and the reader signs in. No USB cable needed. The
   console and `tools/set-apikey.ps1` still work.
 - This changelog, and the README's status and quick start brought up to date.
+- Hyphenation for English books (TeX's patterns), used only where a line would otherwise be
+  badly stretched or overflow; at most two hyphenated lines in a row. **Hyphenate words** in
+  Text and font turns it off. Other languages keep the book's own soft hyphens.
+- Better page breaks: a heading stays with the text after it, no single first line of a
+  paragraph at the bottom of a page or last line at the top, and no blank gap at a page's top.
+  Books are paginated again once after this update.
+- **Page footer** choice: chapter and percentage, page in the chapter, time left in the
+  chapter (learnt from your own reading speed), a progress bar, or nothing. The battery shows
+  in the footer below 20 %.
+- Text and font shows a sample paragraph that changes as you tap, instead of "Applied when you
+  go back". Clear screen, page turns and auto sleep moved to their own menu row, **Screen and
+  sleep**.
 
 ## 0.2.1 (2026-12-18)
 
