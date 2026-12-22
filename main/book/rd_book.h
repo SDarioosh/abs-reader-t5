@@ -82,6 +82,7 @@ void rd_book_close(rd_book_t *b);
 
 const char *rd_book_title(const rd_book_t *b);
 const char *rd_book_author(const rd_book_t *b);
+const char *rd_book_language(const rd_book_t *b); /* dc:language as written, "" if none */
 int rd_book_spine_count(const rd_book_t *b);
 /* Text bytes of a spine item (0 for an empty or non-linear one): overall progress weights. */
 uint32_t rd_book_spine_size(const rd_book_t *b, int spine);

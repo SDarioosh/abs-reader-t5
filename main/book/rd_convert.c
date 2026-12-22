@@ -7,7 +7,7 @@
  *   nspine x { u8 linear, u8 0, u16 0, u32 text_size, u32 nblocks, str idref, str href,
  *              nblocks x u32 block_start (text offset of each block in the chapter) }
  *   u32 ntoc  ntoc x { u32 spine, u32 block, u8 level, str title }
- *   u32 total_text  "END!"
+ *   u32 total_text  str language (dc:language, may be "")  "END!"
  * (str = u16 length + UTF-8 bytes) */
 #include <ctype.h>
 #include <dirent.h>
@@ -42,6 +42,7 @@ typedef struct {
     rd_zip_t zip;
     char opf_path[256];
     char title[256], author[256];
+    char lang[16];       /* dc:language, for hyphenation */
     item_t *items;
     int nitems, cap_items;
     spine_t *spine;
@@ -303,6 +304,11 @@ static int parse_opf(conv_t *c)
             rd_xml_inner_text(&x, text, sizeof(text));
             if (!c->title[0]) {
                 snprintf(c->title, sizeof(c->title), "%s", text);
+            }
+        } else if (in_metadata && t == RX_START && rd_xml_is(&x, "language")) {
+            rd_xml_inner_text(&x, text, sizeof(text));
+            if (!c->lang[0]) {
+                snprintf(c->lang, sizeof(c->lang), "%.15s", text); /* "en-US"; longer tags are rare */
             }
         } else if (in_metadata && t == RX_START && rd_xml_is(&x, "creator")) {
             rd_xml_inner_text(&x, text, sizeof(text));
@@ -693,6 +699,7 @@ static int write_index(conv_t *c, const char *cache_dir)
         rd_buf_str(&b, e->title);
     }
     rd_buf_u32(&b, total);
+    rd_buf_str(&b, c->lang);
     rd_buf_put(&b, RD_IDX_END, 4);
     if (b.oom) {
         rd_buf_free(&b);
