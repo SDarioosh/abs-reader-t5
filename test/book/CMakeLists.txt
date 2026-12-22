@@ -45,6 +45,7 @@ add_library(rd_book_core STATIC
     ${FW}/book/rd_images.c
     ${FW}/book/rd_hyph.c
     ${FW}/book/rd_pace.c
+    ${FW}/book/rd_bookinfo.c
     ${FW}/fonts/reader_fonts.c
 )
 target_include_directories(rd_book_core PUBLIC ${FW}/book ${FW}/fonts)
@@ -64,7 +65,7 @@ add_custom_target(rd_test_epubs ALL DEPENDS ${EPUBS}/basic.epub)
 add_library(rd_book_testutil STATIC testutil.c)
 target_link_libraries(rd_book_testutil PUBLIC rd_book_core PNG::PNG)
 
-foreach(t convert positions layout render hyph pace)
+foreach(t convert positions layout render hyph pace bookinfo)
     add_executable(test_book_${t} test_${t}.c)
     target_link_libraries(test_book_${t} PRIVATE rd_book_testutil)
     add_dependencies(test_book_${t} rd_test_epubs)
