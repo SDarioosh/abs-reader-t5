@@ -45,6 +45,7 @@
 #include "ui_cover.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
+#include "ui_sleep.h"
 #include "ui_widgets.h"
 
 static const char *TAG = "library";
@@ -413,6 +414,40 @@ static void scan_card(void)
 void ui_library_card_changed(void)
 {
     L.dl_stale = true;
+}
+
+void ui_library_sleep_book(const char *item_id, const char *title, ui_sleep_book_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->percent = -1;
+    snprintf(out->title, sizeof(out->title), "%s", title ? title : "");
+    if (!item_id || !item_id[0] || rd_sd_state() != RD_SD_OK) {
+        return;
+    }
+    if (!out->title[0]) {
+        static dl_t one; /* off the UI task's stack: an item record is large */
+        const dl_t *d = find_dl(item_id);
+        if (!d) {
+            read_meta(item_id, &one);
+            d = &one;
+        }
+        if (strcmp(d->it.title, item_id) != 0) { /* read_meta's stand-in when meta.json has none */
+            snprintf(out->title, sizeof(out->title), "%s", d->it.title);
+        }
+    }
+    rd_progress_t p;
+    load_position(item_id, &p);
+    if (!p.exists) {
+        return; /* never opened: the cover and the title say enough */
+    }
+    rd_bookinfo_progress_text(p.progress, p.is_finished, 0, out->progress, sizeof(out->progress));
+    out->percent = p.is_finished ? 100 : (int)(p.progress * 100.0 + 1e-6);
+    char cache[200];
+    rd_app_book_path(item_id, "cache", cache, sizeof(cache));
+    rd_bookinfo_t info;
+    if (!p.is_finished && rd_bookinfo_read(cache, p.locator, p.progress, &info)) {
+        snprintf(out->chapter, sizeof(out->chapter), "%s", info.chapter);
+    }
 }
 
 /* ---- the server ---- */

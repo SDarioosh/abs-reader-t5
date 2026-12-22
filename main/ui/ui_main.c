@@ -569,7 +569,9 @@ static void draw_asleep(const char *title, const char *note)
     }
     bool chg = false;
     const int pct = ui_battery_percent(&chg);
-    ui_sleep_draw(have ? &cover : NULL, title, pct, chg);
+    static ui_sleep_book_t book; /* title, % read and chapter (ui_library.c); static: 300 bytes */
+    ui_library_sleep_book(note ? NULL : id, title, &book);
+    ui_sleep_draw_book(have ? &cover : NULL, &book, pct, chg);
     rd_cover_free(&cover);
 }
 
