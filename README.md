@@ -23,11 +23,13 @@ Once someone has set the reader up (below), this is all there is to it:
 - **Footer:** tap the bottom edge of the page to change what it shows (chapter, time left,
   page, a progress bar, or nothing).
 - **Back to your books:** press **BOOT** once. Your place is saved and sent to the server.
+  The book you are reading is at the top of the list, under *Continue reading*: tap it to go
+  back to your page.
 - **Light:** in a book, the menu's **Light** row; anywhere else, press the **side button**.
   (In a book's menu, *Screen and sleep > Side button: Light* makes the button switch the
   light in books too.)
 - **Sleep:** hold **BOOT** for a second, or just leave it: it sleeps by itself after 10
-  minutes and shows the cover of your book.
+  minutes and shows the cover of your book with how far you are.
 - **Charge:** plug in the USB cable **without** holding BOOT. (Holding BOOT while plugging in
   makes the reader look dead; unplug and plug in again.)
 - **A new book:** in the library, tap a book, then **Download**, then **Open**.
@@ -230,6 +232,16 @@ first choice), title, author and newest download, and is remembered. Tap the lib
 the top to pick another library. *Refresh* reloads the list and syncs the positions of all
 downloaded books.
 
+**Continue reading.** When a book on the card has a saved position (and isn't finished), the
+first page of both tabs starts with a panel for it: the cover, title, author, chapter, "47%
+read", the time left in the book at your own reading speed, and a progress bar. Tap it to open
+the book at your place. It is the book you read last (the one a wake opens), here or, after a
+sync, on another device; a book hidden from "Continue" on the server isn't offered.
+
+**Grid of covers.** On *On this reader*, the square button left of *Sort* shows the books as
+a grid of covers, three by three, with the title and how much is read under each (tap a cover
+for its page); the same button goes back to the list. The choice is remembered.
+
 **Search.** *Search* at the top of *All books* (when online) opens the keyboard: type a word
 from the title and *Done*. The library's ebooks that match are listed like the
 library, with covers and "On card" marks; tap one for its page, *Back* returns to the results,
@@ -297,11 +309,13 @@ forward) and a page with a picture also get one, so pictures show all their grey
 
 **Sleep.** After 10 minutes without a touch (adjustable) the reader saves, pushes the
 position if Wi-Fi connects within a few seconds and goes into deep sleep. The sleep screen
-shows the cover of the last book read, full screen with its aspect kept, and a strip with
-"Press BOOT to wake" and the battery; this works from the library too. The image is prepared
-when the book is downloaded (or at the next open or sync while online), so no Wi-Fi is
-needed at sleep time. Without a cover the screen shows the book's title with "Asleep, press
-BOOT" as before. BOOT wakes it on the same page.
+shows the cover of the last book read, full screen with its aspect kept; the band above it
+holds the title and the band under it "47% read · chapter" over "Press BOOT to wake" and the
+battery (with a progress bar when the band is tall enough, as under a square cover); this
+works from the library too. The image is prepared when the book is downloaded (or at the next
+open or sync while online), so no Wi-Fi is needed at sleep time. Without a cover the screen
+shows "Asleep", the book's title, how much is read and the chapter, as text. BOOT wakes it on
+the same page.
 
 **Charging.** Plug the USB cable in without holding BOOT. BOOT held while the cable goes in
 (or while the reader restarts) puts the chip into its flashing mode: the screen keeps

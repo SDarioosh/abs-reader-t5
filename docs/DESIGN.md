@@ -265,9 +265,19 @@ The library asks the net task for the shown page's missing thumbnails (`RD_JOB_C
 after drawing it; paging abandons the job, a known miss (404, undecodable) is not asked
 again until restart, and the results arrive as one fast area update of the thumbnail column.
 Sleep reads `last_book` and draws its `sleep.rdc` centred with white bars (black if the
-cover's edges are dark), a strip with "Press BOOT to wake" and the battery when the bar is at
-least 44 px, and falls back to the text screen when there is no image. The sleep screen uses
-a clean (GC16) refresh.
+cover's edges are dark, the text then white). Each bar at least 44 px tall is used: the one
+above for the title (FONT_BIG on up to three centred lines when it fits, else one SemiBold
+line), the one below for "47% read · chapter" over "Press BOOT to wake" and the battery, with a
+progress bar between them when the bar has room (a square cover); a bar with room for one
+line gets only the hint. The text screen (no image) shows the same line and bar under the
+title. The details come from the card, not the network: the title from `meta.json` (or the open
+book), the position from the open book's record in RAM or `progress.json`, and the chapter
+from `book.idx` (`book/rd_bookinfo.c`). The sleep screen uses a clean (GC16) refresh.
+
+The library's Continue reading panel and the cover grid of *On this reader* draw a 100 x 150
+cover: the book screen's `-d.rdc` halved (`rd_cover_half`, a 2 x 2 mean, no JPEG decode),
+kept in the same RAM cache (7.5 KB each), with the thumbnail as the fallback. A book without
+a `-d.rdc` is remembered and not looked for again until the card changes.
 
 ## Pictures in books
 

@@ -418,6 +418,49 @@ static void test_file_format(void)
     rd_cover_free(&img);
 }
 
+/* rd_cover_half: the book screen's cover at half size for the library's panel and grid */
+static void test_half(void)
+{
+    rd_cover_img_t src = {5, 3, NULL}, out = {0};
+    src.px = calloc(3, (size_t)rd_cover_stride(5));
+    CHECK(src.px != NULL);
+    if (!src.px) {
+        return;
+    }
+    /* row values: x * 3 on every row, so a 2 x 2 mean is (6x + 3) / 2 rounded */
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 5; x++) {
+            uint8_t *b = &src.px[y * rd_cover_stride(5) + x / 2];
+            const uint8_t v = (uint8_t)(x * 3);
+            *b = (x & 1) ? (uint8_t)((*b & 0x0F) | (v << 4)) : (uint8_t)((*b & 0xF0) | v);
+        }
+        src.px[y * rd_cover_stride(5) + 2] |= 0xF0; /* the odd width's padding nibble */
+    }
+    CHECK_EQ_INT(rd_cover_half(&src, &out), RD_COVER_OK);
+    CHECK(out.w == 3 && out.h == 2);
+    CHECK_EQ_INT(rd_cover_get(&out, 0, 0), 2);  /* (0 + 3) / 2 = 1.5 -> 2 */
+    CHECK_EQ_INT(rd_cover_get(&out, 1, 0), 8);  /* (6 + 9) / 2 = 7.5 -> 8 */
+    CHECK_EQ_INT(rd_cover_get(&out, 2, 0), 12); /* the odd column alone */
+    CHECK_EQ_INT(rd_cover_get(&out, 2, 1), 12); /* the odd row and column: one pixel */
+    CHECK_EQ_INT(out.px[1] >> 4, 0xF);           /* padding stays white */
+    rd_cover_free(&out);
+    CHECK_EQ_INT(rd_cover_half(NULL, &out), RD_COVER_E_ARG);
+    rd_cover_free(&src);
+    /* a real detail-sized cover: 200 x 300 -> 100 x 150, every pixel on the 16 levels */
+    const gen_t g = {400, 600, 3, {0}, false, 0, 90, SYN_COVER};
+    size_t len;
+    uint8_t *jpg = make_jpeg(&g, &len);
+    rd_grey_t grey;
+    CHECK_EQ_INT(rd_jpeg_decode_grey(jpg, len, 200, 300, &grey), 0);
+    free(jpg);
+    CHECK_EQ_INT(rd_cover_render(&grey, 200, 300, &src), RD_COVER_OK);
+    rd_grey_free(&grey);
+    CHECK_EQ_INT(rd_cover_half(&src, &out), RD_COVER_OK);
+    CHECK(out.w == 100 && out.h == 150);
+    rd_cover_free(&src);
+    rd_cover_free(&out);
+}
+
 static void test_make(void)
 {
     size_t len;
@@ -449,13 +492,19 @@ static void test_make(void)
 
 static uint8_t fb[HOST_FB_W * HOST_FB_H];
 
+static const ui_sleep_book_t *g_book; /* the details sleep_render draws, NULL: title only */
+
 static void sleep_render(const char *tag, const rd_cover_img_t *img, const char *title)
 {
     memset(fb, 255, sizeof(fb));
     host_fb_outside = 0;
     host_glyph_missing = 0;
     gfx_begin(fb);
-    ui_sleep_draw(img, title, 87, false);
+    if (g_book) {
+        ui_sleep_draw_book(img, g_book, 87, false);
+    } else {
+        ui_sleep_draw(img, title, 87, false);
+    }
     CHECK_EQ_INT(host_fb_outside, 0);
     CHECK_EQ_INT(host_glyph_missing, 0);
     char path[700];
@@ -505,10 +554,18 @@ static void test_sleep_screen(void)
     const gen_t portrait = {600, 900, 3, {0}, false, 0, 90, SYN_COVER};
     CHECK(cover_from(&portrait, &img));
     CHECK(img.w == 540 && img.h == 810);
-    sleep_render("cover", &img, "A Test Title");
+    sleep_render("cover-plain", &img, NULL);
     const int top = (960 - 810) / 2;
-    CHECK_EQ_INT(count_px(0, 0, 540, top, 0xFF), 540 * top); /* the bar above is empty */
+    CHECK_EQ_INT(count_px(0, 0, 540, top, 0xFF), 540 * top); /* no title: the bar above is empty */
     CHECK(count_px(0, 960 - top, 540, 960, 0x00) > 50);      /* the hint below */
+    const int hint_only = count_px(0, 960 - top, 540, 960, 0x00);
+    /* the book's details: the title above, "% read · chapter" over the hint below */
+    const ui_sleep_book_t book = {"A Test Title", "Chapter 3: The Long Way Round", "47% read", 47};
+    g_book = &book;
+    sleep_render("cover", &img, NULL);
+    CHECK(count_px(0, 0, 540, top, 0x00) > 50);
+    CHECK(count_px(0, 960 - top, 540, 960, 0x00) > hint_only + 200);
+    g_book = NULL;
     /* the cover is copied exactly: framebuffer grey = nibble * 17 */
     bool same = true;
     for (int y = 0; y < img.h && same; y += 7) {
@@ -525,13 +582,29 @@ static void test_sleep_screen(void)
     sleep_render("dark", &img, NULL);
     CHECK_EQ_INT(count_px(0, 0, 540, top, 0x00), 540 * top);
     CHECK(count_px(0, 960 - top, 540, 960, 0xFF) > 50);
+    g_book = &book; /* white on black, title and details too */
+    sleep_render("dark-book", &img, NULL);
+    CHECK(count_px(0, 0, 540, top, 0xFF) > 50);
+    CHECK(count_px(0, 960 - top, 540, 960, 0xFF) > hint_only + 200);
+    g_book = NULL;
     rd_cover_free(&img);
 
     /* a square (audiobook-style) cover: 540 x 540, centred */
     const gen_t square = {500, 500, 3, {0}, false, 0, 90, SYN_COVER};
     CHECK(cover_from(&square, &img));
     CHECK(img.w == 540 && img.h == 540);
+    /* room for a long title on two lines, and the progress bar */
+    const ui_sleep_book_t lng = {"The Extraordinarily Long and Winding Title of a Book Nobody Finishes",
+                                 "Part Two", "Finished", 100};
+    g_book = &lng;
     sleep_render("square", &img, NULL);
+    g_book = NULL;
+    const int bar_y0 = 210 + 540;
+    bool bar = false; /* a row of the bar: black across most of the width */
+    for (int y = bar_y0; y < 960 && !bar; y++) {
+        bar = count_px(0, y, 540, y + 1, 0x00) > 300;
+    }
+    CHECK(bar);
     rd_cover_free(&img);
 
     /* taller than the screen: full height, bars at the sides, no text over the cover */
@@ -545,6 +618,29 @@ static void test_sleep_screen(void)
     host_glyphs_drawn = 0;
     sleep_render("text", NULL, "A Test Title That Is Long Enough to Wrap Onto a Second Line");
     CHECK(host_glyphs_drawn > 20);
+    const int plain = host_glyphs_drawn;
+    const ui_sleep_book_t tb = {"A Test Title That Is Long Enough to Wrap Onto a Second Line", "Chapter 3",
+                                "47% read", 47};
+    g_book = &tb;
+    host_glyphs_drawn = 0;
+    sleep_render("text-book", NULL, NULL);
+    g_book = NULL;
+    CHECK(host_glyphs_drawn > plain + 10);
+
+    /* the progress line */
+    char line[160];
+    ui_sleep_book_t d = {"T", "Chapter 3", "47% read", 47};
+    ui_sleep_detail_line(&d, line, sizeof(line));
+    CHECK(strcmp(line, "47% read  \xc2\xb7  Chapter 3") == 0);
+    d.chapter[0] = '\0';
+    ui_sleep_detail_line(&d, line, sizeof(line));
+    CHECK(strcmp(line, "47% read") == 0);
+    snprintf(d.chapter, sizeof(d.chapter), "Prologue");
+    d.progress[0] = '\0';
+    ui_sleep_detail_line(&d, line, sizeof(line));
+    CHECK(strcmp(line, "Prologue") == 0);
+    ui_sleep_detail_line(NULL, line, sizeof(line));
+    CHECK(line[0] == '\0');
 }
 
 int main(int argc, char **argv)
@@ -562,6 +658,7 @@ int main(int argc, char **argv)
     RUN(test_render);
     RUN(test_file_format);
     RUN(test_make);
+    RUN(test_half);
     RUN(test_sleep_screen);
     printf("renders in %s\n", g_render);
     CHECK_DONE();

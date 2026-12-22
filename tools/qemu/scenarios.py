@@ -45,6 +45,7 @@ EXTRA = [("Edge Author", EDGE, ["--no-cover", "--chapters=4", "--edge"]),
 # Portrait UI coordinates (540 x 960).
 SORT = (464, 132)
 ALL_TAB, CARD_TAB = (70, 132), (250, 132)  # "All books", "On this reader"
+VIEW = (391, 132)  # On this reader: the Grid / List button left of Sort (Recent, title or newest)
 SEARCH = (464, 32)                         # the header's Search button (All books tab)
 NEW_SEARCH = (106, 914)
 KB_DONE = (467, 904)
@@ -72,6 +73,10 @@ DIALOG_FIRST_X = 155  # a two-button dialog's first button ("Install"); its y is
 
 def row_xy(i):
     return (270, 210 + 88 * i)
+
+
+ROWS = 8         # library rows a page
+PANEL_SLOTS = 2  # the Continue reading panel takes two rows at the top of a tab's first page
 
 
 def text_xy(row, plus):
@@ -158,11 +163,17 @@ class Scenarios(walk.Walk):
         path = re.sub(r"([?&])limit=\d+", r"\1limit=200", path)
         return [i["id"] for i in walk.api("GET", path, self.token)["results"]]
 
+    def lead(self):
+        """Rows the Continue reading panel takes on the first page: the library logs its book
+        at every rescan of the card ("continue reading: <id>" or "none")."""
+        got = self.log_since(0, r"library: continue reading: ")
+        return PANEL_SLOTS if got and not got[-1].rstrip().endswith(": none") else 0
+
     def open_detail(self, title):
         """From the library's first tab: page to the book's row and open its detail."""
         e = self.e
         idx = self.order().index(self.ids[title])
-        page, row = divmod(idx, 8)
+        page, row = divmod(idx + self.lead(), ROWS)
         for _ in range(page):
             self.act("swipe up", quiet=2)
         m = e.mark()
@@ -253,7 +264,7 @@ class Scenarios(walk.Walk):
         m = e.mark()
         pages = 0
         n = len(self.ids)
-        for _ in range((n - 1) // 8):   # 8 a page
+        for _ in range((n + self.lead() - 1) // ROWS):   # 8 a page, the panel's two rows first
             self.act("swipe up", quiet=2)
             pages += 1
         self.shot("last-page")
@@ -364,6 +375,27 @@ class Scenarios(walk.Walk):
         self.check(labels[-1] == "0", f"four presses didn't come back to Recent: {labels}")
         self.tap(ALL_TAB, quiet=2)
         return f"sorts {labels}"
+
+    def sc_card_grid(self):
+        """On this reader as a grid of covers: Grid shows nine cells a page (the panel takes
+        the first row), a cell opens its book's screen, List goes back."""
+        e = self.e
+        self.home()
+        self.tap(CARD_TAB, quiet=2)
+        m = e.mark()
+        self.tap(VIEW, quiet=3)
+        self.check(e.wait_for(r"on this reader: grid", 20, since=m), "Grid didn't switch")
+        self.shot("grid")
+        cell = (100, 460) if self.lead() else (100, 284)  # the first book's cell
+        self.tap(cell, wait=r"detail: ", timeout=30)
+        self.shot("grid-detail")
+        self.act("button boot", quiet=3)
+        self.shot("grid-back")
+        m = e.mark()
+        self.tap(VIEW, quiet=3)
+        self.check(e.wait_for(r"on this reader: list", 20, since=m), "List didn't switch back")
+        self.tap(ALL_TAB, quiet=2)
+        return "grid, a cell's book screen, list"
 
     def sc_server_errors(self):
         """500, garbage JSON and a dropped connection on Refresh; then a clean Refresh."""
@@ -1061,6 +1093,7 @@ class Scenarios(walk.Walk):
             "offline_then_sync",
             "server_conflicts",
             "heap",
+            "card_grid",
             "sleep_cycles",
             "sleep_during_download",
             "delete_last_then_sleep",

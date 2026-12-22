@@ -17,6 +17,14 @@ bool ui_cover_have(const char *item_id, rd_cover_kind_t kind);
  * placeholder the size of the box when the card has none. Returns true when it drew the
  * cover. */
 bool ui_cover_draw(const char *item_id, rd_cover_kind_t kind, EpdRect box);
+/* A cover for a box of about RD_MEDIUM_W x RD_MEDIUM_H (the Continue reading panel, the cover
+ * grid): the book screen's cover at half size when the card has it (a downloaded book does),
+ * else the thumbnail centred, else the placeholder. Returns true when it drew a cover. */
+#define RD_MEDIUM_W (RD_DETAIL_COVER_W / 2)
+#define RD_MEDIUM_H (RD_DETAIL_COVER_H / 2)
+bool ui_cover_draw_medium(const char *item_id, EpdRect box);
+/* The card changed (a download, a delete, a rescan): look for book-screen covers again. */
+void ui_cover_forget_misses(void);
 
 #ifdef __cplusplus
 }

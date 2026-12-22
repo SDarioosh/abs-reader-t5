@@ -90,6 +90,16 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   says "‹ Back to 34%" for five page turns, and the menu has a row for it; a tap goes back.
 - A new chapter and pages with pictures get one clean refresh, so pictures show all their
   greys and the next page starts clean.
+- **Continue reading** at the top of the library (both tabs, first page): the book you are
+  reading with its cover, title, author, chapter, "47% read", the time left in the book at
+  your own reading speed and a progress bar. One tap opens it at your place. It replaces the
+  Continue button at the bottom.
+- The sleep screen shows the book's title above the cover and "47% read · chapter" with the
+  battery under it (and a progress bar when there is room); the text sleep screen shows the
+  same.
+- *On this reader* can show your books as a **grid of covers**, nine to a page, with the title
+  and how much is read under each: the button left of Sort switches between grid and list,
+  and the reader remembers which.
 
 ## 0.2.1 (2026-12-18)
 
