@@ -19,6 +19,7 @@
 #include "rd_console.h"
 #include "gfx.h"
 #include "rd_epd.h"
+#include "rd_log.h"
 #include "rd_net.h"
 #include "rd_settings.h"
 #include "rd_time.h"
@@ -129,6 +130,7 @@ void app_main(void)
         ESP_LOGI(TAG, "woke from deep sleep (BOOT)");
     }
     clock_from_rtc();
+    rd_log_init(); /* the card's log (rd_log.h): why the chip started, warnings from here on */
     rd_app_init();
     const esp_err_t epd_err = rd_epd_init(t5_board_i2c());
     if (epd_err != ESP_OK) {
