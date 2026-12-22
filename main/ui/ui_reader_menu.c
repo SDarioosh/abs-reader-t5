@@ -1,6 +1,8 @@
-/* The reader's menu and its pages: Contents, Go to %, Text settings. Full screens rather than
- * pop-ups: on e-paper a whole-screen redraw costs the same and reads better. Text settings
- * are applied when the page is left (one re-pagination, not one per tap). */
+/* The reader's menu and its pages: Contents, Go to %, Text and font, Screen and sleep. Full
+ * screens rather than pop-ups: on e-paper a whole-screen redraw costs the same and reads
+ * better. Text and font shows a sample paragraph laid out with the choices as they are made
+ * (a fast update of the rows and the sample after each tap); the book itself is paginated
+ * again once, when the page is left, not once per tap. */
 #include <stdio.h>
 #include <string.h>
 
@@ -15,7 +17,7 @@ enum {
     A_CONTENTS = 1, A_GOTO, A_TEXT, A_LIGHT, A_SYNC, A_FINISHED, A_RESUME,
     A_TOC, A_PREV, A_NEXT,
     A_PCT, A_GO,
-    A_SET, A_DONE,
+    A_SET, A_DONE, A_SCREEN,
 };
 
 /* ---- menu ---- */
@@ -34,11 +36,12 @@ static void menu_draw(void)
     y = ui_list_row(y, "Light", light, A_LIGHT, 0);
     y = ui_list_row(y, "Sync my place", NULL, A_SYNC, 0);
     y = ui_list_row(y, "Mark as finished", NULL, A_FINISHED, 0);
+    y = ui_list_row(y, "Screen and sleep", NULL, A_SCREEN, 0);
     (void)y;
     ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Back to the book", A_RESUME, 0, true);
 }
 
-extern const ui_screen_t ui_toc_screen, ui_goto_screen, ui_text_screen;
+extern const ui_screen_t ui_toc_screen, ui_goto_screen, ui_text_screen, ui_screen_screen;
 
 static void menu_hit(int id, int arg, bool lng)
 {
@@ -49,6 +52,7 @@ static void menu_hit(int id, int arg, bool lng)
     case A_GOTO: ui_push(&ui_goto_screen); break;
     case A_TEXT: ui_push(&ui_text_screen); break;
     case A_LIGHT: ui_light_open(); break;
+    case A_SCREEN: ui_push(&ui_screen_screen); break;
     case A_SYNC: ui_reader_sync_now(); break;
     case A_FINISHED: ui_reader_mark_finished(); break;
     case A_RESUME: ui_pop(); break;
@@ -248,8 +252,11 @@ const ui_screen_t ui_goto_screen = {
 
 /* ---- text settings ---- */
 
+/* Text and font rows, then the Screen and sleep rows (one table: both pages edit the same
+ * copy of the settings and save it the same way). */
 enum {
-    S_FONT, S_SIZE, S_SPACING, S_MARGIN, S_JUSTIFY, S_PARA, S_CLEAN, S_FAST, S_SLEEP, S_COUNT
+    S_FONT, S_SIZE, S_SPACING, S_MARGIN, S_JUSTIFY, S_PARA, S_HYPH, S_FOOTER, S_TEXT_ROWS,
+    S_CLEAN = S_TEXT_ROWS, S_FAST, S_SLEEP, S_COUNT
 };
 
 static rd_layout_settings_t s_lay;
@@ -257,6 +264,10 @@ static rd_prefs_t s_prefs;
 static bool s_edit_open;
 
 static const uint8_t SPACINGS[] = {100, 115, 130, 150, 175};
+
+static const char *const FOOTERS[RD_FOOTER_COUNT] = {
+    "Chapter and %", "Page in chapter", "Time left", "Progress bar", "Nothing",
+};
 
 static int spacing_index(uint8_t v)
 {
@@ -278,6 +289,8 @@ static void value_of(int row, char *out, size_t len)
     case S_MARGIN: snprintf(out, len, "%s", margins[s_lay.margin > 2 ? 2 : s_lay.margin]); break;
     case S_JUSTIFY: snprintf(out, len, "%s", s_lay.justify ? "Justified" : "Ragged right"); break;
     case S_PARA: snprintf(out, len, "%s", s_lay.para_spacing ? "Space between" : "Indent"); break;
+    case S_HYPH: snprintf(out, len, "%s", s_lay.hyphenate ? "Yes" : "No"); break;
+    case S_FOOTER: snprintf(out, len, "%s", FOOTERS[s_prefs.footer < RD_FOOTER_COUNT ? s_prefs.footer : 0]); break;
     case S_CLEAN: snprintf(out, len, "every %d pages", s_prefs.clean_every); break;
     case S_FAST: snprintf(out, len, "%s", s_prefs.fast_turns ? "Faster" : "Sharper"); break;
     case S_SLEEP: snprintf(out, len, "after %d min", s_prefs.sleep_min); break;
@@ -286,38 +299,96 @@ static void value_of(int row, char *out, size_t len)
 }
 
 static const char *const ROW_NAMES[S_COUNT] = {
-    "Font", "Text size", "Line spacing", "Margins", "Alignment", "Paragraphs", "Clear screen",
-    "Page turns", "Auto sleep",
+    "Font", "Text size", "Line spacing", "Margins", "Alignment", "Paragraphs", "Hyphenate words",
+    "Page footer", "Clear screen", "Page turns", "Auto sleep",
 };
 
-#define SET_ROW 74
+#define SET_ROW 60
+#define SCREEN_ROW 74
+#define PREVIEW_Y (TOP + 4 + S_TEXT_ROWS * SET_ROW + 10) /* the sample's frame line */
 
-static void text_draw(void)
+static void edit_begin(void)
 {
     if (!s_edit_open) {
         s_lay = rd_app()->layout;
         s_prefs = rd_app()->prefs;
         s_edit_open = true;
     }
-    ui_header("Text and font", "Applied when you go back");
-    int y = TOP + 6;
-    for (int r = 0; r < S_COUNT; r++) {
-        char v[40];
-        value_of(r, v, sizeof(v));
-        gfx_text(TEXT, MARGIN, y + 46, ROW_NAMES[r], GFX_INK);
-        const bool stepped = r == S_SIZE || r == S_SPACING || r == S_MARGIN || r == S_CLEAN || r == S_SLEEP;
-        if (stepped) {
-            const int bx = W - MARGIN - 64;
-            ui_button((EpdRect){bx, y + 8, 64, 56}, "+", A_SET, r * 2 + 1, false);
-            ui_button((EpdRect){bx - 72, y + 8, 64, 56}, "-", A_SET, r * 2, false);
-            gfx_text_right(TEXT_B, bx - 72 - 16, y + 46, v, GFX_INK);
-        } else {
-            const int vw = gfx_text_width(TEXT_B, v) + 32;
-            ui_button((EpdRect){W - MARGIN - vw, y + 8, vw, 56}, v, A_SET, r * 2 + 1, false);
-        }
-        gfx_hline(MARGIN, y + SET_ROW - 1, LIST_W, 0x00);
+}
+
+static bool stepped(int r)
+{
+    return r == S_SIZE || r == S_SPACING || r == S_MARGIN || r == S_CLEAN || r == S_SLEEP;
+}
+
+/* One settings row: its name, and "-" "+" buttons or one button that cycles the value. */
+static void setting_row(int r, int y, int row_h)
+{
+    char v[40];
+    value_of(r, v, sizeof(v));
+    const int bh = row_h - 12, by = y + 6, base = y + row_h / 2 + 10;
+    gfx_text(TEXT, MARGIN, base, ROW_NAMES[r], GFX_INK);
+    if (stepped(r)) {
+        const int bx = W - MARGIN - 64;
+        ui_button((EpdRect){bx, by, 64, bh}, "+", A_SET, r * 2 + 1, false);
+        ui_button((EpdRect){bx - 72, by, 64, bh}, "-", A_SET, r * 2, false);
+        gfx_text_right(TEXT_B, bx - 72 - 16, base, v, GFX_INK);
+    } else {
+        const int vw = gfx_text_width(TEXT_B, v) + 32;
+        ui_button((EpdRect){W - MARGIN - vw, by, vw, bh}, v, A_SET, r * 2 + 1, false);
+    }
+    gfx_hline(MARGIN, y + row_h - 1, LIST_W, 0x00);
+}
+
+/* The sample paragraphs: long words for the hyphenation, an italic word, a second paragraph
+ * for the indent or the space between paragraphs. */
+static const char SAMPLE1[] = "It was nearly dark when the letter finally arrived. Mara read it twice by the "
+                              "kitchen window, then folded it carefully, wondering how long the extraordinary "
+                              "news had been travelling to reach her.";
+static const char SAMPLE2[] = "Tomorrow, she decided, everything would be different. She put the kettle on, "
+                              "found a pencil and began to write her answer.";
+static const rd_run_t RUNS1[] = {{0, 0}};
+static const rd_run_t RUNS2[] = {{0, RD_STYLE_ITALIC}, {8, 0}};
+
+static void draw_preview(void)
+{
+    const rd_block_t blocks[2] = {
+        {.kind = RD_BLK_PARA, .flags = RD_BLKF_NO_INDENT, .text = SAMPLE1, .text_len = sizeof(SAMPLE1) - 1,
+         .runs = RUNS1, .nruns = 1, .cfi_path = ""},
+        {.kind = RD_BLK_PARA, .text = SAMPLE2, .text_len = sizeof(SAMPLE2) - 1, .runs = RUNS2, .nruns = 2,
+         .cfi_path = ""},
+    };
+    gfx_hline(MARGIN, PREVIEW_Y, LIST_W, 0x80);
+    const rd_page_geom_t geom = {.width = W, .height = H, .footer_height = 0};
+    rd_layout_preview(&s_lay, &geom, blocks, 2, PREVIEW_Y + 12, LIST_BOTTOM, rd_epd_fb());
+}
+
+static void text_draw(void)
+{
+    edit_begin();
+    ui_header("Text and font", "The sample below shows your choice");
+    int y = TOP + 4;
+    for (int r = 0; r < S_TEXT_ROWS; r++) {
+        setting_row(r, y, SET_ROW);
         y += SET_ROW;
     }
+    draw_preview();
+    ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Done", A_DONE, 0, true);
+}
+
+static void screen_draw(void)
+{
+    edit_begin();
+    ui_header("Screen and sleep", "How pages are drawn, and when the reader sleeps");
+    int y = TOP + 6;
+    for (int r = S_TEXT_ROWS; r < S_COUNT; r++) {
+        setting_row(r, y, SCREEN_ROW);
+        y += SCREEN_ROW;
+    }
+    ui_paragraph(TEXT, y + 40,
+                 "Clear screen: how often a page turn flashes once to clean up faint traces of earlier pages. "
+                 "Faster page turns are black and white only.",
+                 5);
     ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Done", A_DONE, 0, true);
 }
 
@@ -336,6 +407,8 @@ static void text_change(int row, int dir)
     case S_MARGIN: s_lay.margin = (uint8_t)step(s_lay.margin, dir, 0, 2); break;
     case S_JUSTIFY: s_lay.justify = !s_lay.justify; break;
     case S_PARA: s_lay.para_spacing = !s_lay.para_spacing; break;
+    case S_HYPH: s_lay.hyphenate = !s_lay.hyphenate; break;
+    case S_FOOTER: s_prefs.footer = (uint8_t)((s_prefs.footer + 1) % RD_FOOTER_COUNT); break;
     case S_CLEAN: {
         static const uint8_t opts[] = {1, 2, 3, 5, 8, 10, 15, 20, 30, 50};
         int i = 0;
@@ -396,26 +469,32 @@ void ui_text_settings_flush(void)
     text_apply_now(false);
 }
 
+/* Done, Back or BOOT: save, and back to the page (the menu when nothing needs a new layout). */
+static void settings_close(const ui_screen_t *self)
+{
+    text_apply();
+    if (ui_top() == self) {
+        ui_pop();
+    }
+}
+
 static void text_hit(int id, int arg, bool lng)
 {
     (void)lng;
     if (id == A_SET) {
-        text_change(arg / 2, arg % 2 ? 1 : -1);
-        ui_invalidate();
+        const int row = arg / 2;
+        text_change(row, arg % 2 ? 1 : -1);
+        /* a fast update of the row and the sample under it, not the whole screen */
+        const int y = TOP + 4 + row * SET_ROW;
+        ui_invalidate_area((EpdRect){0, y, W, (row == S_FOOTER ? y + SET_ROW : LIST_BOTTOM) - y});
     } else if (id == A_DONE) {
-        text_apply();
-        if (ui_top() == &ui_text_screen) {
-            ui_pop();
-        }
+        settings_close(&ui_text_screen);
     }
 }
 
 static bool text_back(void)
 {
-    text_apply();
-    if (ui_top() == &ui_text_screen) {
-        ui_pop();
-    }
+    settings_close(&ui_text_screen);
     return true;
 }
 
@@ -430,5 +509,32 @@ const ui_screen_t ui_text_screen = {
     .draw = text_draw,
     .on_hit = text_hit,
     .on_back = text_back,
+    .leave = text_leave,
+};
+
+static void screen_hit(int id, int arg, bool lng)
+{
+    (void)lng;
+    if (id == A_SET) {
+        const int row = arg / 2;
+        text_change(row, arg % 2 ? 1 : -1);
+        const int y = TOP + 6 + (row - S_TEXT_ROWS) * SCREEN_ROW;
+        ui_invalidate_area((EpdRect){0, y, W, SCREEN_ROW});
+    } else if (id == A_DONE) {
+        settings_close(&ui_screen_screen);
+    }
+}
+
+static bool screen_back(void)
+{
+    settings_close(&ui_screen_screen);
+    return true;
+}
+
+const ui_screen_t ui_screen_screen = {
+    .name = "screen",
+    .draw = screen_draw,
+    .on_hit = screen_hit,
+    .on_back = screen_back,
     .leave = text_leave,
 };

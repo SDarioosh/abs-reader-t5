@@ -51,7 +51,8 @@ OPEN = (139, 913)            # detail of a downloaded book
 NEXT, MENU = (450, 500), (270, 480)
 MENU_TEXT, MENU_SYNC = (270, 320), (270, 400)
 JUMP = (155, 552)            # "Jump" in the "further on elsewhere" dialog
-TEXT_TAPS = [(480, 147), (492, 221), (420, 295), (492, 369), (480, 443), (470, 517)]
+# Text and font: rows 60 px from y 108; toggles at x 480, "-" at 420, "+" at 492
+TEXT_TAPS = [(480, 138), (492, 198), (420, 258), (492, 318), (480, 378), (470, 438), (480, 498), (440, 558)]
 
 
 def sh(*args, **kw):
@@ -240,7 +241,7 @@ class Walk:
 
         def s09():
             self.tap(MENU_TEXT)
-            for xy in TEXT_TAPS:   # font, size, spacing, margins, alignment, paragraphs
+            for xy in TEXT_TAPS:   # font, size, spacing, margins, alignment, paragraphs, hyphens, footer
                 self.tap(xy)
             self.shot("09-text-settings")
             self.tap(BOTTOM, quiet=4)

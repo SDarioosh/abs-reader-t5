@@ -58,7 +58,7 @@ def row_xy(i):
 
 
 def text_xy(row, plus):
-    y = 146 + 74 * row
+    y = 138 + 60 * row  # Text and font rows (ui_reader_menu.c SET_ROW)
     return (492 if plus else 420, y)
 
 
@@ -472,13 +472,13 @@ class Scenarios(walk.Walk):
         rel = []
         plan = [[(1, True)] * 4 + [(2, True)] * 4 + [(3, True)] * 2,      # biggest
                 [(1, False)] * 4 + [(2, False)] * 4 + [(3, False)] * 2,   # smallest
-                [(0, None), (4, None), (5, None)],                         # toggles
-                [(0, None), (4, None), (5, None)]]                         # and back
+                [(0, None), (4, None), (5, None), (6, None)],              # toggles
+                [(0, None), (4, None), (5, None), (6, None)]]              # and back
         for i, taps in enumerate(plan):
             self.tap(walk.MENU)
             self.tap(walk.MENU_TEXT)
             for row, plus in taps:
-                xy = (480, 146 + 74 * row) if plus is None else text_xy(row, plus)
+                xy = (480, 138 + 60 * row) if plus is None else text_xy(row, plus)
                 self.tap(xy, quiet=1.5)
             m = e.mark()
             self.tap(walk.BOTTOM, quiet=4)
