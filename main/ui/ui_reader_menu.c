@@ -17,7 +17,7 @@ enum {
     A_CONTENTS = 1, A_GOTO, A_TEXT, A_LIGHT, A_SYNC, A_FINISHED, A_RESUME,
     A_TOC, A_PREV, A_NEXT,
     A_PCT, A_GO,
-    A_SET, A_DONE, A_SCREEN,
+    A_SET, A_DONE, A_SCREEN, A_CLEAN, A_WHERE,
 };
 
 /* ---- menu ---- */
@@ -37,6 +37,15 @@ static void menu_draw(void)
     y = ui_list_row(y, "Sync my place", NULL, A_SYNC, 0);
     y = ui_list_row(y, "Mark as finished", NULL, A_FINISHED, 0);
     y = ui_list_row(y, "Screen and sleep", NULL, A_SCREEN, 0);
+    /* With the side button turning pages, this is the clean refresh its hold used to do. */
+    y = ui_list_row(y, "Clear ghosting", NULL, A_CLEAN, 0);
+    /* Last, so the rows above never move (it comes and goes): after a jump, the way back. */
+    const int back = ui_reader_back_pct();
+    if (back >= 0) {
+        char pct[16];
+        snprintf(pct, sizeof(pct), "%d%%", back);
+        y = ui_list_row(y, "Back to where I was", pct, A_WHERE, 0);
+    }
     (void)y;
     ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Back to the book", A_RESUME, 0, true);
 }
@@ -55,6 +64,11 @@ static void menu_hit(int id, int arg, bool lng)
     case A_SCREEN: ui_push(&ui_screen_screen); break;
     case A_SYNC: ui_reader_sync_now(); break;
     case A_FINISHED: ui_reader_mark_finished(); break;
+    case A_CLEAN:
+        ui_pop(); /* the page, with one flash */
+        ui_invalidate_clean();
+        break;
+    case A_WHERE: ui_reader_go_back_place(); break;
     case A_RESUME: ui_pop(); break;
     default: break;
     }
@@ -256,7 +270,7 @@ const ui_screen_t ui_goto_screen = {
  * copy of the settings and save it the same way). */
 enum {
     S_FONT, S_SIZE, S_SPACING, S_MARGIN, S_JUSTIFY, S_PARA, S_HYPH, S_FOOTER, S_TEXT_ROWS,
-    S_CLEAN = S_TEXT_ROWS, S_FAST, S_SLEEP, S_COUNT
+    S_CLEAN = S_TEXT_ROWS, S_FAST, S_SLEEP, S_SIDE, S_COUNT
 };
 
 static rd_layout_settings_t s_lay;
@@ -264,10 +278,6 @@ static rd_prefs_t s_prefs;
 static bool s_edit_open;
 
 static const uint8_t SPACINGS[] = {100, 115, 130, 150, 175};
-
-static const char *const FOOTERS[RD_FOOTER_COUNT] = {
-    "Chapter and %", "Page in chapter", "Time left", "Progress bar", "Nothing",
-};
 
 static int spacing_index(uint8_t v)
 {
@@ -290,17 +300,18 @@ static void value_of(int row, char *out, size_t len)
     case S_JUSTIFY: snprintf(out, len, "%s", s_lay.justify ? "Justified" : "Ragged right"); break;
     case S_PARA: snprintf(out, len, "%s", s_lay.para_spacing ? "Space between" : "Indent"); break;
     case S_HYPH: snprintf(out, len, "%s", s_lay.hyphenate ? "Yes" : "No"); break;
-    case S_FOOTER: snprintf(out, len, "%s", FOOTERS[s_prefs.footer < RD_FOOTER_COUNT ? s_prefs.footer : 0]); break;
+    case S_FOOTER: snprintf(out, len, "%s", rd_footer_name(s_prefs.footer)); break;
     case S_CLEAN: snprintf(out, len, "every %d pages", s_prefs.clean_every); break;
     case S_FAST: snprintf(out, len, "%s", s_prefs.fast_turns ? "Faster" : "Sharper"); break;
     case S_SLEEP: snprintf(out, len, "after %d min", s_prefs.sleep_min); break;
+    case S_SIDE: snprintf(out, len, "%s", s_prefs.side_button == RD_SIDE_LIGHT ? "Light" : "Turn pages"); break;
     default: out[0] = '\0'; break;
     }
 }
 
 static const char *const ROW_NAMES[S_COUNT] = {
     "Font", "Text size", "Line spacing", "Margins", "Alignment", "Paragraphs", "Hyphenate words",
-    "Page footer", "Clear screen", "Page turns", "Auto sleep",
+    "Page footer", "Clear screen", "Page turns", "Auto sleep", "Side button",
 };
 
 #define SET_ROW 60
@@ -385,10 +396,12 @@ static void screen_draw(void)
         setting_row(r, y, SCREEN_ROW);
         y += SCREEN_ROW;
     }
-    ui_paragraph(TEXT, y + 40,
-                 "Clear screen: how often a page turn flashes once to clean up faint traces of earlier pages. "
-                 "Faster page turns are black and white only.",
-                 5);
+    ui_paragraph(TEXT, y + 36,
+                 "Clear screen: how often a page turn flashes once to clean up faint traces of earlier pages "
+                 "(a new chapter and a page with a picture flash too). Faster page turns are black and white "
+                 "only. Side button on a page: Turn pages is next page, held for the page before; the light "
+                 "is then in the book's menu.",
+                 8);
     ui_button((EpdRect){MARGIN, ROW_Y, LIST_W, ROW_H - 8}, "Done", A_DONE, 0, true);
 }
 
@@ -408,7 +421,7 @@ static void text_change(int row, int dir)
     case S_JUSTIFY: s_lay.justify = !s_lay.justify; break;
     case S_PARA: s_lay.para_spacing = !s_lay.para_spacing; break;
     case S_HYPH: s_lay.hyphenate = !s_lay.hyphenate; break;
-    case S_FOOTER: s_prefs.footer = (uint8_t)((s_prefs.footer + 1) % RD_FOOTER_COUNT); break;
+    case S_FOOTER: s_prefs.footer = (uint8_t)rd_footer_next(s_prefs.footer); break;
     case S_CLEAN: {
         static const uint8_t opts[] = {1, 2, 3, 5, 8, 10, 15, 20, 30, 50};
         int i = 0;
@@ -419,6 +432,7 @@ static void text_change(int row, int dir)
         break;
     }
     case S_FAST: s_prefs.fast_turns = !s_prefs.fast_turns; break;
+    case S_SIDE: s_prefs.side_button = s_prefs.side_button == RD_SIDE_LIGHT ? RD_SIDE_TURN : RD_SIDE_LIGHT; break;
     case S_SLEEP: {
         static const uint8_t opts[] = {2, 5, 10, 15, 20, 30, 60, 120};
         int i = 0;

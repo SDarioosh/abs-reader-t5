@@ -360,6 +360,12 @@ static void on_button(t5_button_t b, bool lng)
         return;
     }
     if (b == T5_BUTTON_SIDE) {
+        /* On the reading page it turns pages (Kobo's page buttons), unless Screen and sleep
+         * says Light; the light and a clean refresh are then in the reader's menu. Every other
+         * screen keeps the light, and the hold for a clean refresh. */
+        if (ui_reader_side_button(lng)) {
+            return;
+        }
         if (lng) {
             ui_invalidate_clean(); /* held: a clean refresh against ghosting */
         } else {
