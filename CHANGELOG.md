@@ -25,6 +25,27 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   paste the API key on the page that opens, and the reader signs in. No USB cable needed. The
   console and `tools/set-apikey.ps1` still work.
 - This changelog, and the README's status and quick start brought up to date.
+- **Search** at the top of *All books*: type a word from the title and the library's ebooks
+  that match are listed with their covers and "On card" marks; tap one for its page. Offline,
+  no matches and server errors are said in plain words, with *Retry*.
+- *On this reader* has a **Recent** order (the book read last first, from the card, works
+  offline). It is the first choice there, and the order chosen is remembered. Sorting that tab
+  no longer asks the server.
+- The library list comes back on the tab a book was opened from, switching tabs no longer
+  reads the whole card again, and each book's details are read from the card once (later
+  only its reading position is checked).
+- Covers: a row that already shows its cover asks for nothing, and covers that failed for a
+  network error are tried again a minute later, or as soon as the server answers again.
+- The *Install* question shows what's new in the release, in a few short lines.
+- An update is checked against the release's SHA-256 before the new build may start: a file
+  damaged on the way is refused and the running firmware stays. Releases now publish
+  `abs_reader_t5.bin.sha256` and `abs_reader_t5.bin.notes` next to the image.
+- About once a week, at the end of a sync that already has Wi-Fi on, the reader looks for a
+  new release; Settings then shows *Update available*. It never turns Wi-Fi on for this.
+- A small log on the card (`/abs-reader/log.txt`, at most 128 KB, then rotated): warnings,
+  errors and key events, written in batches, never with keys, passwords or secret parts of
+  addresses. After a crash, freeze or power dip the reader says once that it restarted after
+  a problem; *About this reader* shows how it last started and the last problem.
 
 ## 0.2.1 (2026-12-18)
 

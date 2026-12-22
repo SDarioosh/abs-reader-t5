@@ -18,6 +18,7 @@ The `sync_*` tests (sources in `test/sync/`):
 | `sync_merge` | the merge rules: every case of the Android app's `ProgressMergeTest` and `ClockSkewTest`, plus push log, apply, resetMissing rules and HTTP `Date` parsing |
 | `sync_progress` | `progress.json` JSON round trip and atomic save/load (including the FAT `.tmp` fallback) |
 | `sync_client` | `abs_client` against a fake transport: API key sign-in (`/api/me` with the key as Bearer, a revoked key, an outage that isn't a bad key, no refresh attempt on a 401), login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me` walked record by record (and the progress list left out of the login and refresh answers), libraries beyond the limit (book libraries kept), downloads via `.part` (network drop keeps it and the next try continues with Range, a server that ignores Range, cancel, 404, SD error) |
+| `sync_util` | small firmware helpers that need no ESP-IDF: release notes shortened for the Install dialog (bullets, first sentences, links and Markdown dropped, UTF-8 safe), the release checksum file parsed and compared, the sibling `.sha256`/`.notes` addresses, version order, and the card log's line level, secret scrubbing (URL queries, user info, Bearer tokens, `key=`/`password:` values), buffer that drops whole old lines, and rotation |
 | `sync_engine` | the sync engine against an in-memory fake ABS: push, pull, stale echo, hide/unhide, mark unread (DELETE), offline queueing, clock skew from `Date` headers, `rd_sync_all` with resetMissing and the open book |
 
 ### Live test against a real Audiobookshelf
@@ -193,6 +194,8 @@ the tasks' stack high-water marks) for the leak check.
 | `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in; the library config.json names opens, not the account's default |
 | `paging` | 62 items: the second chunk loads while paging, the last page, a swipe past it does nothing |
 | `sort_spam` | Sort tapped twice while the first list is still loading (slow server): the list ends in the order the label says |
+| `search` | Search typed on the keyboard: "filler" lists many (a second page, one opened and Back to the results), nonsense lists none, the server down shows a message and Retry finds the book once it is back |
+| `card_sort` | On this reader: four Sort presses go round Recent, title, author, newest and back, with no list request to the server |
 | `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
 | `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
 | `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |
@@ -207,7 +210,7 @@ the tasks' stack high-water marks) for the leak check.
 | `sleep_during_download` | sleep while a download runs: no `.part` left |
 | `delete_last_then_sleep` | the last read book deleted: the Asleep screen falls back to text |
 | `key_revoked` | the API key revoked (every `/api/` call answers 401): a message, no refresh tried, the key checked again; after the server accepts it again a restart signs in with the stored key |
-| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
+| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; an image whose published `.sha256` doesn't match is refused before it may start; with the right `.sha256` and a `.notes` file, the notes are read and the checksum matches; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
 
 The update scenario can't test the rollback of a build that fails its first start: the
 bootloader's flash writes hang in Espressif's QEMU, so the emulator build turns rollback off

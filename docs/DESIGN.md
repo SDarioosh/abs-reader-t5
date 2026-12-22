@@ -204,7 +204,8 @@ a clean (GC16) refresh.
 
 ```
 main/
-  app_main.c            boot: board, SD, display, settings, UI loop
+  app_main.c            boot: board, SD, display, settings, the card log, UI loop
+  app/                  app state, settings, network task and jobs, the card log (rd_log)
   board/                T5 drivers from Athena (rd_board, rd_epd, rd_touch, gesture, gfx)
   storage/              SD card (SDSPI, FAT, mounted at /sdcard), small file helpers
   net/                  Wi-Fi station, esp_http_client transport (rd_http_ops_t)
