@@ -51,6 +51,7 @@ OPEN = (139, 913)            # detail of a downloaded book
 NEXT, MENU = (450, 500), (270, 480)
 MENU_TEXT, MENU_SYNC = (270, 320), (270, 486)   # rows 84 px from y 108; Light sits between
 JUMP = (155, 552)            # "Jump" in the "further on elsewhere" dialog
+PANEL = (270, 254)           # library: the Continue reading panel (two rows from y 166)
 # Text and font: rows 60 px from y 108; toggles at x 480, "-" at 420, "+" at 492
 TEXT_TAPS = [(480, 138), (492, 198), (420, 258), (492, 318), (480, 378), (470, 438), (480, 498), (440, 558)]
 
@@ -290,12 +291,20 @@ class Walk:
             e.wait_for(r"woke from deep sleep", 1, since=0)
             self.shot("15-woken-same-page")
 
+        def s16():
+            m = e.mark()
+            self.act("button boot", quiet=4)   # back to the library: Continue reading on top
+            e.wait_for(rf"library: continue reading: {lantern}", 30, since=m)
+            self.shot("16-library-continue")
+            self.tap(PANEL, wait=rf"reader: opened {lantern} at", timeout=120, quiet=4)
+            self.shot("17-continued-same-page")
+
         for name, fn in [("start-up", s01), ("sign-in, library with covers", s02),
                          ("book detail", s03), ("download to the card", s04),
                          ("open", s06), ("turn pages", s07), ("reader menu", s08),
                          ("text settings", s09), ("Sync now: push", s11),
                          ("server PATCH, pull, jump", s12), ("sleep cover", s14),
-                         ("wake", s15)]:
+                         ("wake", s15), ("Continue reading panel", s16)]:
             self.step(name, fn)
 
     def _has_progress(self, item):

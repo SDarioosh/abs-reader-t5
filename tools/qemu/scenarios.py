@@ -74,6 +74,10 @@ def row_xy(i):
     return (270, 210 + 88 * i)
 
 
+ROWS = 8         # library rows a page
+PANEL_SLOTS = 2  # the Continue reading panel takes two rows at the top of a tab's first page
+
+
 def text_xy(row, plus):
     y = 138 + 60 * row  # Text and font rows (ui_reader_menu.c SET_ROW)
     return (492 if plus else 420, y)
@@ -158,11 +162,17 @@ class Scenarios(walk.Walk):
         path = re.sub(r"([?&])limit=\d+", r"\1limit=200", path)
         return [i["id"] for i in walk.api("GET", path, self.token)["results"]]
 
+    def lead(self):
+        """Rows the Continue reading panel takes on the first page: the library logs its book
+        at every rescan of the card ("continue reading: <id>" or "none")."""
+        got = self.log_since(0, r"library: continue reading: ")
+        return PANEL_SLOTS if got and not got[-1].rstrip().endswith(": none") else 0
+
     def open_detail(self, title):
         """From the library's first tab: page to the book's row and open its detail."""
         e = self.e
         idx = self.order().index(self.ids[title])
-        page, row = divmod(idx, 8)
+        page, row = divmod(idx + self.lead(), ROWS)
         for _ in range(page):
             self.act("swipe up", quiet=2)
         m = e.mark()
@@ -253,7 +263,7 @@ class Scenarios(walk.Walk):
         m = e.mark()
         pages = 0
         n = len(self.ids)
-        for _ in range((n - 1) // 8):   # 8 a page
+        for _ in range((n + self.lead() - 1) // ROWS):   # 8 a page, the panel's two rows first
             self.act("swipe up", quiet=2)
             pages += 1
         self.shot("last-page")
