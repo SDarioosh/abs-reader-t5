@@ -418,6 +418,49 @@ static void test_file_format(void)
     rd_cover_free(&img);
 }
 
+/* rd_cover_half: the book screen's cover at half size for the library's panel and grid */
+static void test_half(void)
+{
+    rd_cover_img_t src = {5, 3, NULL}, out = {0};
+    src.px = calloc(3, (size_t)rd_cover_stride(5));
+    CHECK(src.px != NULL);
+    if (!src.px) {
+        return;
+    }
+    /* row values: x * 3 on every row, so a 2 x 2 mean is (6x + 3) / 2 rounded */
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 5; x++) {
+            uint8_t *b = &src.px[y * rd_cover_stride(5) + x / 2];
+            const uint8_t v = (uint8_t)(x * 3);
+            *b = (x & 1) ? (uint8_t)((*b & 0x0F) | (v << 4)) : (uint8_t)((*b & 0xF0) | v);
+        }
+        src.px[y * rd_cover_stride(5) + 2] |= 0xF0; /* the odd width's padding nibble */
+    }
+    CHECK_EQ_INT(rd_cover_half(&src, &out), RD_COVER_OK);
+    CHECK(out.w == 3 && out.h == 2);
+    CHECK_EQ_INT(rd_cover_get(&out, 0, 0), 2);  /* (0 + 3) / 2 = 1.5 -> 2 */
+    CHECK_EQ_INT(rd_cover_get(&out, 1, 0), 8);  /* (6 + 9) / 2 = 7.5 -> 8 */
+    CHECK_EQ_INT(rd_cover_get(&out, 2, 0), 12); /* the odd column alone */
+    CHECK_EQ_INT(rd_cover_get(&out, 2, 1), 12); /* the odd row and column: one pixel */
+    CHECK_EQ_INT(out.px[1] >> 4, 0xF);           /* padding stays white */
+    rd_cover_free(&out);
+    CHECK_EQ_INT(rd_cover_half(NULL, &out), RD_COVER_E_ARG);
+    rd_cover_free(&src);
+    /* a real detail-sized cover: 200 x 300 -> 100 x 150, every pixel on the 16 levels */
+    const gen_t g = {400, 600, 3, {0}, false, 0, 90, SYN_COVER};
+    size_t len;
+    uint8_t *jpg = make_jpeg(&g, &len);
+    rd_grey_t grey;
+    CHECK_EQ_INT(rd_jpeg_decode_grey(jpg, len, 200, 300, &grey), 0);
+    free(jpg);
+    CHECK_EQ_INT(rd_cover_render(&grey, 200, 300, &src), RD_COVER_OK);
+    rd_grey_free(&grey);
+    CHECK_EQ_INT(rd_cover_half(&src, &out), RD_COVER_OK);
+    CHECK(out.w == 100 && out.h == 150);
+    rd_cover_free(&src);
+    rd_cover_free(&out);
+}
+
 static void test_make(void)
 {
     size_t len;
@@ -562,6 +605,7 @@ int main(int argc, char **argv)
     RUN(test_render);
     RUN(test_file_format);
     RUN(test_make);
+    RUN(test_half);
     RUN(test_sleep_screen);
     printf("renders in %s\n", g_render);
     CHECK_DONE();

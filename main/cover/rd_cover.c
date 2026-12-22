@@ -223,6 +223,38 @@ void rd_cover_free(rd_cover_img_t *img)
     }
 }
 
+int rd_cover_half(const rd_cover_img_t *src, rd_cover_img_t *out)
+{
+    if (!src || !src->px || src->w < 1 || src->h < 1 || !out) {
+        return RD_COVER_E_ARG;
+    }
+    const int w = (src->w + 1) / 2, h = (src->h + 1) / 2, stride = rd_cover_stride(w);
+    uint8_t *px = rd_cover_malloc((size_t)stride * (size_t)h);
+    if (!px) {
+        return RD_JPEG_E_NOMEM;
+    }
+    memset(px, 0xFF, (size_t)stride * (size_t)h); /* an odd width's last nibble stays white */
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            /* the mean of the 2 x 2 source pixels (fewer at an odd edge), rounded */
+            int sum = 0, n = 0;
+            for (int dy = 0; dy < 2 && 2 * y + dy < src->h; dy++) {
+                for (int dx = 0; dx < 2 && 2 * x + dx < src->w; dx++) {
+                    sum += rd_cover_get(src, 2 * x + dx, 2 * y + dy);
+                    n++;
+                }
+            }
+            const uint8_t v = (uint8_t)((sum + n / 2) / n);
+            uint8_t *b = &px[y * stride + x / 2];
+            *b = (x & 1) ? (uint8_t)((*b & 0x0F) | (v << 4)) : (uint8_t)((*b & 0xF0) | v);
+        }
+    }
+    out->w = w;
+    out->h = h;
+    out->px = px;
+    return RD_COVER_OK;
+}
+
 int rd_cover_save(const char *path, const rd_cover_img_t *img)
 {
     if (!path || !img || !img->px || img->w < 1 || img->h < 1 || img->w > RD_COVER_MAX_DIM ||
