@@ -173,7 +173,7 @@ int main(int argc, char **argv)
     snprintf(word, sizeof(word), "%.63s", item->title);
     word[strcspn(word, " ")] = '\0';
     abs_item_t found[10];
-    int nf = abs_search(&a, lib->id, word, found, 10);
+    int nf = abs_search(&a, lib->id, word, 10, found, 10);
     bool in_search = false;
     for (int i = 0; i < nf; i++) in_search |= strcmp(found[i].id, item->id) == 0;
     EXPECT(in_search, "search \"%s\" finds it", word);

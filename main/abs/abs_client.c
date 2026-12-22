@@ -704,22 +704,28 @@ int abs_library_items(abs_client_t *c, const char *library_id, int page, int lim
     return n;
 }
 
-int abs_search(abs_client_t *c, const char *library_id, const char *query, abs_item_t *out, int max)
+int abs_search(abs_client_t *c, const char *library_id, const char *query, int limit, abs_item_t *out,
+               int max)
 {
     char lib[ABS_ID_LEN * 3], q[384];
     url_encode(library_id, lib, sizeof(lib));
     url_encode(query ? query : "", q, sizeof(q));
+    if (limit <= 0) limit = max;
     char url[URL_MAX];
-    if (!make_url(c, url, "/api/libraries/%s/search?q=%s&limit=%d", lib, q, max)) return ABS_ERR_HTTP;
+    if (!make_url(c, url, "/api/libraries/%s/search?q=%s&limit=%d", lib, q, limit)) return ABS_ERR_HTTP;
     cJSON *root;
-    abs_err_t e = authed_json(c, url, CAP_PAGE, &root);
+    /* Search answers carry expanded items (an audiobook's every track): a bigger cap. */
+    abs_err_t e = authed_json(c, url, CAP_ITEM, &root);
     if (e != ABS_OK) return e;
     int n = 0;
     const cJSON *book;
     cJSON_ArrayForEach(book, cJSON_GetObjectItemCaseSensitive(root, "book"))
     {
         if (n >= max) break;
-        if (parse_item(cJSON_GetObjectItemCaseSensitive(book, "libraryItem"), &out[n])) n++;
+        if (parse_item(cJSON_GetObjectItemCaseSensitive(book, "libraryItem"), &out[n]) &&
+            out[n].ebook_format[0]) {
+            n++;
+        }
     }
     cJSON_Delete(root);
     return n;
