@@ -25,7 +25,14 @@
  * title, author, the chapter, "% read" and the time left at the reader's own pace. One tap opens
  * it at its place. The list runs on under it, so paging counts the panel as two rows of the
  * first page (rows keep their height, and every later page is full). Its details are worked
- * out once per rescan (book.idx is read for the chapter and the words left), not per draw. */
+ * out once per rescan (book.idx is read for the chapter and the words left), not per draw.
+ *
+ * On this reader can also show its books as a grid of covers, three by three, with the title
+ * and "% read" under each (KOReader's mosaic, CrossInk's grid); Grid / List beside Sort
+ * switches, and the choice is kept (NVS "dl_grid"). The covers are the book screen's covers at
+ * half size (ui_cover_draw_medium: made at download, so no network and no JPEG decode), and
+ * missing ones arrive in one partial update of the grid, as thumbnails do in the list. The
+ * panel takes the grid's first row of the first page. */
 #include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -67,6 +74,14 @@ static const char *TAG = "library";
 /* The search screen's list: no tabs, so it starts higher, with as many rows. */
 #define S_LIST_Y (TOP + 4)
 #define SEARCH_BTN ((EpdRect){W - MARGIN - 120, 6, 120, 52})
+/* The cover grid of On this reader: three by three cells, each a half-size cover over its
+ * title and "% read". */
+#define GRID_COLS 3
+#define GRID_N (GRID_COLS * 3)
+#define CELL_W (LIST_W / GRID_COLS)
+#define CELL_H ((LIST_BOTTOM - LIST_Y) / 3)
+/* Slots on a page: rows of the list, or cells of the grid. */
+#define SLOTS_MAX (GRID_N > ROWS ? GRID_N : ROWS)
 /* The Continue reading panel: two rows' height at the top of a tab's first page. */
 #define PANEL_SLOTS 2
 #define PANEL_BOX ((EpdRect){MARGIN, LIST_Y + 3, LIST_W, PANEL_SLOTS * ITEM_H - 10})
@@ -79,10 +94,12 @@ static const char *TAG = "library";
 _Static_assert((LIST_BOTTOM - S_LIST_Y) / ITEM_H >= ROWS, "the search list has a page's rows");
 _Static_assert(RD_MEDIUM_H + 16 <= PANEL_SLOTS * ITEM_H - 10, "the panel's cover fits in it");
 _Static_assert(ROWS > PANEL_SLOTS, "the first page has rows under the panel");
+_Static_assert(CELL_W >= RD_MEDIUM_W + 8 && CELL_H >= RD_MEDIUM_H + 76, "a grid cell holds its cover and two lines");
+_Static_assert(PANEL_SLOTS * ITEM_H + 2 * CELL_H <= LIST_BOTTOM - LIST_Y, "the panel and two grid rows fit");
 
 enum {
     A_TAB = 1, A_SORT, A_ROW, A_PREV, A_NEXT, A_STATUS, A_REFRESH, A_LIBS, A_PICK,
-    A_SEARCH, A_SEARCH_AGAIN, A_SEARCH_RETRY, A_CONTINUE,
+    A_SEARCH, A_SEARCH_AGAIN, A_SEARCH_RETRY, A_CONTINUE, A_VIEW,
 };
 
 /* The Downloaded tab's own order (NVS "dl_sort"). */
@@ -125,8 +142,9 @@ static struct {
     bool covers_pending;     /* an RD_JOB_COVERS job is queued or running */
     int64_t covers_off_until; /* it failed for the network: no new job before this (mono ms) */
     /* rows of the page drawn last whose thumbnail isn't on the card (no file to look for) */
-    bool row_missing[ROWS];
-} L = {.dl_stale = true, .dl_sort = -1};
+    bool row_missing[SLOTS_MAX];
+    int grid; /* On this reader as a cover grid: 1, a list: 0, not read from NVS yet: -1 */
+} L = {.dl_stale = true, .dl_sort = -1, .grid = -1};
 
 /* The Continue reading panel's book, chosen at each rescan of the card. */
 static struct {
@@ -154,6 +172,15 @@ static void covers_page_changed(void);
 static int64_t mono_ms(void)
 {
     return esp_timer_get_time() / 1000;
+}
+
+/* On this reader shown as a cover grid (not the search screen, which is a list). */
+static bool grid(void)
+{
+    if (L.grid < 0) {
+        L.grid = rd_settings_get_int("dl_grid", 0) ? 1 : 0;
+    }
+    return L.tab == 1 && L.grid == 1;
 }
 
 static int dl_sort(void)
@@ -551,6 +578,16 @@ static void choose_library(void)
 
 /* ---- drawing ---- */
 
+static void draw_cell_text(const EpdFont *f, int x0, int y, const char *s)
+{
+    const int w = gfx_text_width(f, s);
+    if (w <= CELL_W - 8) {
+        gfx_text(f, x0 + (CELL_W - w) / 2, y, s, GFX_INK);
+    } else {
+        gfx_text_fit(f, x0 + 4, y, CELL_W - 8, s, GFX_INK);
+    }
+}
+
 static const char *sort_label(void)
 {
     if (L.tab == 1) {
@@ -600,6 +637,24 @@ static bool draw_row(int y, const abs_item_t *it, int idx, const dl_t *dl)
     return cover;
 }
 
+/* Grid / List as a square button with the picture of what a tap switches to (as Kindle's
+ * library does): nine small covers, or three lines. A word would not fit beside Sort. */
+static void draw_view_button(EpdRect r)
+{
+    gfx_frame(r, 0x00);
+    const int x0 = r.x + (r.width - 22) / 2, y0 = r.y + (r.height - 22) / 2;
+    for (int i = 0; i < 3; i++) {
+        if (grid()) {
+            gfx_fill((EpdRect){x0, y0 + 2 + i * 8, 22, 3}, 0x00); /* list lines */
+        } else {
+            for (int j = 0; j < 3; j++) {
+                gfx_fill((EpdRect){x0 + j * 8, y0 + i * 8, 6, 6}, 0x00); /* covers */
+            }
+        }
+    }
+    ui_hit(r, A_VIEW, 0, true);
+}
+
 static void draw_tabs(void)
 {
     const char *names[2] = {"All books", "On this reader"};
@@ -617,6 +672,9 @@ static void draw_tabs(void)
     const char *sl = sort_label();
     const int sw = gfx_text_width(TEXT, sl) + 24;
     ui_button((EpdRect){W - MARGIN - sw, TAB_Y + 6, sw, 44}, sl, A_SORT, 0, false);
+    if (L.tab == 1) {
+        draw_view_button((EpdRect){W - MARGIN - sw - 8 - 44, TAB_Y + 6, 44, 44});
+    }
     gfx_hline(0, TAB_Y + TAB_H, W, 0x00);
 }
 
@@ -625,17 +683,30 @@ static int pages_of(int n)
     return n <= 0 ? 1 : (n + ROWS - 1) / ROWS;
 }
 
-/* Rows the Continue reading panel takes at the top of a tab's first page (0: no panel). The
- * list's slots count it as items before the first book, so every page but the first is full. */
+/* Slots on a page of the tab shown: rows, or grid cells. */
+static int per_page(void)
+{
+    return grid() ? GRID_N : ROWS;
+}
+
+/* Slots the Continue reading panel takes at the top of a tab's first page (0: no panel): two
+ * rows, or the grid's first row. The slots count it as items before the first book, so
+ * every page but the first is full. */
 static int lead(void)
 {
-    return C.valid ? PANEL_SLOTS : 0;
+    return C.valid ? (grid() ? GRID_COLS : PANEL_SLOTS) : 0;
+}
+
+static int tab_pages(int n)
+{
+    n += lead();
+    return n <= 0 ? 1 : (n + per_page() - 1) / per_page();
 }
 
 /* The item index shown in slot i of page `page` of a tab, or < 0 for a panel slot. */
 static int slot_item(int page, int i)
 {
-    return page * ROWS + i - lead();
+    return page * per_page() + i - lead();
 }
 
 static const dl_t *panel_book(void)
@@ -655,7 +726,7 @@ static int list_count(void)
 
 static void draw_message(const char *msg)
 {
-    const int y = LIST_Y + (L.page[L.tab] == 0 ? lead() : 0) * ITEM_H + 50; /* under the panel */
+    const int y = LIST_Y + (L.page[L.tab] == 0 && lead() ? PANEL_SLOTS * ITEM_H : 0) + 50; /* under the panel */
     gfx_wrap(TEXT, MARGIN, y, LIST_W, msg, GFX_INK, 0, 6);
 }
 
@@ -721,12 +792,12 @@ static void request_covers(void)
     }
     char (*ids)[ABS_ID_LEN] = NULL;
     int n = 0;
-    for (int i = 0; i < ROWS; i++) {
+    for (int i = 0; i < SLOTS_MAX; i++) {
         const abs_item_t *it = page_item(i);
         if (!it || !it->id[0] || !L.row_missing[i] || rd_net_no_cover(it->id)) {
             continue;
         }
-        if (!ids && !(ids = calloc(ROWS, ABS_ID_LEN))) {
+        if (!ids && !(ids = calloc(SLOTS_MAX, ABS_ID_LEN))) {
             return;
         }
         snprintf(ids[n++], ABS_ID_LEN, "%s", it->id);
@@ -753,9 +824,33 @@ static void covers_page_changed(void)
 
 static void note_row(int i, bool drew_cover)
 {
-    if (i >= 0 && i < ROWS) {
+    if (i >= 0 && i < SLOTS_MAX) {
         L.row_missing[i] = !drew_cover;
     }
+}
+
+/* Cell i of a grid page (the panel, when shown, is the first row of the first page): the
+ * half-size cover, the title and "% read". Returns false when the cover isn't on the card. */
+static bool draw_cell(int i, const dl_t *d, int k)
+{
+    const int r = i / GRID_COLS, c = i % GRID_COLS;
+    const bool under_panel = L.page[1] == 0 && lead();
+    const int y0 = under_panel ? LIST_Y + PANEL_SLOTS * ITEM_H + (r - 1) * CELL_H : LIST_Y + r * CELL_H;
+    const int x0 = MARGIN + c * CELL_W;
+    const EpdRect box = {x0 + (CELL_W - RD_MEDIUM_W) / 2, y0 + 10, RD_MEDIUM_W, RD_MEDIUM_H};
+    const bool cover = ui_cover_draw_medium(d->it.id, box);
+    char line[32];
+    if (d->finished) {
+        snprintf(line, sizeof(line), "Finished");
+    } else if (d->has_pos) {
+        rd_bookinfo_progress_text(d->progress, false, 0, line, sizeof(line));
+    } else {
+        snprintf(line, sizeof(line), "Not started");
+    }
+    draw_cell_text(TEXT_B, x0, y0 + RD_MEDIUM_H + 40, d->it.title);
+    draw_cell_text(TEXT, x0, y0 + RD_MEDIUM_H + 40 + LH, line);
+    ui_hit((EpdRect){x0, y0, CELL_W, CELL_H}, A_ROW, k, true);
+    return cover;
 }
 
 static void lib_draw(void)
@@ -797,7 +892,7 @@ static void lib_draw(void)
         } else if (L.nitems == 0) {
             draw_message(L.loading ? "Loading\xe2\x80\xa6" : "No ebooks in this library.");
         } else {
-            pages = pages_of(list_count() + lead());
+            pages = tab_pages(list_count());
             for (int i = 0; i < ROWS; i++) {
                 const int k = slot_item(L.page[0], i);
                 if (k >= L.nitems) {
@@ -817,14 +912,15 @@ static void lib_draw(void)
                              ? "Nothing downloaded yet. Open a book under All books and tap Download."
                              : rd_sd_state_text(rd_sd_state()));
         } else {
-            pages = pages_of(L.ndl + lead());
-            for (int i = 0; i < ROWS; i++) {
+            pages = tab_pages(L.ndl);
+            for (int i = 0; i < per_page(); i++) {
                 const int k = slot_item(L.page[1], i);
                 if (k >= L.ndl) {
                     break;
                 }
                 if (k >= 0) {
-                    note_row(i, draw_row(LIST_Y + i * ITEM_H, &L.dl[k].it, k, &L.dl[k]));
+                    note_row(i, grid() ? draw_cell(i, &L.dl[k], k)
+                                       : draw_row(LIST_Y + i * ITEM_H, &L.dl[k].it, k, &L.dl[k]));
                 }
             }
         }
@@ -846,7 +942,7 @@ static void lib_draw(void)
 static void go_page(int delta)
 {
     const int n = L.tab == 0 ? list_count() : L.ndl;
-    const int pages = pages_of(n + lead());
+    const int pages = tab_pages(n);
     const int p = L.page[L.tab] + delta;
     if (p < 0 || p >= pages) {
         return;
@@ -919,6 +1015,13 @@ static void lib_hit(int id, int arg, bool lng)
         L.libs_loaded = false;
         refresh_server();
         break;
+    case A_VIEW:
+        L.grid = grid() ? 0 : 1;
+        rd_settings_set_int("dl_grid", L.grid);
+        L.page[1] = 0;
+        covers_page_changed();
+        ESP_LOGI(TAG, "on this reader: %s", L.grid ? "grid" : "list");
+        break;
     case A_CONTINUE:
         if (C.valid) {
             ui_reader_open(C.id); /* at its place: the reader takes progress.json's position */
@@ -966,7 +1069,11 @@ static void covers_done(const rd_job_result_t *r)
         /* Only the thumbnail column: a light partial update that doesn't count towards the
          * clean refresh budget. Its draw asks for anything still missing. */
         const int y = top == &ui_search_screen ? S_LIST_Y : LIST_Y;
-        ui_invalidate_area((EpdRect){0, y, TEXT_X - 4, ROWS * ITEM_H});
+        if (top == &ui_library_screen && grid()) {
+            ui_invalidate_area((EpdRect){0, LIST_Y, W, LIST_BOTTOM - LIST_Y}); /* every cell's cover */
+        } else {
+            ui_invalidate_area((EpdRect){0, y, TEXT_X - 4, ROWS * ITEM_H});
+        }
         if (top == &ui_library_screen && L.page[L.tab] == 0 && lead()) {
             const EpdRect c = PANEL_COVER; /* the panel's cover: the same update, a little wider */
             ui_invalidate_area((EpdRect){c.x - 2, c.y - 2, c.width + 4, c.height + 4});

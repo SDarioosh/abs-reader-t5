@@ -45,6 +45,7 @@ EXTRA = [("Edge Author", EDGE, ["--no-cover", "--chapters=4", "--edge"]),
 # Portrait UI coordinates (540 x 960).
 SORT = (464, 132)
 ALL_TAB, CARD_TAB = (70, 132), (250, 132)  # "All books", "On this reader"
+VIEW = (391, 132)  # On this reader: the Grid / List button left of Sort (Recent, title or newest)
 SEARCH = (464, 32)                         # the header's Search button (All books tab)
 NEW_SEARCH = (106, 914)
 KB_DONE = (467, 904)
@@ -374,6 +375,27 @@ class Scenarios(walk.Walk):
         self.check(labels[-1] == "0", f"four presses didn't come back to Recent: {labels}")
         self.tap(ALL_TAB, quiet=2)
         return f"sorts {labels}"
+
+    def sc_card_grid(self):
+        """On this reader as a grid of covers: Grid shows nine cells a page (the panel takes
+        the first row), a cell opens its book's screen, List goes back."""
+        e = self.e
+        self.home()
+        self.tap(CARD_TAB, quiet=2)
+        m = e.mark()
+        self.tap(VIEW, quiet=3)
+        self.check(e.wait_for(r"on this reader: grid", 20, since=m), "Grid didn't switch")
+        self.shot("grid")
+        cell = (100, 460) if self.lead() else (100, 284)  # the first book's cell
+        self.tap(cell, wait=r"detail: ", timeout=30)
+        self.shot("grid-detail")
+        self.act("button boot", quiet=3)
+        self.shot("grid-back")
+        m = e.mark()
+        self.tap(VIEW, quiet=3)
+        self.check(e.wait_for(r"on this reader: list", 20, since=m), "List didn't switch back")
+        self.tap(ALL_TAB, quiet=2)
+        return "grid, a cell's book screen, list"
 
     def sc_server_errors(self):
         """500, garbage JSON and a dropped connection on Refresh; then a clean Refresh."""
@@ -1071,6 +1093,7 @@ class Scenarios(walk.Walk):
             "offline_then_sync",
             "server_conflicts",
             "heap",
+            "card_grid",
             "sleep_cycles",
             "sleep_during_download",
             "delete_last_then_sleep",
