@@ -25,6 +25,81 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   paste the API key on the page that opens, and the reader signs in. No USB cable needed. The
   console and `tools/set-apikey.ps1` still work.
 - This changelog, and the README's status and quick start brought up to date.
+- Pictures inside books are shown: JPEG and PNG pictures (including transparent and
+  interlaced PNGs, and SVG-wrapped cover pages) are decoded once when the book is converted,
+  fitted to the page in 16 greys and centred, and a picture alone in a chapter is centred on
+  its page. Other formats and damaged files still show "[image]" with their description.
+  Books are converted again once after this update.
+- Hyphenation for English books (TeX's patterns), used only where a line would otherwise be
+  badly stretched or overflow; at most two hyphenated lines in a row. **Hyphenate words** in
+  Text and font turns it off. Other languages keep the book's own soft hyphens.
+- Better page breaks: a heading stays with the text after it, no single first line of a
+  paragraph at the bottom of a page or last line at the top, and no blank gap at a page's top.
+  Books are paginated again once after this update.
+- **Page footer** choice: chapter and percentage, page in the chapter, time left in the
+  chapter (learnt from your own reading speed), a progress bar, or nothing. The battery shows
+  in the footer below 20 %.
+- Text and font shows a sample paragraph that changes as you tap, instead of "Applied when you
+  go back". Clear screen, page turns and auto sleep moved to their own menu row, **Screen and
+  sleep**.
+- **Search** at the top of *All books*: type a word from the title and the library's ebooks
+  that match are listed with their covers and "On card" marks; tap one for its page. Offline,
+  no matches and server errors are said in plain words, with *Retry*.
+- *On this reader* has a **Recent** order (the book read last first, from the card, works
+  offline). It is the first choice there, and the order chosen is remembered. Sorting that tab
+  no longer asks the server.
+- The library list comes back on the tab a book was opened from, switching tabs no longer
+  reads the whole card again, and each book's details are read from the card once (later
+  only its reading position is checked).
+- Covers: a row that already shows its cover asks for nothing, and covers that failed for a
+  network error are tried again a minute later, or as soon as the server answers again.
+- The *Install* question shows what's new in the release, in a few short lines.
+- An update is checked against the release's SHA-256 before the new build may start: a file
+  damaged on the way is refused and the running firmware stays. Releases now publish
+  `abs_reader_t5.bin.sha256` and `abs_reader_t5.bin.notes` next to the image.
+- About once a week, at the end of a sync that already has Wi-Fi on, the reader looks for a
+  new release; Settings then shows *Update available*. It never turns Wi-Fi on for this.
+- A small log on the card (`/abs-reader/log.txt`, at most 128 KB, then rotated): warnings,
+  errors and key events, written in batches, never with keys, passwords or secret parts of
+  addresses. After a crash, freeze or power dip the reader says once that it restarted after
+  a problem; *About this reader* shows how it last started and the last problem.
+- Longer battery life while reading: the side button and BOOT now wake the reader by
+  interrupt instead of being checked ten times a second, the network task no longer wakes
+  every second with Wi-Fi off, and the chip can sleep between wakes with the front light on
+  (the light no longer keeps it awake).
+- Quicker screens: pages, the library and menus are now drawn at full CPU speed (they ran
+  at the lowest clock), the panel temperature is read once every 5 minutes instead of before
+  every refresh, and a message box updates only its own part of the screen.
+- Away from every saved Wi-Fi, the reader's background syncs stop looking for the network
+  for a while (5 minutes, growing to an hour) and a failed try switches the radio off at
+  once; anything you ask for still tries straight away.
+- The battery percentage no longer flickers up and down, and an almost empty battery is also
+  noticed by its voltage, so the reader saves and sleeps before it runs out.
+- Large server lists use the big PSRAM instead of the internal memory the SD card and Wi-Fi
+  need; starting from sleep skips a battery-gauge check that only matters after power-on.
+- Console: `power` shows what keeps the chip awake, the button and touch interrupts, and the
+  last refresh times.
+- In a book, the **side button turns pages**: press for the next page, hold for a second for
+  the page before (as on Kobo readers). Screen and sleep > **Side button** sets it back to
+  *Light*. The light stays in the book's menu, which also gets **Clear ghosting**; on every
+  other screen the button works as before.
+- **Tap the bottom edge** of a page to change what the footer shows, without opening a menu.
+  Two new footers: the time left in the chapter with the chapter's title and the book's
+  percentage, and the time left in the whole book.
+- **Back to where I was**: after Chapters, Jump to a place or the server's Jump, the footer
+  says "‹ Back to 34%" for five page turns, and the menu has a row for it; a tap goes back.
+- A new chapter and pages with pictures get one clean refresh, so pictures show all their
+  greys and the next page starts clean.
+- **Continue reading** at the top of the library (both tabs, first page): the book you are
+  reading with its cover, title, author, chapter, "47% read", the time left in the book at
+  your own reading speed and a progress bar. One tap opens it at your place. It replaces the
+  Continue button at the bottom.
+- The sleep screen shows the book's title above the cover and "47% read · chapter" with the
+  battery under it (and a progress bar when there is room); the text sleep screen shows the
+  same.
+- *On this reader* can show your books as a **grid of covers**, nine to a page, with the title
+  and how much is read under each: the button left of Sort switches between grid and list,
+  and the reader remembers which.
 
 ## 0.2.1 (2026-12-18)
 

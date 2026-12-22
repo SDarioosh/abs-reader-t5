@@ -44,6 +44,7 @@ after the download (Wi-Fi off), into a compact cache on the SD card:
     cache/                    made by book/convert.c, deleted and rebuilt on version change
       book.idx                header, spine table, TOC, chapter sizes
       ch0000.blk ...          one file per spine item: blocks + inline style runs
+      img0000.rdc ...         one per distinct picture, decoded and dithered at convert time
       pages-<hash>.pg         page break table for one settings hash, made lazily
     progress.json             local reading position + sync state (sync/progress_store.c)
 ```
@@ -53,7 +54,9 @@ miniz's tinfl), runs a small tolerant XHTML tokenizer, and keeps only what a ref
 needs:
 
 - block elements become blocks: paragraph, heading 1-6, blockquote, list item, preformatted,
-  horizontal rule, image placeholder ("[image]" plus alt text in v1);
+  horizontal rule, picture (`<img>`, or the `<image>` inside an `<svg>` wrapper; drawn from a
+  pre-decoded `.rdc` file, with "[image]" plus the alt text as the fallback, see
+  "Pictures in books" below);
 - inline `<b>/<strong>`, `<i>/<em>/<cite>`, `<sup>/<sub>` (drawn smaller), `<br>`, `&nbsp;`,
   soft hyphens and HTML entities become style runs inside the block's UTF-8 text;
 - `text-align:center` on a block (inline style or the common `.center` / `<center>` cases) is
@@ -74,12 +77,73 @@ general punctuation: `main/fonts/README.md`) is drawn with the font's fallback g
 | Setting | Values |
 |---|---|
 | Font | Serif (Literata) or Sans (Fira Sans), each regular/bold/italic/bold-italic |
-| Size | 5 steps |
+| Size | 5 steps (10, 11, 12, 14, 16 pt at the panel's 150 dpi) |
 | Line spacing | 100 %, 115 %, 130 %, 150 %, 175 % |
 | Margins | small / medium / large (16 / 32 / 56 px each side) |
 | Alignment | left or justified |
 | Paragraphs | first-line indent or a blank line between paragraphs |
-| Hyphenation | soft hyphens from the book only (no dictionary in v1) |
+| Hyphenation | on (default) or off: the book's soft hyphens, plus TeX/Liang patterns for English |
+| Page footer | chapter and %, time left in the chapter and %, page X of Y in the chapter, time left in the chapter, time left in the book, a progress bar, or nothing (a tap on the footer strip cycles them) |
+
+**Hyphenation.** `book/rd_hyph.c` is Liang's algorithm (as in TeX) over the `hyph-en-us`
+patterns (4938 patterns, 14 exceptions), compiled by `tools/make_hyph.py` into a const
+table in flash (`rd_hyph_en.h`, about 28 KB; entries grouped by their first two letters so a
+word costs a few hundred comparisons). The line breaker only asks for a hyphen when a line
+would overflow with no break, or when the line it would make stretches badly (justified:
+the slack is more than half the line's spaces; ragged: more than three ems short) and it is
+not the paragraph's last word. Rules: at least 2 letters before and 3 after the break, words
+of ASCII letters only (no digits, URLs, words with other letters, or all-caps words), never
+more than 2 hyphenated lines in a row, prose only (not headings or centred text). Patterns
+are used only when the book's `<dc:language>` (kept in the cache header) is English or
+missing; other languages get the book's soft hyphens only. Being a pure function of the text
+and the settings, the hyphen run at a page start is recovered by replaying the block from its
+start, and only when the page starts inside a word.
+
+**Page breaks.** On top of the plain line fill, pagination keeps a heading with at least the
+first two lines of what follows (a heading never ends a page, and a two-line heading is not
+split), never leaves a paragraph's first line alone at the bottom (orphan) or its last line
+alone at the top (widow) when the paragraph has room to give, and gives a blank paragraph at
+the top of a page no height. When a rule would empty the page it is dropped for that page.
+`test_layout` checks these rules, and that every byte of the chapter is on exactly one page,
+over crafted chapters at many page heights.
+
+**Footer.** The time left in the chapter comes from a reading speed learnt on the reader:
+each forward turn of a page with 40 words or more, shown for at least 1.5 s, at a plausible
+speed (40 to 1500 words a minute, and after three pages within three times the estimate),
+moves an average, kept in NVS
+(`pace`), starting at 250 words a minute and clamped to 80 to 800. Words are text bytes / 6.
+The time left in the book is the text after the page (the sum of the linear chapters' sizes
+times what is left of the progress) at the same pace. The battery joins the footer below 20 %
+when not charging. The footer's wording, the order a tap cycles through (new choices keep
+their NVS numbers; Nothing is last) and the rest of the page's small rules are pure functions
+in `book/rd_reading.c`, host-tested in `test_reading`.
+
+**Reading page input and refresh** (ideas taken from other e-ink readers: Kobo's page buttons,
+Kindle and KOReader's tappable footer, KOReader's location history and its full refresh at
+chapters and pictures):
+
+- The side button turns pages on the reading page (short: next, the 1 s hold: previous) unless
+  *Screen and sleep > Side button* is *Light* (`prefs.side_button`, appended to the prefs blob
+  so an older blob loads with the default). `ui_main.c` asks `ui_reader_side_button()` first;
+  every other screen, and a dialog over the page, keeps the light toggle and the hold for a
+  clean refresh. The light and *Clear ghosting* are rows of the reader's menu. A double press
+  was not used: it would delay every single press while waiting for a second one.
+- The bottom 48 px of the page are taken out of the next-page zone. A tap there moves to the
+  next footer choice, saves the prefs and invalidates only that strip (`ui_invalidate_area`, a
+  GL16 area update that doesn't count towards the clean refresh). With *Nothing* the strip
+  stays and a toast says how to bring the footer back.
+- Back to where I was: `rd_back_t` keeps one place. A jump (Chapters, Jump to a place, the
+  server's Jump) records the page start on screen before it, unless it lands on the same page;
+  a jump while the offer is live keeps the older place. The offer ends after `RD_BACK_TURNS`
+  (5) page turns, when taken, or when the book closes. While live the footer's left part is
+  "‹ Back to 34%" (the bar footer becomes text) and a footer tap takes it instead of cycling;
+  the menu's last row offers the same (last, so the other rows never move).
+- On top of the every-N-pages clean refresh, `rd_turn_clean()` asks for one on the first page
+  of a chapter reached by turning forward, on a page with a decoded picture (a block of kind
+  picture with an image id between the page's start and the next page's), and with Faster
+  (DU) turns on the page after a picture. Not when every turn is clean already. The reader
+  invalidates clean instead of as a page; `rd_epd.c` is unchanged (a clean refresh resets its
+  counter).
 
 Fonts are epdiy compressed 4-bit fonts compiled into the app (`main/fonts/`, generated by
 `tools/make_fonts.sh` with epdiy's `fontconvert.py`; both families are SIL OFL).
@@ -108,7 +172,12 @@ tests:
 - reaching the last page offers "Mark as finished" (`isFinished:true`).
 
 Wi-Fi is switched on only for server work (list, download, sync) and off again after
-15 s idle, so reading stays on battery like the PDA.
+15 s idle, so reading stays on battery like the PDA. A try that joins no network switches the
+radio off at once. After such a try the reader's own background work (the push every few
+minutes, the pull when a book opens, library covers) skips Wi-Fi for 5 minutes, then 10, 20,
+40 and at most 60 (`rd_wifi_backoff.h`), so reading away from home doesn't scan for the
+networks again and again; anything the user asks for always tries, the push before sleep
+tries once, and a success clears the wait.
 
 ## Tokens and credentials
 
@@ -196,22 +265,70 @@ The library asks the net task for the shown page's missing thumbnails (`RD_JOB_C
 after drawing it; paging abandons the job, a known miss (404, undecodable) is not asked
 again until restart, and the results arrive as one fast area update of the thumbnail column.
 Sleep reads `last_book` and draws its `sleep.rdc` centred with white bars (black if the
-cover's edges are dark), a strip with "Press BOOT to wake" and the battery when the bar is at
-least 44 px, and falls back to the text screen when there is no image. The sleep screen uses
-a clean (GC16) refresh.
+cover's edges are dark, the text then white). Each bar at least 44 px tall is used: the one
+above for the title (FONT_BIG on up to three centred lines when it fits, else one SemiBold
+line), the one below for "47% read · chapter" over "Press BOOT to wake" and the battery, with a
+progress bar between them when the bar has room (a square cover); a bar with room for one
+line gets only the hint. The text screen (no image) shows the same line and bar under the
+title. The details come from the card, not the network: the title from `meta.json` (or the open
+book), the position from the open book's record in RAM or `progress.json`, and the chapter
+from `book.idx` (`book/rd_bookinfo.c`). The sleep screen uses a clean (GC16) refresh.
+
+The library's Continue reading panel and the cover grid of *On this reader* draw a 100 x 150
+cover: the book screen's `-d.rdc` halved (`rd_cover_half`, a 2 x 2 mean, no JPEG decode),
+kept in the same RAM cache (7.5 KB each), with the thumbnail as the fallback. A book without
+a `-d.rdc` is remembered and not looked for again until the card changes.
+
+## Pictures in books
+
+Pictures are decoded **once, during conversion**, like covers, so a page turn only copies
+4-bit rows. After a chapter's XHTML is parsed, each picture block's `src` is resolved against
+the chapter's path in the zip (`../Images/a.png`, `%20` escapes, `#fragments` dropped; `data:`
+URIs and web addresses are not fetched). Each distinct file is decoded once per book and
+shared by every block that uses it (`img0000.rdc`, numbered in order of first use).
+
+- **Formats.** Baseline JPEG goes through the cover decoders (ROM TJpgDec or the built-in
+  one). PNG has its own decoder, `main/cover/rd_png.c`: every colour type and bit depth,
+  palette and `tRNS` transparency, Adam7 interlacing; transparent pixels are composited on
+  white (the page colour). It streams: tinfl inflates into a 32 KB window, each row is
+  unfiltered against the previous one and folded straight into an integer box reducer, so a
+  2400 x 3200 picture never exists at full size. Interlaced PNGs need the whole grey image
+  first and are capped at 4 Mpx. GIF, WebP, progressive JPEG and SVG drawings are not
+  decoded: the block keeps the "[image]" placeholder with its alt text.
+- **Size.** The stored size fits a 508 x 904 box (the text column at the narrowest margin and
+  the full text height) and never enlarges a picture more than 2x, so a small icon stays
+  small. Then the cover pipeline runs: tone stretch, area resample, Floyd-Steinberg to 16
+  greys. Pictures under 3 px either way (spacers, tracking pixels) are hidden.
+- **Limits.** Files over 6 MB, pictures over 8192 px a side or 24 Mpx, and damaged files are
+  refused per picture; the book still converts and those blocks show their alt text. All
+  decode buffers come from PSRAM. Cancelling a conversion is checked before each new picture.
+- **Layout.** A picture is one unbreakable "line" as tall as it is drawn: scaled down (never
+  up) to the column width and the page's text height, centred, and moved to the next page
+  when it does not fit under the text above it. A chapter that is only one picture (a plate or
+  an `<svg>` cover page) is also centred vertically. All positions inside a picture are offset
+  0, so a reading position or CFI on a picture page is the picture's block.
+- **Drawing.** The book keeps the last two decoded pictures in memory (a 508 x 762 picture is
+  about 190 KB, in PSRAM), so turning back and forth over a picture does not re-read it. At
+  the stored size the rows are copied; at a wider margin it is area-averaged and dithered
+  again on the fly. If the `.rdc` file is missing, a light frame marks the picture's place.
+
+The block record gained the picture id and its stored size, so `RD_BOOK_CACHE_VERSION` (2) and
+the layout version (2) were bumped: books converted by an older build are converted again on
+open and their page tables rebuilt.
 
 ## Module map
 
 ```
 main/
-  app_main.c            boot: board, SD, display, settings, UI loop
+  app_main.c            boot: board, SD, display, settings, the card log, UI loop
+  app/                  app state, settings, network task and jobs, the card log (rd_log)
   board/                T5 drivers from Athena (rd_board, rd_epd, rd_touch, gesture, gfx)
   storage/              SD card (SDSPI, FAT, mounted at /sdcard), small file helpers
   net/                  Wi-Fi station, esp_http_client transport (rd_http_ops_t)
   abs/                  ABS client (pure C over rd_http_ops_t), JSON models, config.json
   sync/                 progress store, merge rules, clock offset, sync engine
   book/                 zip + tinfl, OPF/NCX/nav, XHTML -> blocks converter, layout, render
-  cover/                JPEG probe/decoders (ROM TJpgDec, built-in), grey/dither, .rdc files
+  cover/                JPEG probe/decoders (ROM TJpgDec, built-in), PNG decoder, grey/dither, .rdc files
   ui/                   screens: setup, libraries, books, book detail, reader, menus, sleep
   fonts/                epdiy fonts (UI: Fira Sans; reading: Literata, Fira Sans)
 test/                   host tests (CMake + ctest, no ESP-IDF): abs, sync, book, layout, cover

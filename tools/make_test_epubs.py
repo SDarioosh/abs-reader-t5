@@ -7,6 +7,7 @@ The text is fictional and written for these tests. The zip files are put togethe
 (not with zipfile) so each entry can be stored or deflated, use a data descriptor, or carry a
 wrong checksum - the awkward cases the converter has to handle.
 """
+import math
 import os
 import struct
 import sys
@@ -70,10 +71,227 @@ CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
 </container>
 """
 
-# a 1x1 white PNG
-PNG = bytes.fromhex(
-    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
-    "1f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d5a9cf0000000049454e44ae426082")
+# ---------------------------------------------------------------------------------------------
+# pictures: tiny PNG and baseline JPEG writers (the standard library has neither), and
+# generated test patterns (no photographs)
+
+def png_chunk(kind, data):
+    c = struct.pack(">I", len(data)) + kind + data
+    return c + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+
+
+def png_bytes(w, h, ctype, depth, pixel, palette=None, trns=None, interlace=False, filt=None):
+    """pixel(x, y) -> tuple of samples at `depth` bits. Each row gets filter filt(y) (default:
+    cycles through all five, so the decoder meets every one)."""
+    chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+
+    def row_bytes(xs, y):
+        if depth >= 8:
+            out = bytearray()
+            for x in xs:
+                for s in pixel(x, y):
+                    out += s.to_bytes(depth // 8, "big")
+            return bytes(out)
+        bits, n = 0, 0
+        out = bytearray()
+        for x in xs:
+            bits = (bits << depth) | pixel(x, y)[0]
+            n += depth
+            if n == 8:
+                out.append(bits)
+                bits, n = 0, 0
+        if n:
+            out.append(bits << (8 - n))
+        return bytes(out)
+
+    bpp = max(1, chans * depth // 8)
+
+    def filtered(raw, prev, ft):
+        out = bytearray([ft])
+        for i, v in enumerate(raw):
+            a = raw[i - bpp] if i >= bpp else 0
+            b = prev[i] if prev else 0
+            c = prev[i - bpp] if prev and i >= bpp else 0
+            if ft == 0:
+                p = 0
+            elif ft == 1:
+                p = a
+            elif ft == 2:
+                p = b
+            elif ft == 3:
+                p = (a + b) >> 1
+            else:
+                pp = a + b - c
+                pa, pb, pc = abs(pp - a), abs(pp - b), abs(pp - c)
+                p = a if pa <= pb and pa <= pc else b if pb <= pc else c
+            out.append((v - p) & 0xFF)
+        return bytes(out)
+
+    data = bytearray()
+    passes = ADAM7 if interlace else ((0, 0, 1, 1),)
+    n = 0
+    for x0, y0, dx, dy in passes:
+        xs = list(range(x0, w, dx))
+        if not xs:
+            continue
+        prev = None
+        for y in range(y0, h, dy):
+            raw = row_bytes(xs, y)
+            ft = filt(y) if filt else n % 5
+            n += 1
+            data += filtered(raw, prev, ft)
+            prev = raw
+    ihdr = struct.pack(">IIBBBBB", w, h, depth, ctype, 0, 0, 1 if interlace else 0)
+    out = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr)
+    if palette:
+        out += png_chunk(b"PLTE", b"".join(bytes(c) for c in palette))
+    if trns is not None:
+        out += png_chunk(b"tRNS", trns)
+    comp = zlib.compress(bytes(data), 9)
+    # several IDAT chunks, as encoders write them
+    for i in range(0, len(comp), 8192):
+        out += png_chunk(b"IDAT", comp[i:i + 8192])
+    return out + png_chunk(b"IEND", b"")
+
+
+# JPEG: baseline, 8-bit, Huffman tables from the standard (Annex K), 1 or 3 components 1x1.
+ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27,
+          20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+          58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+QL = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+      14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113,
+      92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+QC = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99,
+      47, 66, 99, 99, 99, 99, 99, 99] + [99] * 32
+DC_L = ([0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], list(range(12)))
+DC_C = ([0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0], list(range(12)))
+AC_L = ([0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d], bytes.fromhex(
+    "01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25"
+    "262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a83"
+    "8485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3"
+    "d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9fa"))
+AC_C = ([0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77], bytes.fromhex(
+    "000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718"
+    "191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a"
+    "82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9ca"
+    "d2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9fa"))
+
+
+def huff_codes(table):
+    bits, vals = table
+    codes, code, k = {}, 0, 0
+    for length in range(1, 17):
+        for _ in range(bits[length - 1]):
+            codes[vals[k]] = (code, length)
+            code += 1
+            k += 1
+        code <<= 1
+    return codes
+
+
+COS = [[math.cos((2 * x + 1) * u * math.pi / 16) * (math.sqrt(0.5) if u == 0 else 1) / 2
+        for x in range(8)] for u in range(8)]
+
+
+def fdct(block):
+    rows = [[sum(COS[u][x] * block[y * 8 + x] for x in range(8)) for u in range(8)] for y in range(8)]
+    return [sum(COS[v][y] * rows[y][u] for y in range(8)) for v in range(8) for u in range(8)]
+
+
+class BitWriter:
+    def __init__(self):
+        self.out = bytearray()
+        self.acc = 0
+        self.n = 0
+
+    def put(self, code, length):
+        self.acc = (self.acc << length) | code
+        self.n += length
+        while self.n >= 8:
+            b = (self.acc >> (self.n - 8)) & 0xFF
+            self.out.append(b)
+            if b == 0xFF:
+                self.out.append(0)
+            self.n -= 8
+
+    def flush(self):
+        if self.n:
+            self.put((1 << (8 - self.n)) - 1, 8 - self.n)
+
+
+def jpeg_bytes(w, h, pixel, colour=True, quality=85):
+    """pixel(x, y) -> (r, g, b). Baseline, 4:4:4 (or grey), one scan."""
+    scale = 5000 / quality if quality < 50 else 200 - 2 * quality
+    qt = [[max(1, min(255, (q * scale + 50) // 100)) for q in t] for t in (QL, QC)]
+    ncomp = 3 if colour else 1
+    planes = [[0.0] * (w * h) for _ in range(ncomp)]
+    for y in range(h):
+        for x in range(w):
+            r, g, b = pixel(x, y)
+            yy = 0.299 * r + 0.587 * g + 0.114 * b
+            planes[0][y * w + x] = yy
+            if colour:
+                planes[1][y * w + x] = -0.1687 * r - 0.3313 * g + 0.5 * b + 128
+                planes[2][y * w + x] = 0.5 * r - 0.4187 * g - 0.0813 * b + 128
+    dc = [huff_codes(DC_L), huff_codes(DC_C)]
+    ac = [huff_codes(AC_L), huff_codes(AC_C)]
+    bw = BitWriter()
+    pred = [0] * ncomp
+
+    def enc_val(v):
+        a = abs(v)
+        n = a.bit_length()
+        return n, (v if v >= 0 else v + (1 << n) - 1)
+
+    for by in range(0, h, 8):
+        for bx in range(0, w, 8):
+            for c in range(ncomp):
+                t = 0 if c == 0 else 1
+                blk = [planes[c][min(by + j, h - 1) * w + min(bx + i, w - 1)] - 128
+                       for j in range(8) for i in range(8)]
+                coef = fdct(blk)
+                q = [int(round(coef[ZIGZAG[k]] / qt[t][ZIGZAG[k]])) for k in range(64)]
+                n, bits = enc_val(q[0] - pred[c])
+                pred[c] = q[0]
+                bw.put(*dc[t][n])
+                if n:
+                    bw.put(bits, n)
+                run = 0
+                for k in range(1, 64):
+                    if q[k] == 0:
+                        run += 1
+                        continue
+                    while run > 15:
+                        bw.put(*ac[t][0xF0])
+                        run -= 16
+                    n, bits = enc_val(q[k])
+                    bw.put(*ac[t][(run << 4) | n])
+                    bw.put(bits, n)
+                    run = 0
+                if run:
+                    bw.put(*ac[t][0x00])
+    bw.flush()
+
+    def seg(marker, data):
+        return struct.pack(">BBH", 0xFF, marker, len(data) + 2) + data
+
+    out = b"\xff\xd8" + seg(0xE0, b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0")
+    for i in range(2 if colour else 1):
+        out += seg(0xDB, bytes([i]) + bytes(qt[i][ZIGZAG[k]] for k in range(64)))
+    sof = struct.pack(">BHHB", 8, h, w, ncomp)
+    for c in range(ncomp):
+        sof += bytes([c + 1, 0x11, 0 if c == 0 else 1])
+    out += seg(0xC0, sof)
+    tables = [(0x00, DC_L), (0x10, AC_L)] + ([(0x01, DC_C), (0x11, AC_C)] if colour else [])
+    for tc, (bits, vals) in tables:
+        out += seg(0xC4, bytes([tc]) + bytes(bits) + bytes(vals))
+    sos = bytes([ncomp]) + b"".join(bytes([c + 1, 0x00 if c == 0 else 0x11]) for c in range(ncomp))
+    out += seg(0xDA, sos + b"\x00\x3f\x00")
+    return out + bytes(bw.out) + b"\xff\xd9"
+
 
 # ---------------------------------------------------------------------------------------------
 # text
@@ -213,7 +431,7 @@ def basic_epub():
         entry("OPS/text/ch1.xhtml", xhtml("Chapter One", CH1_BODY, "<style>p { color: red }</style>")),
         entry("OPS/text/ch2.xhtml", xhtml("A Long Chapter", ch2)),
         entry("OPS/text/ch3.xhtml", xhtml("Chapter Three", ch3), descriptor=True),
-        entry("OPS/img/pic.png", PNG, method=0),
+        entry("OPS/img/pic.png", picture_png(), method=0),
         entry("OPS/style.css", "p { text-indent: 1em }"),
     ])
 
@@ -354,6 +572,137 @@ def encryption(uri, algo):
 """
 
 
+def png_raw(w, h, ctype, depth, row, chunk=1 << 16):
+    """A big PNG fast: row(y) gives the raw (unfiltered) bytes of row y; filter 0 everywhere."""
+    co = zlib.compressobj(6)
+    comp = bytearray()
+    for y in range(h):
+        comp += co.compress(b"\0" + row(y))
+    comp += co.flush()
+    ihdr = struct.pack(">IIBBBBB", w, h, depth, ctype, 0, 0, 0)
+    out = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr)
+    for i in range(0, len(comp), chunk):
+        out += png_chunk(b"IDAT", bytes(comp[i:i + chunk]))
+    return out + png_chunk(b"IEND", b"")
+
+
+def rings(x, y, cx, cy, period):
+    """0..255: soft concentric rings, an easy pattern to recognise in the rendered pages."""
+    d = math.hypot(x - cx, y - cy)
+    return int(127.5 + 127.5 * math.cos(d * 2 * math.pi / period))
+
+
+def picture_png():
+    """The basic book's picture: 160 x 120, RGB, a dark frame around rings."""
+    def px(x, y):
+        if x < 4 or y < 4 or x >= 156 or y >= 116:
+            return (20, 20, 20)
+        v = rings(x, y, 80, 60, 24)
+        return (v, (v + x) % 256, 255 - v)
+    return png_bytes(160, 120, 2, 8, px)
+
+
+def images_epub():
+    """Pictures of every kind the reader meets: JPEG (colour, grey, small, a cover in an SVG
+    wrapper), PNG in every colour type (palette with transparency, RGBA, grey + alpha,
+    16-bit, 1-bit line art, interlaced), a big one to reduce, one taller than a page, and the
+    failures (cut short, too big, missing, GIF, a spacer pixel). Patterns only, no photos."""
+    cover = jpeg_bytes(300, 450, lambda x, y: (rings(x, y, 150, 225, 60), 90 + y // 5, 200 - x // 2))
+    photo = jpeg_bytes(360, 270, lambda x, y: ((x * 255) // 359, (y * 255) // 269, rings(x, y, 180, 135, 40)))
+    sketch = jpeg_bytes(120, 90, lambda x, y: (rings(x, y, 60, 45, 16),) * 3, colour=False)
+    pal = [(i * 17, 255 - i * 17, (i * 40) % 256) for i in range(15)] + [(255, 255, 255)]
+    palette = png_bytes(200, 150, 3, 8, lambda x, y: ((x // 20 + y // 15) % 16,), palette=pal,
+                        trns=bytes([255] * 15 + [0]))
+    def rgba(x, y):
+        d = math.hypot(x - 80, y - 80)
+        a = 255 if d < 60 else max(0, 255 - int((d - 60) * 12))
+        return (200 - x, 40 + y, (x * y) % 256, a)
+    alpha = png_bytes(160, 160, 6, 8, rgba)
+    grey16 = png_bytes(100, 300, 0, 16, lambda x, y: (y * 216 + x * 4,))
+    ga = png_bytes(120, 80, 4, 8, lambda x, y: (x * 2, 255 if (x // 10 + y // 10) % 2 else 64))
+    rgb16 = png_bytes(90, 60, 2, 16, lambda x, y: (x * 700, y * 1000, 65535 - x * 500))
+    lineart = png_bytes(240, 120, 0, 1, lambda x, y: (0 if abs((x - 120) ** 2 / 4 + (y - 60) ** 2 - 2500) < 120
+                                                       or x in (0, 239) or y in (0, 119) else 1,))
+    pal4 = png_bytes(64, 64, 3, 4, lambda x, y: ((x // 4 + y // 4) % 16,), palette=pal)
+    interlaced = png_bytes(130, 97, 2, 8, lambda x, y: (rings(x, y, 65, 48, 20), x * 255 // 129, y * 255 // 96), interlace=True)
+    dark, light = bytes([30] * 100), bytes([230] * 100)
+    big = png_raw(2400, 3200, 0, 8, lambda y: (light + dark if (y // 100) % 2 else dark + light) * 12)
+    tall = png_bytes(60, 1200, 0, 8, lambda x, y: (0 if x < 3 or x > 56 or y < 3 or y > 1196 else (y * 255) // 1199,))
+    huge = png_raw(5200, 5200, 0, 8, lambda y: bytes(5200))  # over RD_PNG_MAX_PIXELS
+    wide = png_raw(9000, 4, 0, 8, lambda y: bytes(9000))
+    plate = png_bytes(240, 360, 0, 8, lambda x, y: (rings(x, y, 120, 180, 30),))
+    spacer = png_bytes(1, 1, 6, 8, lambda x, y: (255, 255, 255, 0))
+    broken_png = palette[: len(palette) // 2]
+    broken_jpg = photo[: len(photo) // 2]
+    gif = b"GIF89a" + bytes([2, 0, 2, 0, 0, 0, 0]) + b",\0\0\0\0\2\0\2\0\0\2\2D\1\0;"
+    paras = filler(23, 30, 30, 70)
+    p = iter(paras)
+    ch1 = f"""<h1>Pictures</h1>
+<p>{next(p)}</p>
+<p><img src="../Images/photo.jpg" alt="Harbour at dusk"/></p>
+<p>{next(p)}</p>
+<p>A sketch inline <img src="../Images/sketch.jpg" alt="A small sketch"/> in the middle of a sentence.</p>
+<p>{next(p)}</p>
+<div class="figure"><img src="../Images/palette.png" alt="Palette squares"/><p class="caption">Squares from a palette, the white ones transparent.</p></div>
+<p>{next(p)}</p>
+<p><img src="../Images/alpha.png" alt="A soft disc"/></p>
+<p><img src="../Images/grey16.png" alt="Sixteen-bit grey"/></p>
+<p>{next(p)}</p>
+<p><img src="../Images/ga.png"/><img src="../Images/rgb16.png" alt="RGB 16"/></p>
+<blockquote><p><img src="../Images/lineart.png" alt="An oval"/></p></blockquote>
+<p><img src="../Images/pal4.png" alt="Four-bit palette"/><img src="../Images/spacer.png" alt=""/></p>
+<p>{next(p)}</p>
+"""
+    ch2 = f"""<h1>More Pictures</h1>
+<p>{next(p)}</p>
+<p><img src="../../Images/interlaced.png" alt="Interlaced rings"/></p>
+<p><img src="../../Images/big.png" alt="A big chequerboard"/></p>
+<p>{next(p)}</p>
+<p><img src="../../Images/tall.png" alt="A very tall strip"/></p>
+<p><img src="../../Images/broken.png" alt="Cut short"/></p>
+<p><img src="../../Images/broken.jpg" alt="Cut short too"/></p>
+<p><img src="../../Images/huge.png" alt="Too many pixels"/></p>
+<p><img src="../../Images/wide.png" alt="Too wide"/></p>
+<p><img src="../../Images/missing.png" alt="Not in the book"/></p>
+<p><img src="../../Images/anim.gif" alt="A GIF"/></p>
+<p><img src="http://example.com/x.png" alt="On the web"/></p>
+<p><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4"/></svg></p>
+<p>{next(p)}</p>
+<p><img src="../../Images/photo.jpg" alt="Harbour again"/></p>
+<p>{next(p)}</p>
+"""
+    cover_x = """<div><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+ version="1.1" width="100%" height="100%" viewBox="0 0 300 450" preserveAspectRatio="xMidYMid meet">
+<image width="300" height="450" xlink:href="../Images/cover.jpg"/></svg></div>"""
+    plate_x = """<div class="plate"><img src="../Images/plate.png" alt="Plate one"/></div>"""
+    opf = """<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Pictures</dc:title></metadata>
+  <manifest><item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="plate" href="Text/plate.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="Text/part/ch2.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="cover"/><itemref idref="c1"/><itemref idref="plate"/><itemref idref="c2"/></spine>
+</package>
+"""
+    files = {"cover.jpg": cover, "photo.jpg": photo, "sketch.jpg": sketch, "palette.png": palette,
+             "alpha.png": alpha, "grey16.png": grey16, "ga.png": ga, "rgb16.png": rgb16,
+             "lineart.png": lineart, "pal4.png": pal4, "interlaced.png": interlaced, "big.png": big,
+             "tall.png": tall, "huge.png": huge, "wide.png": wide, "plate.png": plate,
+             "spacer.png": spacer, "broken.png": broken_png, "broken.jpg": broken_jpg, "anim.gif": gif}
+    parts = [entry("mimetype", "application/epub+zip", method=0),
+             entry("META-INF/container.xml", CONTAINER.format(opf="OEBPS/content.opf")),
+             entry("OEBPS/content.opf", opf),
+             entry("OEBPS/Text/cover.xhtml", xhtml("Cover", cover_x)),
+             entry("OEBPS/Text/ch1.xhtml", xhtml("Pictures", ch1)),
+             entry("OEBPS/Text/plate.xhtml", xhtml("Plate", plate_x)),
+             entry("OEBPS/Text/part/ch2.xhtml", xhtml("More Pictures", ch2))]
+    # pictures stored, as EPUB makers do (the big ones deflated, which a stored zip can't shrink)
+    for name, data in files.items():
+        parts.append(entry("OEBPS/Images/" + name, data, method=8 if name in ("huge.png", "wide.png") else 0))
+    return zip_bytes(parts)
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "."
     os.makedirs(out, exist_ok=True)
@@ -370,6 +719,7 @@ def main():
         "big-chapter.epub": big_chapter_epub(),
         "one-bad-chapter.epub": three_chapter_epub(bad="c2.xhtml"),
         "one-huge-chapter.epub": three_chapter_epub(huge="c2.xhtml"),
+        "images.epub": images_epub(),
         "malformed.epub": b"PK\x03\x04 this is not really a zip file" + bytes(range(256)) * 4,
     }
     # a truncated copy of a good book: the central directory is gone

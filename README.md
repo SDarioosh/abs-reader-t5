@@ -9,8 +9,7 @@ pushed when Wi-Fi is there.
 
 **Status: runs on the T5** (release v0.2.1): books download, convert, open and sync on the
 real reader. Not done yet: battery life per charge hasn't been measured
-([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)), and pictures inside books show as
-"[image]". What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)). What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start (for the person reading)
 
@@ -19,11 +18,18 @@ Once someone has set the reader up (below), this is all there is to it:
 - **Wake it:** press **BOOT**, the small button next to the USB socket. It opens on the page
   you left.
 - **Turn pages:** tap the right side of the screen for the next page, the left side to go
-  back. Tap the middle for the menu (contents, text size, sync).
+  back, or press the **side button** (next to BOOT) for the next page and hold it for a
+  second to go back. Tap the middle for the menu (contents, text size, light, sync).
+- **Footer:** tap the bottom edge of the page to change what it shows (chapter, time left,
+  page, a progress bar, or nothing).
 - **Back to your books:** press **BOOT** once. Your place is saved and sent to the server.
-- **Light:** press the **side button** (next to BOOT) to switch the front light on or off.
+  The book you are reading is at the top of the list, under *Continue reading*: tap it to go
+  back to your page.
+- **Light:** in a book, the menu's **Light** row; anywhere else, press the **side button**.
+  (In a book's menu, *Screen and sleep > Side button: Light* makes the button switch the
+  light in books too.)
 - **Sleep:** hold **BOOT** for a second, or just leave it: it sleeps by itself after 10
-  minutes and shows the cover of your book.
+  minutes and shows the cover of your book with how far you are.
 - **Charge:** plug in the USB cable **without** holding BOOT. (Holding BOOT while plugging in
   makes the reader look dead; unplug and plug in again.)
 - **A new book:** in the library, tap a book, then **Download**, then **Open**.
@@ -180,17 +186,31 @@ is no card, or gone to sleep from a screen); if it crashes or restarts before th
 bootloader goes back to the previous build by itself. Installing needs 30% battery or the
 charger plugged in.
 
+The *Install* question shows a short version of what's new in that release (its first few
+points, without links or formatting). After the download, and before the new build may start,
+the reader checks the file against the release's SHA-256: a file damaged on the way is refused
+and the running firmware stays. Releases made before checksums were published install as
+before, on the image's own checks.
+
+The reader also looks for a new release by itself about once a week, but only at the end of a
+sync that already has Wi-Fi on (it never turns the radio on for this). When there is one,
+Settings shows *Update the reader: Update available*; nothing installs until you press it.
+
 Release notes come from [CHANGELOG.md](CHANGELOG.md): write the new version's section (`## 0.2.2`)
 before tagging, and the release workflow uses it (GitHub's generated notes when there is none).
 
 To publish a release: raise `PROJECT_VER` in the top `CMakeLists.txt` (the reader offers a
 build whose version differs from its own), commit, and push a tag `v<PROJECT_VER>` (for
 example `v0.2.1`). `.github/workflows/release.yml` builds it and attaches
-`abs_reader_t5.bin` (what the reader installs) and `abs-reader-t5-usb.zip` (the files for a
-USB flash). The repository has to be public: the reader has no GitHub sign-in.
+`abs_reader_t5.bin` (what the reader installs), `abs_reader_t5.bin.sha256` (its checksum),
+`abs_reader_t5.bin.notes` (the CHANGELOG section, when there is one) and
+`abs-reader-t5-usb.zip` (the files for a USB flash). The repository has to be public: the
+reader has no GitHub sign-in.
 
 To update from somewhere else, put that build's `abs_reader_t5.bin` on any https server and
-add `"update_url": "https://<host>/abs_reader_t5.bin"` to `config.json`; a server with a
+add `"update_url": "https://<host>/abs_reader_t5.bin"` to `config.json` (optionally with
+`abs_reader_t5.bin.sha256`, from `sha256sum abs_reader_t5.bin`, and `abs_reader_t5.bin.notes`
+next to it); a server with a
 self-signed or home CA certificate needs that CA in `ca.pem`, as for ABS. The default
 address is `RD_UPDATE_URL` in `idf.py menuconfig` (abs-reader), for a fork.
 
@@ -200,14 +220,33 @@ slots. Settings, the session and the card are kept.
 
 ## Using it
 
-**Library.** Two tabs: *Library* (the server's ebooks, needs Wi-Fi) and *Downloaded* (what is
-on the card, works offline). Swipe up/down or use the arrows to page, swipe left/right to
-switch tabs. Each book shows its cover, title, author and format; covers are fetched in the
+**Library.** Two tabs: *All books* (the server's ebooks, needs Wi-Fi) and *On this reader*
+(what is on the card, works offline). Swipe up/down or use the arrows to page, swipe left/right to
+switch tabs; after a book is closed the list comes back on the tab it was opened from. Each book shows its cover, title, author and format; covers are fetched in the
 background while a page is shown and cached on the card (a plain frame stands in until one
 arrives, or when the book has none); books on the card are marked
 "On card" with their progress; non-EPUB books say "PDF: not supported" (or their format).
-*Sort* cycles title, author, date added. Tap the library name at the top to pick another
-library. *Refresh* reloads the list and syncs the positions of all downloaded books.
+*Sort* cycles title, author, date added on *All books*; on *On this reader* it cycles
+*Recent* (the book read last first, from the positions on the card, so it works offline; the
+first choice), title, author and newest download, and is remembered. Tap the library name at
+the top to pick another library. *Refresh* reloads the list and syncs the positions of all
+downloaded books.
+
+**Continue reading.** When a book on the card has a saved position (and isn't finished), the
+first page of both tabs starts with a panel for it: the cover, title, author, chapter, "47%
+read", the time left in the book at your own reading speed, and a progress bar. Tap it to open
+the book at your place. It is the book you read last (the one a wake opens), here or, after a
+sync, on another device; a book hidden from "Continue" on the server isn't offered.
+
+**Grid of covers.** On *On this reader*, the square button left of *Sort* shows the books as
+a grid of covers, three by three, with the title and how much is read under each (tap a cover
+for its page); the same button goes back to the list. The choice is remembered.
+
+**Search.** *Search* at the top of *All books* (when online) opens the keyboard: type a word
+from the title and *Done*. The library's ebooks that match are listed like the
+library, with covers and "On card" marks; tap one for its page, *Back* returns to the results,
+*New search* types another. Up to 25 matches are listed; type more of the title to narrow
+it. Offline, or when the server doesn't answer, it says so in plain words, with *Retry*.
 
 **Book.** Tap a book: its cover, title and author, and *Download* (a progress bar for the download, then for "preparing the
 book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Mark unread*
@@ -219,33 +258,64 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 |---|---|
 | tap the right two thirds | next page |
 | tap the left third | previous page |
+| tap the bottom edge (the footer strip, 48 px) | the next footer choice; while it says "‹ Back to 34%", back there |
 | tap the top strip or the centre, long press, swipe down | menu |
 | swipe left / right | next / previous page |
 | BOOT short | back to the library (position saved and pushed) |
 | BOOT held 1 s | deep sleep (the screen shows the book's cover) |
-| side button short | front light on / off |
-| side button held 1 s | clean refresh (clears ghosting) |
+| side button short | next page (*Side button: Light*: front light on / off) |
+| side button held 1 s | previous page (*Side button: Light*: clean refresh) |
+
+On every other screen the side button switches the light, and held for a second does a clean
+refresh. In a book with *Turn pages* (the default), the light is the menu's **Light** row and
+a clean refresh is the menu's **Clear ghosting** row.
 
 Chapters follow each other without a stop. At the end of the book the reader offers to mark
 it as finished.
 
-**Menu:** *Contents*, *Go to %*, *Text settings* (font Serif/Sans, size, line spacing,
-margins, justified or ragged, paragraph indent or space; plus how often the screen does a
-clean refresh, fast black-and-white page turns, and the sleep timeout), *Sync now*, *Mark as
-finished*. *Back* (or BOOT) in the menu closes the book and goes to the library; *Back to the
-book* (or a swipe up) returns to the page. Changing the text settings re-paginates and keeps the first word of
+The footer shows, by your choice: the chapter and the book's percentage; the time left in the
+chapter with the chapter's title, and the percentage on the right; the chapter and the page in
+it ("Page 3 of 12"); the chapter and the time left in it; the chapter and the time left in the
+whole book; a progress bar with the chapters marked; or nothing at all. Tap the bottom edge of
+the page to go to the next choice (it is saved, and only the footer is redrawn; with *Nothing*
+the edge still takes the tap). The times use your own reading speed, which the reader learns
+from how long you spend on each page (it starts at 250 words a minute). Below 20 % battery the
+footer also says so.
+
+**Back to where I was.** After *Chapters*, *Jump to a place* or the server's *Jump*, the
+footer's left side says "‹ Back to 34%" (the place you were reading) and the menu has a **Back
+to where I was** row; a tap on either goes back there. The offer stays for five page turns
+after the last jump, then goes; jumping again while it shows keeps the first place. Long words are hyphenated in English books (the book's own
+soft hyphens in others), only where a line would otherwise be stretched or cut badly, and a
+page never ends with a heading or leaves a paragraph's single first or last line on its own.
+
+**Menu:** *Chapters*, *Jump to a place*, *Text and font* (font Serif/Sans, size, line
+spacing, margins, justified or ragged, paragraph indent or space, hyphenation on or off, and
+the page footer; a sample paragraph under the rows shows each change at once), *Light*, *Sync
+my place*, *Mark as finished*, *Screen and sleep* (how often the screen does a clean refresh,
+fast black-and-white page turns, the sleep timeout, and what the side button does on a page:
+*Turn pages* or *Light*), *Clear ghosting* (one clean refresh of the page), and after a jump
+*Back to where I was*. *Back* (or BOOT) in the menu closes
+the book and goes to the library; *Back to the book* (or a swipe up) returns to the page.
+Changing the text settings re-paginates when you leave the page and keeps the first word of
 the page on screen.
 
 **Screen refresh.** Page turns use a fast non-flashing update; every 10 pages (adjustable)
-the screen does one clean refresh to clear ghosting. The side button held does one on demand.
+the screen does one clean refresh to clear ghosting. The first page of a new chapter (turning
+forward) and a page with a picture also get one, so pictures show all their greys (with
+*Faster* page turns, the page after a picture too, to wipe its shadow). On demand: the menu's
+*Clear ghosting*, or the side button held on any screen but a book's page (or on a page with
+*Side button: Light*).
 
 **Sleep.** After 10 minutes without a touch (adjustable) the reader saves, pushes the
 position if Wi-Fi connects within a few seconds and goes into deep sleep. The sleep screen
-shows the cover of the last book read, full screen with its aspect kept, and a strip with
-"Press BOOT to wake" and the battery; this works from the library too. The image is prepared
-when the book is downloaded (or at the next open or sync while online), so no Wi-Fi is
-needed at sleep time. Without a cover the screen shows the book's title with "Asleep, press
-BOOT" as before. BOOT wakes it on the same page.
+shows the cover of the last book read, full screen with its aspect kept; the band above it
+holds the title and the band under it "47% read · chapter" over "Press BOOT to wake" and the
+battery (with a progress bar when the band is tall enough, as under a square cover); this
+works from the library too. The image is prepared when the book is downloaded (or at the next
+open or sync while online), so no Wi-Fi is needed at sleep time. Without a cover the screen
+shows "Asleep", the book's title, how much is read and the chapter, as text. BOOT wakes it on
+the same page.
 
 **Charging.** Plug the USB cable in without holding BOOT. BOOT held while the cable goes in
 (or while the reader restarts) puts the chip into its flashing mode: the screen keeps
@@ -254,8 +324,18 @@ plug it in again without touching BOOT and it starts normally.
 
 **Settings** (button at the bottom of the library): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
 the screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
-account, battery, card, version, last sync, and *Reset this reader*). Every screen above the
-library has a **Back** button at the top left.
+account, battery, card, version, last sync, how it last started and the last problem, and
+*Reset this reader*). Every screen above the library has a **Back** button at the top left.
+
+**Crash notes and the log.** The reader keeps a small log on the card,
+`/abs-reader/log.txt` (at most 128 KB, then it moves to `log.old.txt` and starts again):
+warnings and errors, and a line for key events (each start and why, updates). It is written in
+batches, every two minutes at most, so the card isn't kept busy. Lines wait in memory that
+survives a crash and sleep, so the minutes before a crash are on the card after the restart
+(only switching off loses lines not yet written). It never holds the API key, Wi-Fi passwords
+or the secret parts of web addresses. After a crash, a freeze (watchdog) or a power dip the
+reader says once "The reader restarted after a problem", and *About this reader* shows which
+and when. Without a card the log is simply not written.
 
 **Reset this reader** (Settings > About this reader) erases everything the reader keeps in its
 flash: the sign-in key, the Wi-Fi networks added on the reader, and all settings. A second
@@ -283,6 +363,10 @@ The reader keeps up to 4 such networks and tries the newest first, then the ones
 with a "config.json" tag and are changed in the file, which the reader never rewrites for
 this. The passwords of networks added on the reader are kept in its flash (like the sign-in),
 not on the card.
+
+Away from every saved network, the reader stops looking for a while (5 minutes, then longer,
+up to an hour) before its own background syncs try again; reading is not affected, positions
+are kept and sent later, and anything you ask for (the library, *Sync now*) always tries.
 
 **Light** (Settings, or the reader's menu): brightness by tapping a bar, Dimmer/Brighter or
 quick levels, and how long the light stays on after the last touch (1, 3, 10 minutes or
@@ -316,8 +400,10 @@ Wi-Fi is only on while something needs the server and goes off 15 s later.
 **EPUB only.** Text formatting needs reflowable text: EPUB (XHTML) can be re-laid out for
 any font size, but PDF would need a full rendering engine and fixed pages that are too small
 on a 4.7" screen, and comics (CBZ/CBR) are images. MOBI/AZW3 are not supported either.
-Those books are listed, marked as not supported. EPUBs with DRM cannot be read. Images
-inside books are shown as "[image]" for now (only the cover is drawn).
+Those books are listed, marked as not supported. EPUBs with DRM cannot be read. Pictures
+inside books (JPEG and PNG) are drawn in 16 greys, fitted to the page and centred; GIF, WebP,
+progressive JPEG and SVG drawings show as "[image]" with the book's description of the
+picture, if it has one.
 
 Each EPUB is converted once after download into a compact cache on the card (this takes
 seconds to a minute for a long book), so page turns don't parse XHTML.
@@ -329,7 +415,8 @@ With `"console": true` in config.json, the USB port also carries a console (`abs
 the commands. `screen <name>`, `tap <x> <y>`, `swipe <dir>` and
 `button <boot|side> [long]` drive the UI without touching it; `fb` dumps the framebuffer as
 base64; `wifi [on|off]`, `sync`, `ls [path]`, `rm <path>`, `sd`, `settings`, `batt`,
-`light <0-100>`, `sleep`, `reboot`, `apikey <server> <key>` (see [Signing in](#signing-in-the-api-key)).
+`light <0-100>`, `sleep`, `heap`, `power` (what keeps the chip awake, see
+[docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)), `reboot`, `apikey <server> <key>` (see [Signing in](#signing-in-the-api-key)).
 The API key is never printed or logged.
 
 ## Licences

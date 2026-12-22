@@ -18,8 +18,11 @@
 #include "rd_book.h"
 #include "rd_cover.h"
 #include "rd_http_esp.h"
+#include "rd_log.h"
+#include "rd_ota_util.h"
 #include "rd_sd.h"
 #include "rd_setup_http.h"
+#include "rd_time.h"
 #include "rd_wifi.h"
 
 static const char *TAG = "net";
@@ -33,6 +36,12 @@ static const char *TAG = "net";
 /* Covers are a nicety: a short wait for Wi-Fi, and no retry of a known miss. */
 #define COVER_WIFI_MS 8000
 #define NOCOVER_N 256
+/* Search: what the server is asked for (expanded items, an audiobook's every track) and kept. */
+#define SEARCH_LIMIT 25
+/* The weekly look for a new firmware, during a sync that has Wi-Fi up anyway (in hours, NVS
+ * "upd_chk"); a failed look tries again a day later. */
+#define UPDATE_EVERY_H (7 * 24)
+#define UPDATE_RETRY_H 24
 
 static QueueHandle_t s_q;
 static volatile bool s_running, s_long, s_cancel;
@@ -63,7 +72,7 @@ const char *rd_job_name(rd_job_kind_t k)
     static const char *const names[RD_JOB_COUNT] = {
         "sign-in", "libraries", "items", "sync all", "download", "convert", "push", "pull",
         "sync book", "mark", "covers", "cover", "update check", "update", "wifi scan", "wifi test",
-        "setup start", "setup stop",
+        "setup start", "setup stop", "search",
     };
     return (unsigned)k < RD_JOB_COUNT ? names[k] : "?";
 }
@@ -106,6 +115,7 @@ void rd_job_result_free(rd_job_result_t *r)
         free(r->libs);
         free(r->items);
         free(r->aps);
+        free(r->notes);
         free(r);
     }
 }
@@ -347,6 +357,23 @@ static void job_items(const rd_job_t *j, rd_job_result_t *r)
     r->err = ABS_OK;
 }
 
+static void job_search(const rd_job_t *j, rd_job_result_t *r)
+{
+    r->items = calloc(SEARCH_LIMIT, sizeof(abs_item_t));
+    if (!r->items) {
+        r->err = ABS_ERR_NOMEM;
+        return;
+    }
+    const int n = abs_search(&s_client, j->id, j->text, SEARCH_LIMIT, r->items, SEARCH_LIMIT);
+    if (n < 0) {
+        fail(r, n, NULL);
+        return;
+    }
+    r->count = n;
+    r->total = SEARCH_LIMIT; /* count == total: there may be more than were asked for */
+    r->err = ABS_OK;
+}
+
 static void write_meta(const abs_item_t *it, const char *dir)
 {
     cJSON *o = cJSON_CreateObject();
@@ -556,7 +583,7 @@ static bool cover_online(bool *held)
     if (!rd_app()->signed_in) {
         return false;
     }
-    *held = rd_wifi_acquire(COVER_WIFI_MS);
+    *held = rd_wifi_acquire_auto(COVER_WIFI_MS); /* covers are background work */
     if (*held) {
         client_prepare();
     }
@@ -758,6 +785,29 @@ static bool ota_progress(int64_t done, int64_t total, void *arg)
     return !s_cancel;
 }
 
+/* What the last check found, for the Settings row: a newer version, or "". */
+static void remember_update(const rd_ota_info_t *info)
+{
+    const bool newer = !info->same && rd_ota_version_cmp(info->version, rd_ota_version()) > 0;
+    char was[32];
+    rd_settings_get_str("upd_ver", was, sizeof(was));
+    if (strcmp(was, newer ? info->version : "") != 0) {
+        rd_settings_set_str("upd_ver", newer ? info->version : "");
+        if (newer) {
+            rd_log_event("update %s available", info->version);
+        }
+    }
+}
+
+bool rd_net_update_available(char *out, size_t len)
+{
+    char v[32];
+    rd_settings_get_str("upd_ver", v, sizeof(v));
+    const bool yes = v[0] && rd_ota_version_cmp(v, rd_ota_version()) > 0;
+    snprintf(out, len, "%s", yes ? v : "");
+    return yes;
+}
+
 static void job_update_check(rd_job_result_t *r)
 {
     rd_ota_info_t info;
@@ -767,6 +817,41 @@ static void job_update_check(rd_job_result_t *r)
     }
     snprintf(r->detail, sizeof(r->detail), "%s", info.version);
     r->changed = !info.same;
+    remember_update(&info);
+    if (r->changed) {
+        /* What's new, for the Install dialog: an older release has no notes file, and then
+         * the dialog says what it always said. */
+        char *notes = malloc(RD_OTA_NOTES_MAX);
+        if (notes && rd_ota_notes(rd_app()->cfg.update_url, notes, RD_OTA_NOTES_MAX) > 0) {
+            r->notes = notes;
+        } else {
+            free(notes);
+        }
+    }
+}
+
+/* Once a week at most, while a sync has Wi-Fi up anyway (the radio never comes on for this):
+ * is there a newer firmware? Only marks the Settings row; it never interrupts reading. */
+static void weekly_update_check(void)
+{
+    const char *url = rd_app()->cfg.update_url;
+    const time_t now = time(NULL);
+    if (!rd_ota_has_source(url) || !rd_time_is_plausible((int64_t)now)) {
+        return;
+    }
+    const int hours = (int)(now / 3600);
+    const int last = rd_settings_get_int("upd_chk", 0);
+    if (last > 0 && last <= hours && hours - last < UPDATE_EVERY_H) {
+        return;
+    }
+    rd_ota_info_t info;
+    char err[96];
+    if (rd_ota_check(url, &info, err, sizeof(err)) != 0) {
+        rd_settings_set_int("upd_chk", hours - UPDATE_EVERY_H + UPDATE_RETRY_H);
+        return;
+    }
+    rd_settings_set_int("upd_chk", hours);
+    remember_update(&info);
 }
 
 static void job_update(const rd_job_t *j, rd_job_result_t *r)
@@ -867,7 +952,11 @@ static void run(const rd_job_t *j)
             snprintf(r->detail, sizeof(r->detail), "not signed in");
             goto done;
         }
-        held = rd_wifi_acquire(j->wifi_ms > 0 ? j->wifi_ms : DEFAULT_WIFI_MS);
+        /* Work the reader starts by itself waits out a run of failed tries without the
+         * radio (rd_wifi_backoff.h); the push before sleep (its own wifi_ms) tries once. */
+        const bool automatic = (j->kind == RD_JOB_PUSH && j->wifi_ms == 0) || j->kind == RD_JOB_PULL;
+        const int wait = j->wifi_ms > 0 ? j->wifi_ms : DEFAULT_WIFI_MS;
+        held = automatic ? rd_wifi_acquire_auto(wait) : rd_wifi_acquire(wait);
         if (!held) {
             r->err = ABS_ERR_NETWORK;
             snprintf(r->detail, sizeof(r->detail), "Wi-Fi: %s", rd_wifi_last_error());
@@ -896,6 +985,7 @@ static void run(const rd_job_t *j)
     case RD_JOB_WIFI_TEST: job_wifi_test(j, r); break;
     case RD_JOB_SETUP_START: job_setup_start(j, r); break;
     case RD_JOB_SETUP_STOP: setup_stop(); r->err = ABS_OK; break;
+    case RD_JOB_SEARCH: job_search(j, r); break;
     default: r->err = ABS_ERR_HTTP; break;
     }
     if (held && r->err == ABS_OK) {
@@ -913,8 +1003,16 @@ done:
     s_cur_long = -1;
     portEXIT_CRITICAL(&s_longs_mux);
     long_remove(slot);
-    ESP_LOGI(TAG, "%s %s: %s (%lld ms)", rd_job_name(j->kind), j->id,
-             r->err == ABS_OK ? "ok" : abs_err_str((abs_err_t)r->err), (long long)(mono_ms() - t0));
+    if (r->err == ABS_OK || r->err == ABS_ERR_CANCELLED) {
+        ESP_LOGI(TAG, "%s %s: %s (%lld ms)", rd_job_name(j->kind), j->id,
+                 r->err == ABS_OK ? "ok" : abs_err_str((abs_err_t)r->err), (long long)(mono_ms() - t0));
+    } else {
+        /* a warning, so it reaches the card's log (rd_log.h); the item id but not the detail,
+         * which can quote the server */
+        ESP_LOGW(TAG, "%s %s: %s (%lld ms)", rd_job_name(j->kind), j->id, abs_err_str((abs_err_t)r->err),
+                 (long long)(mono_ms() - t0));
+    }
+    const bool update_look = held && r->err == ABS_OK && j->kind == RD_JOB_SYNC_ALL;
     free(j->ids);
     const rd_ev_t ev = {.type = RD_EV_JOB, .arg = j->kind, .arg2 = r->err, .data = r};
     if (!rd_app_post(&ev)) {
@@ -922,6 +1020,9 @@ done:
     }
     if (cover_after[0]) {
         ensure_sleep_cover(cover_after);
+    }
+    if (update_look) {
+        weekly_update_check();
     }
     if (held) {
         rd_wifi_release();
@@ -935,13 +1036,16 @@ static void net_task(void *arg)
     (void)arg;
     for (;;) {
         rd_job_t j;
-        if (xQueueReceive(s_q, &j, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        /* Wake only when the radio's linger ends (or a job comes), not every second: with
+         * Wi-Fi off this task sleeps through whole pages of reading. */
+        if (xQueueReceive(s_q, &j, pdMS_TO_TICKS(rd_wifi_idle_wait_ms())) == pdTRUE) {
             s_running = true;
             run(&j);
             s_running = false;
             memset(j.wifi_pw, 0, sizeof(j.wifi_pw)); /* a Wi-Fi password doesn't linger on the stack */
         } else {
             rd_wifi_poll_idle();
+            rd_log_poll(); /* the card's log, in batches (rd_log.h) */
         }
     }
 }

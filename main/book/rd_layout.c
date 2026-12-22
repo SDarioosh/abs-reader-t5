@@ -2,9 +2,19 @@
  *
  * Lines are broken greedily: break opportunities are spaces, soft hyphens (drawn as "-"),
  * zero-width spaces and the place after a dash; a word wider than the line is cut where it
- * overflows. Pagination and drawing run the same line breaker from the same start positions
- * (page starts are (block, offset) of a line start), so a page always draws exactly the text
- * the page table gave it, and a page start doesn't depend on anything before it in the block.
+ * overflows. When the best break would leave a line badly stretched (justified) or very short
+ * (ragged), or a word would have to be cut, the overflowing English word is hyphenated
+ * (rd_hyph.c) at the last point that fits, with at most two hyphenated lines in a row.
+ * Pagination and drawing run the same line breaker from the same start positions (page
+ * starts are (block, offset) of a line start), so a page always draws exactly the text the
+ * page table gave it. The one thing a line takes from the lines before it in its block is how
+ * many of them ended with a hyphen; a page that starts inside a block finds that out by
+ * breaking the block's earlier lines again (a paragraph's worth of measuring).
+ *
+ * Page breaks keep a heading with at least two lines of what follows, and don't leave the
+ * first line of a paragraph alone at the bottom of a page (orphan) or its last line alone at
+ * the top (widow): the page gives up a line or two instead. A blank paragraph at the top of a
+ * page takes no room.
  *
  * Glyph advances come from a per-font table (Latin and general punctuation), so measuring
  * costs a table lookup per character; nothing is allocated per glyph or per line. */
@@ -13,10 +23,12 @@
 #include <string.h>
 
 #include "rd_book_internal.h"
+#include "rd_hyph.h"
 #include "rd_layout.h"
 #include "rd_layout_internal.h"
 
-#define LAYOUT_VERSION 1
+/* 3: pictures (2: hyphenation, widow/orphan and heading rules, blank paragraphs at a page top) */
+#define LAYOUT_VERSION 3
 #define PG_MAGIC "RDPG"
 
 /* ---- glyph advances ------------------------------------------------------------------------- */
@@ -138,6 +150,7 @@ void rd_layout_settings_default(rd_layout_settings_t *s)
     s->margin = 1;
     s->justify = true;
     s->para_spacing = false;
+    s->hyphenate = true;
 }
 
 static uint32_t fnv(uint32_t h, const void *data, size_t len)
@@ -151,7 +164,10 @@ static uint32_t fnv(uint32_t h, const void *data, size_t len)
 
 uint32_t rd_layout_settings_hash(const rd_layout_settings_t *s)
 {
-    uint8_t v[6] = {s->family, s->size, s->line_spacing, s->margin, s->justify ? 1 : 0, s->para_spacing ? 1 : 0};
+    const uint8_t v[7] = {s->family,          s->size,
+                          s->line_spacing,    s->margin,
+                          s->justify ? 1 : 0, s->para_spacing ? 1 : 0,
+                          s->hyphenate ? 1 : 0};
     return fnv(2166136261u, v, sizeof(v));
 }
 
@@ -165,9 +181,11 @@ typedef struct {
     int top, height;     /* text area */
     int lh;              /* body line height */
     int em;              /* body "M" advance: indents */
+    bool hyph;           /* hyphenate: the setting is on and the book is English (or says nothing) */
 } lctx_t;
 
-static void ctx_init(lctx_t *c, const rd_layout_settings_t *s, const rd_page_geom_t *g)
+/* lang: the book's dc:language ("" or NULL: not given). */
+static void ctx_init(lctx_t *c, const rd_layout_settings_t *s, const rd_page_geom_t *g, const char *lang)
 {
     memset(c, 0, sizeof(*c));
     c->s = *s;
@@ -200,6 +218,7 @@ static void ctx_init(lctx_t *c, const rd_layout_settings_t *s, const rd_page_geo
     c->lh = c->body->regular->advance_y * c->s.line_spacing / 100;
     const fmet_t *fm = fmet(c->body->regular);
     c->em = adv(fm, 'M');
+    c->hyph = c->s.hyphenate && rd_hyph_language_ok(lang);
 }
 
 /* ---- block style ------------------------------------------------------------------------------ */
@@ -213,6 +232,10 @@ typedef struct {
     int hang;            /* extra x for the other lines (list items) */
     int before, after;   /* vertical space */
     bool justify, center, pre;
+    bool unit;           /* one "line" for the whole block: a picture */
+    int img_w, img_h;    /* a picture's drawn size (lh is its height) */
+    bool hyph;           /* dictionary hyphenation allowed in this block */
+    int em;              /* "M" of the block's font: the ragged-right threshold */
     const fmet_t *fm[16];
 } bstyle_t;
 
@@ -254,6 +277,24 @@ static int marker_width(bstyle_t *bs, const rd_block_t *b)
     return 0;
 }
 
+/* A picture is one line as tall as itself: fitted into its column and the text area (never
+ * enlarged), so it fits on an empty page; one that doesn't fit below the text before it starts
+ * the next page. A spacer pixel takes no room. */
+static void picture_style(const lctx_t *c, const rd_block_t *b, bstyle_t *bs)
+{
+    bs->unit = true;
+    bs->center = true;
+    bs->justify = false;
+    bs->hyph = false;
+    if (b->image == RD_IMG_HIDDEN) {
+        bs->lh = 1;
+        bs->before = bs->after = 0;
+        return;
+    }
+    rd_image_fit(b->img_w, b->img_h, bs->width, c->height, &bs->img_w, &bs->img_h);
+    bs->lh = bs->img_h;
+}
+
 static void block_style(const lctx_t *c, const rd_block_t *b, bstyle_t *bs)
 {
     memset(bs, 0, sizeof(*bs));
@@ -276,7 +317,11 @@ static void block_style(const lctx_t *c, const rd_block_t *b, bstyle_t *bs)
     bs->width = c->width;
     bs->center = (b->flags & RD_BLKF_CENTER) || k == RD_BLK_IMAGE;
     bs->pre = k == RD_BLK_PRE;
-    bs->justify = c->s.justify && !bs->center && (k == RD_BLK_PARA || k == RD_BLK_QUOTE || k == RD_BLK_LIST_ITEM);
+    const bool prose = k == RD_BLK_PARA || k == RD_BLK_QUOTE || k == RD_BLK_LIST_ITEM;
+    bs->justify = c->s.justify && !bs->center && prose;
+    /* headings, centred lines and preformatted text keep their words whole */
+    bs->hyph = c->hyph && !bs->center && prose;
+    bs->em = c->em;
     int unit = c->em * 3 / 2;
     int indent = 0, right = 0;
     if (k == RD_BLK_QUOTE) {
@@ -312,6 +357,9 @@ static void block_style(const lctx_t *c, const rd_block_t *b, bstyle_t *bs)
         /* PRE, HR, IMAGE */
         bs->before = bs->after = c->lh / 3;
     }
+    if (k == RD_BLK_IMAGE && b->image != RD_IMG_NONE) {
+        picture_style(c, b, bs);
+    }
 }
 
 /* ---- line breaking ---------------------------------------------------------------------------- */
@@ -342,8 +390,120 @@ static bool wordish(uint32_t cp)
     return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0xC0 && cp < 0x250);
 }
 
-/* One line of block b starting at `start` (a line start, see line_t.next). */
-static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, line_t *ln)
+static inline bool ascii_alpha(uint32_t cp)
+{
+    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+}
+
+/* A letter the English patterns don't know (accents, Greek, Cyrillic): a word with one is not
+ * hyphenated. */
+static bool other_letter(uint32_t cp)
+{
+    return (cp >= 0xC0 && cp < 0x250 && cp != 0xD7 && cp != 0xF7) || (cp >= 0x370 && cp < 0x530);
+}
+
+/* The whitespace-delimited token around [ws, we) can be hyphenated: no digits, no URL or
+ * address characters, no soft hyphens (the book's own breaks win), no letters outside ASCII
+ * next to the word, and the word isn't all capitals. */
+static bool token_ok(const rd_block_t *b, uint32_t ws, uint32_t we)
+{
+    const char *t = b->text;
+    uint32_t a = ws, z = we;
+    while (a > 0 && ws - a < 64 && t[a - 1] != ' ' && t[a - 1] != '\n') {
+        a--;
+    }
+    while (z < b->text_len && z - we < 64 && t[z] != ' ' && t[z] != '\n') {
+        z++;
+    }
+    for (uint32_t i = a, n; i < z; i += n) {
+        uint32_t cp = utf8_at(t, i, b->text_len, &n);
+        if ((cp >= '0' && cp <= '9') || cp == '/' || cp == '@' || cp == '\\' || cp == '_' || cp == '=' ||
+            cp == '<' || cp == '>' || cp == '#' || cp == 0xAD || other_letter(cp)) {
+            return false;
+        }
+        if (cp == '.' && i + 1 < z && ascii_alpha((uint8_t)t[i + 1])) {
+            return false; /* "www.example.org", "e.g": not a word to break */
+        }
+    }
+    bool lower = false;
+    for (uint32_t i = ws; i < we; i++) {
+        lower |= t[i] >= 'a' && t[i] <= 'z';
+    }
+    return lower;
+}
+
+/* The word being measured when the line overflowed: its letters on this line start at ws
+ * (ws_x and ws_nsp are the line's width and space count there). Fills ln with the line
+ * broken at the last hyphenation point that fits, or returns false. */
+static bool hyphen_break(bstyle_t *bs, const rd_block_t *b, uint32_t start, int avail, uint32_t ws, int ws_x,
+                         int ws_nsp, line_t *ln)
+{
+    const char *t = b->text;
+    uint32_t w0 = ws, we = ws;
+    while (w0 > 0 && ascii_alpha((uint8_t)t[w0 - 1])) {
+        w0--; /* the word may have begun on the line before (this line starts after a hyphen) */
+    }
+    while (we < b->text_len && ascii_alpha((uint8_t)t[we])) {
+        we++;
+    }
+    if (we - w0 < 5 || we - w0 > RD_HYPH_MAX_WORD || !token_ok(b, w0, we)) {
+        return false;
+    }
+    bool pts[RD_HYPH_MAX_WORD];
+    if (rd_hyph_points(t + w0, (int)(we - w0), pts) == 0) {
+        return false;
+    }
+    uint16_t ri = 0;
+    int x = ws_x;
+    bool found = false;
+    for (uint32_t p = ws; p < we; p++) {
+        uint8_t st = style_at(b, &ri, p);
+        const fmet_t *m = met(bs, st);
+        if (p > start && pts[p - w0] && x + m->hyphen <= avail) {
+            found = true;
+            ln->start = start;
+            ln->end = ln->next = p;
+            ln->width = x + m->hyphen;
+            ln->nspaces = ws_nsp;
+            ln->hyphen = true;
+            ln->last = false;
+        }
+        x += adv(m, (uint8_t)t[p]);
+        if (x > avail) {
+            break;
+        }
+    }
+    return found;
+}
+
+/* Whether the best ordinary break leaves a line bad enough to try hyphenation: justified,
+ * its spaces would stretch past one and a half times their width; ragged, it would end more
+ * than three em short. */
+static bool stretches_badly(bstyle_t *bs, const line_t *brk, int avail)
+{
+    const int slack = avail - brk->width;
+    if (bs->justify) {
+        return brk->nspaces == 0 || slack * 2 > brk->nspaces * met(bs, 0)->space;
+    }
+    return slack > 3 * bs->em;
+}
+
+/* Only punctuation after `we` up to the end of the block or a forced break: the paragraph's last
+ * word, which isn't split to leave a few letters alone on the last line. */
+static bool last_word(const rd_block_t *b, uint32_t we)
+{
+    for (uint32_t i = we; i < b->text_len; i++) {
+        if (b->text[i] == ' ' || b->text[i] == '\n') {
+            return b->text[i] == '\n';
+        }
+    }
+    return true;
+}
+
+/* One line of block b starting at `start` (a line start, see line_t.next). hrun: how many
+ * lines right before it ended with a hyphen (two in a row stop dictionary hyphenation, unless
+ * a word would otherwise be cut). */
+static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, int hrun, line_t *ln)
 {
     const uint32_t len = b->text_len;
     const char *t = b->text;
@@ -358,6 +518,9 @@ static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, line_t
     bool have_break = false;
     line_t brk = {0};
     uint32_t prev_cp = 0;
+    /* where the latest run of ASCII letters began on this line: the word to hyphenate */
+    uint32_t ws = start;
+    int ws_x = 0, ws_nsp = 0;
     uint32_t i = start, n;
     while (i < len) {
         uint32_t cp = utf8_at(t, i, len, &n);
@@ -400,8 +563,20 @@ static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, line_t
             i += n;
             continue;
         }
+        if (ascii_alpha(cp) && !ascii_alpha(prev_cp)) {
+            ws = i;
+            ws_x = x;
+            ws_nsp = nsp;
+        }
         int w = adv(met(bs, st), cp);
         if (x + w > avail && i > start) {
+            /* the word that doesn't fit: the one being measured, or the one just before */
+            bool in_word = ascii_alpha(cp) || ascii_alpha(prev_cp);
+            bool try_h = bs->hyph && in_word &&
+                         (!have_break || (hrun < 2 && stretches_badly(bs, &brk, avail) && !last_word(b, i)));
+            if (try_h && hyphen_break(bs, b, start, avail, ws, ws_x, ws_nsp, ln)) {
+                return;
+            }
             if (have_break) {
                 *ln = brk;
                 ln->start = start;
@@ -445,6 +620,33 @@ static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, line_t
     ln->last = true;
 }
 
+/* How many lines right before `off` (a line start of block b) ended with a hyphen: what
+ * break_line needs to go on from there. */
+static int hyphen_run_at(bstyle_t *bs, const rd_block_t *b, uint32_t off)
+{
+    if (!bs->hyph || off == 0) {
+        return 0;
+    }
+    /* the line before can only have ended with a hyphen if off is inside a word or right after
+     * a soft hyphen: most page starts need no measuring at all */
+    const uint8_t *t = (const uint8_t *)b->text;
+    const bool soft = off >= 2 && t[off - 2] == 0xC2 && t[off - 1] == 0xAD;
+    if (!soft && !(ascii_alpha(t[off - 1]) && off < b->text_len && ascii_alpha(t[off]))) {
+        return 0;
+    }
+    int run = 0;
+    for (uint32_t o = 0; o < off;) {
+        line_t ln;
+        break_line(bs, b, o, run, &ln);
+        run = ln.hyphen ? run + 1 : 0;
+        if (ln.next <= o) {
+            break;
+        }
+        o = ln.next;
+    }
+    return run;
+}
+
 /* ---- pagination ------------------------------------------------------------------------------- */
 
 typedef struct {
@@ -468,59 +670,136 @@ static void push_start(starts_t *s, int spine, int block, uint32_t off)
     s->v[s->n++] = (rd_pos_t){spine, block, off};
 }
 
-static int paginate(const lctx_t *c, const rd_chapter_t *ch, starts_t *out)
+/* A paragraph with nothing to show (spaces, no-break spaces, line breaks): books use them as
+ * spacers. At the top of a page it takes no room. */
+static bool blank_block(const rd_block_t *b)
+{
+    if (b->kind != RD_BLK_PARA && b->kind != RD_BLK_QUOTE) {
+        return false;
+    }
+    for (uint32_t i = 0, n; i < b->text_len; i += n) {
+        uint32_t cp = utf8_at(b->text, i, b->text_len, &n);
+        if (cp != ' ' && cp != '\n' && cp != 0xAD && cp != 0x200B && !space_like(cp)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The line of block b starting at off (a horizontal rule is one empty line). */
+static void line_of(bstyle_t *bs, const rd_block_t *b, uint32_t off, int hrun, line_t *ln)
+{
+    if (b->kind == RD_BLK_HR || bs->unit) {
+        /* a rule and a picture are one line covering the whole block */
+        *ln = (line_t){0, b->text_len, b->text_len, 0, 0, false, true};
+    } else {
+        break_line(bs, b, off, hrun, ln);
+    }
+}
+
+static bool after_last(const starts_t *s, int block, uint32_t off)
+{
+    const rd_pos_t *l = &s->v[s->n - 1];
+    return block > l->block || (block == l->block && off > l->offset);
+}
+
+/* The line `ln` of block i (at off) doesn't fit: where the next page should start so that no
+ * paragraph leaves its first line alone at the bottom (orphan) or its last line alone at the
+ * top (widow), and a heading keeps at least two lines of what follows it. k lines of the block
+ * are on this page (started_here: its first line among them), the last of them at prev_line;
+ * head: the first of the headings just before it on this page, or -1. The caller checks that
+ * the answer is after this page's start (else the page breaks at the line, as usual). */
+static rd_pos_t keep_together(const rd_block_t *b, int i, uint32_t off, const line_t *ln, int k, bool started_here,
+                              uint32_t prev_line, int head)
+{
+    const rd_pos_t here = {0, i, off};
+    if (is_heading(b->kind)) {
+        /* a heading isn't split over two pages: all of it goes (with the headings before it) */
+        return (k == 0 || started_here) && head >= 0 ? (rd_pos_t){0, head, 0} : here;
+    }
+    const bool last = ln->next >= b->text_len;
+    bool whole = false; /* the whole block goes to the next page */
+    if (k == 0) {
+        whole = true; /* nothing of it here: only the heading rule applies */
+    } else if (k == 1 && started_here) {
+        whole = true; /* orphan */
+    } else if (last && k >= 2) {
+        if (k >= 3 || !started_here) {
+            return (rd_pos_t){0, i, prev_line}; /* widow: one more line goes over with it */
+        }
+        whole = true; /* two lines here, one there: all three go */
+    }
+    if (!whole) {
+        return here;
+    }
+    if (head >= 0 && (started_here || k == 0)) {
+        return (rd_pos_t){0, head, 0}; /* the heading goes with it */
+    }
+    return k == 0 ? here : (rd_pos_t){0, i, 0};
+}
+
+static int paginate(const lctx_t *c, const rd_block_t *blocks, int nblocks, int spine, starts_t *out)
 {
     const int H = c->height;
-    push_start(out, ch->spine, 0, 0);
+    push_start(out, spine, 0, 0);
     int y = 0, prev_after = 0;
     bool top = true;
     /* the heading blocks placed last on this page (keep-with-next) */
     int head_first = -1;
     bool head_at_top = false;
     int i = 0;
-    while (i < ch->nblocks && !out->oom) {
-        const rd_block_t *b = &ch->blocks[i];
+    uint32_t off = 0; /* where block i goes on: 0, or a line start when a page begins inside it */
+    while (i < nblocks && !out->oom) {
+        const rd_block_t *b = &blocks[i];
         bstyle_t bs;
         block_style(c, b, &bs);
+        const bool blank = blank_block(b);
+        int hrun = hyphen_run_at(&bs, b, off);
+        int k = 0;                /* lines of this block on this page */
+        bool started_here = false; /* its first line is on this page */
+        uint32_t prev_line = off; /* start of the line placed last */
+        bool first = off == 0;
         bool restart = false;
-        uint32_t off = 0;
-        bool first = true;
         for (;;) {
             line_t ln;
-            if (b->kind == RD_BLK_HR) {
-                ln = (line_t){0, 0, 0, 0, 0, false, true};
-            } else {
-                break_line(&bs, b, off, &ln);
-            }
+            line_of(&bs, b, off, hrun, &ln);
             int gap = (first && !top) ? (prev_after > bs.before ? prev_after : bs.before) : 0;
-            if (!top && y + gap + bs.lh > H) {
-                if (first && !is_heading(b->kind) && head_first >= 0 && !head_at_top) {
-                    /* don't leave a heading alone at the bottom: it starts the next page
-                     * (it didn't start this one, so this can't loop) */
-                    push_start(out, ch->spine, head_first, 0);
-                    i = head_first;
-                    head_first = -1;
+            int lh = top && blank ? 0 : bs.lh;
+            if (!top && y + gap + lh > H) {
+                rd_pos_t at = keep_together(b, i, off, &ln, k, started_here, prev_line,
+                                            head_at_top ? -1 : head_first);
+                if ((at.block != i || at.offset != off) && after_last(out, at.block, at.offset)) {
+                    /* the page gives up those lines: lay them out again on the next one */
+                    push_start(out, spine, at.block, at.offset);
+                    i = at.block;
+                    off = at.offset;
                     y = 0;
                     top = true;
                     prev_after = 0;
+                    head_first = -1;
                     restart = true;
                     break;
                 }
-                push_start(out, ch->spine, i, off);
+                push_start(out, spine, i, off);
                 y = 0;
                 top = true;
                 gap = 0;
+                lh = blank ? 0 : bs.lh;
                 head_first = -1;
+                k = 0;
+                started_here = false;
             }
-            if (first && is_heading(b->kind)) {
-                if (head_first < 0) {
-                    head_first = i;
-                    head_at_top = top;
-                }
+            if (first && is_heading(b->kind) && head_first < 0) {
+                head_first = i;
+                head_at_top = top;
             }
-            y += gap + bs.lh;
-            top = false;
+            started_here |= first;
+            y += gap + lh;
+            top = top && lh == 0;
             first = false;
+            k++;
+            hrun = ln.hyphen ? hrun + 1 : 0;
+            prev_line = off;
             off = ln.next;
             if (off >= b->text_len) {
                 break;
@@ -529,11 +808,12 @@ static int paginate(const lctx_t *c, const rd_chapter_t *ch, starts_t *out)
         if (restart) {
             continue;
         }
-        if (!is_heading(b->kind)) {
-            head_first = -1;
+        if (!is_heading(b->kind) && !blank) {
+            head_first = -1; /* (a blank paragraph after a heading doesn't count as what follows) */
         }
         prev_after = bs.after;
         i++;
+        off = 0;
     }
     return out->oom ? -1 : 0;
 }
@@ -625,7 +905,7 @@ int rd_layout_chapter(rd_book_t *b, const char *cache_dir, int spine, const rd_l
         return -1;
     }
     lctx_t c;
-    ctx_init(&c, s, g);
+    ctx_init(&c, s, g, rd_book_language(b));
     int nblocks = 0;
     rd_book_block_starts(b, spine, &nblocks);
     uint32_t key = layout_key(&c, g);
@@ -640,7 +920,7 @@ int rd_layout_chapter(rd_book_t *b, const char *cache_dir, int spine, const rd_l
         return -1;
     }
     starts_t st = {0};
-    if (paginate(&c, ch, &st) != 0) {
+    if (paginate(&c, ch->blocks, ch->nblocks, spine, &st) != 0) {
         free(st.v);
         return -1;
     }
@@ -828,6 +1108,93 @@ static void draw_footer(draw_t *d, const lctx_t *c, const char *footer)
     draw_text(d, f, buf, left, base);
 }
 
+/* A picture at line top ly; a chapter that is only a picture has it centred on the page. */
+static void draw_picture(rd_book_t *b, const lctx_t *c, const bstyle_t *bs, const rd_block_t *blk, bool alone,
+                         int ly, uint8_t *fb)
+{
+    if (blk->image < 0) {
+        return; /* a spacer */
+    }
+    const int x = bs->x0 + (bs->width - bs->img_w) / 2;
+    const int y = alone ? c->top + (c->height - bs->img_h) / 2 : ly;
+    const struct rd_cover_img *img = rd_book_image(b, blk->image);
+    if (!img) {
+        /* the picture's file is gone from the card: a light frame in its place */
+        epd_draw_rect((EpdRect){x, y, bs->img_w, bs->img_h}, 0xC0, fb);
+        return;
+    }
+    rd_image_draw(img, x, y, bs->img_w, bs->img_h, fb);
+}
+
+/* Walks the lines from `from` up to `to` (NULL: to the end), reporting them to cb and drawing
+ * them when d->fb is set. clip: stop quietly where the text area is full (a preview); else a
+ * line that doesn't fit is an error (-2), since a matching page table never asks for it. */
+static int walk_blocks(rd_book_t *bk, const lctx_t *c, const rd_block_t *blocks, int nblocks, const rd_pos_t *from,
+                       const rd_pos_t *to, draw_t *d, bool clip, rd_line_cb cb, void *arg)
+{
+    int y = 0, prev_after = 0;
+    bool top = true;
+    for (int i = from->block; i < nblocks; i++) {
+        const rd_block_t *blk = &blocks[i];
+        if (to && i > to->block) {
+            break;
+        }
+        bstyle_t bs;
+        block_style(c, blk, &bs);
+        const bool blank = blank_block(blk);
+        uint32_t off = i == from->block ? from->offset : 0;
+        int hrun = hyphen_run_at(&bs, blk, off);
+        bool first = true;
+        for (;;) {
+            if (to && i == to->block && off >= to->offset) {
+                return 0; /* the next page starts here */
+            }
+            line_t ln;
+            line_of(&bs, blk, off, hrun, &ln);
+            int gap = (first && !top) ? (prev_after > bs.before ? prev_after : bs.before) : 0;
+            int lh = top && blank ? 0 : bs.lh;
+            if (!top && y + gap + lh > c->height) {
+                return clip ? 0 : -2;
+            }
+            y += gap;
+            int ly = c->top + y;
+            if (cb) {
+                cb(i, ln.start, ln.end, ln.next, ly, arg);
+            }
+            if (!d->fb || lh == 0) {
+                /* lines only, or a blank paragraph that takes no room */
+            } else if (blk->kind == RD_BLK_HR) {
+                int w = bs.width / 3;
+                epd_draw_hline(bs.x0 + (bs.width - w) / 2, ly + bs.lh / 2, w, 0x40, d->fb);
+            } else if (bs.unit) {
+                if (bk) {
+                    draw_picture(bk, c, &bs, blk, nblocks == 1, ly, d->fb);
+                }
+            } else {
+                int indent = off == 0 ? bs.first_indent : bs.hang;
+                int avail = bs.width - indent;
+                int x = bs.x0 + indent, extra = 0;
+                if (bs.center) {
+                    x += (avail - ln.width) / 2;
+                } else if (bs.justify && !ln.last && ln.nspaces > 0 && ln.width < avail) {
+                    extra = avail - ln.width;
+                }
+                draw_line(d, &bs, blk, &ln, x, ly + bs.base, extra);
+            }
+            y += lh;
+            top = top && lh == 0;
+            first = false;
+            hrun = ln.hyphen ? hrun + 1 : 0;
+            off = ln.next;
+            if (off >= blk->text_len) {
+                break;
+            }
+        }
+        prev_after = bs.after;
+    }
+    return 0;
+}
+
 int rd_layout_walk(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int page,
                    const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb, const char *footer,
                    rd_line_cb cb, void *arg)
@@ -840,69 +1207,11 @@ int rd_layout_walk(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int
         return -1;
     }
     lctx_t c;
-    ctx_init(&c, s, g);
+    ctx_init(&c, s, g, rd_book_language(b));
     draw_t d = {fb, epd_font_properties_default()};
     d.props.fallback_glyph = '?';
-    const rd_pos_t *from = &pages->starts[page];
     const rd_pos_t *to = page + 1 < pages->npages ? &pages->starts[page + 1] : NULL;
-    int y = 0, prev_after = 0, rc = 0;
-    bool top = true;
-    for (int i = from->block; i < ch->nblocks; i++) {
-        const rd_block_t *blk = &ch->blocks[i];
-        if (to && i > to->block) {
-            break;
-        }
-        bstyle_t bs;
-        block_style(&c, blk, &bs);
-        uint32_t off = i == from->block ? from->offset : 0;
-        bool first = true;
-        for (;;) {
-            if (to && i == to->block && off >= to->offset) {
-                goto footer; /* the next page starts here */
-            }
-            line_t ln;
-            if (blk->kind == RD_BLK_HR) {
-                ln = (line_t){0, 0, 0, 0, 0, false, true};
-            } else {
-                break_line(&bs, blk, off, &ln);
-            }
-            int gap = (first && !top) ? (prev_after > bs.before ? prev_after : bs.before) : 0;
-            if (!top && y + gap + bs.lh > c.height) {
-                rc = -2; /* can't happen with a matching page table; never draw past it */
-                goto footer;
-            }
-            y += gap;
-            int ly = c.top + y;
-            if (cb) {
-                cb(i, ln.start, ln.end, ln.next, ly, arg);
-            }
-            if (!fb) {
-                /* lines only */
-            } else if (blk->kind == RD_BLK_HR) {
-                int w = bs.width / 3;
-                epd_draw_hline(bs.x0 + (bs.width - w) / 2, ly + bs.lh / 2, w, 0x40, fb);
-            } else {
-                int indent = off == 0 ? bs.first_indent : bs.hang;
-                int avail = bs.width - indent;
-                int x = bs.x0 + indent, extra = 0;
-                if (bs.center) {
-                    x += (avail - ln.width) / 2;
-                } else if (bs.justify && !ln.last && ln.nspaces > 0 && ln.width < avail) {
-                    extra = avail - ln.width;
-                }
-                draw_line(&d, &bs, blk, &ln, x, ly + bs.base, extra);
-            }
-            y += bs.lh;
-            top = false;
-            first = false;
-            off = ln.next;
-            if (off >= blk->text_len) {
-                break;
-            }
-        }
-        prev_after = bs.after;
-    }
-footer:
+    int rc = walk_blocks(b, &c, ch->blocks, ch->nblocks, &pages->starts[page], to, &d, false, cb, arg);
     if (fb) {
         draw_footer(&d, &c, footer);
     }
@@ -913,4 +1222,114 @@ int rd_layout_render(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, i
                      const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb, const char *footer)
 {
     return rd_layout_walk(b, pages, spine, page, s, g, fb, footer, NULL, NULL) == -1 ? -1 : 0;
+}
+
+int rd_layout_paginate_blocks(const rd_block_t *blocks, int nblocks, const rd_layout_settings_t *s,
+                              const rd_page_geom_t *g, const char *lang, rd_chapter_pages_t *out)
+{
+    lctx_t c;
+    ctx_init(&c, s, g, lang);
+    starts_t st = {0};
+    if (paginate(&c, blocks, nblocks, 0, &st) != 0) {
+        free(st.v);
+        out->starts = NULL;
+        out->npages = 0;
+        return -1;
+    }
+    out->starts = st.v;
+    out->npages = st.n;
+    return 0;
+}
+
+int rd_layout_walk_blocks(const rd_block_t *blocks, int nblocks, const rd_chapter_pages_t *pages, int page,
+                          const rd_layout_settings_t *s, const rd_page_geom_t *g, const char *lang, uint8_t *fb,
+                          rd_line_cb cb, void *arg)
+{
+    if (!pages || page < 0 || page >= pages->npages) {
+        return -1;
+    }
+    lctx_t c;
+    ctx_init(&c, s, g, lang);
+    draw_t d = {fb, epd_font_properties_default()};
+    d.props.fallback_glyph = '?';
+    const rd_pos_t *to = page + 1 < pages->npages ? &pages->starts[page + 1] : NULL;
+    return walk_blocks(NULL, &c, blocks, nblocks, &pages->starts[page], to, &d, false, cb, arg);
+}
+
+/* ---- preview, footer bar, positions ----------------------------------------------------------- */
+
+int rd_layout_preview(const rd_layout_settings_t *s, const rd_page_geom_t *g, const rd_block_t *blocks, int nblocks,
+                      int y0, int y1, uint8_t *fb)
+{
+    lctx_t c;
+    ctx_init(&c, s, g, "en");
+    c.top = y0;
+    c.height = y1 - y0;
+    if (c.height < c.lh) {
+        return -1;
+    }
+    draw_t d = {fb, epd_font_properties_default()};
+    d.props.fallback_glyph = '?';
+    const rd_pos_t from = {0, 0, 0};
+    return walk_blocks(NULL, &c, blocks, nblocks, &from, NULL, &d, true, NULL, NULL);
+}
+
+void rd_layout_footer_bar(const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb, double progress,
+                          const double *marks, int nmarks, const char *right)
+{
+    if (g->footer_height <= 0) {
+        return;
+    }
+    lctx_t c;
+    ctx_init(&c, s, g, NULL);
+    const int left = c.left, end = g->width - margins[c.s.margin];
+    int bar_end = end;
+    if (right && *right) {
+        /* the right-hand text (a low battery) is drawn as with a text footer */
+        char buf[64];
+        snprintf(buf, sizeof(buf), "\t%s", right);
+        draw_t d = {fb, epd_font_properties_default()};
+        draw_footer(&d, &c, buf);
+        const fmet_t *m = fmet(rd_reader_fonts(c.s.family, 0)->regular);
+        uint32_t rl = (uint32_t)strlen(right), n;
+        int rw = 0;
+        for (uint32_t i = 0; i < rl; i += n) {
+            rw += adv(m, utf8_at(right, i, rl, &n));
+        }
+        bar_end = end - rw - c.em;
+    }
+    const int w = bar_end - left;
+    if (w < 20) {
+        return;
+    }
+    if (progress < 0) {
+        progress = 0;
+    } else if (progress > 1) {
+        progress = 1;
+    }
+    const int mid = g->height - g->footer_height / 2;
+    /* a thin grey track, the part read in black, chapter starts as short ticks */
+    epd_fill_rect((EpdRect){left, mid - 1, w, 2}, 0x90, fb);
+    epd_fill_rect((EpdRect){left, mid - 3, (int)(w * progress + 0.5), 6}, 0x00, fb);
+    for (int i = 0; i < nmarks; i++) {
+        if (marks[i] > 0 && marks[i] < 1) {
+            const int x = left + (int)(w * marks[i] + 0.5);
+            epd_fill_rect((EpdRect){x, mid - 6, 2, 12}, marks[i] <= progress ? 0x00 : 0x70, fb);
+        }
+    }
+}
+
+uint32_t rd_layout_text_offset(rd_book_t *b, const rd_pos_t *p)
+{
+    int n = 0;
+    const uint32_t *starts = rd_book_block_starts(b, p->spine, &n);
+    if (!starts || n <= 0 || p->block < 0) {
+        return 0;
+    }
+    const int blk = p->block < n ? p->block : n - 1;
+    const uint32_t size = rd_book_spine_size(b, p->spine);
+    const uint32_t start = starts[blk];
+    const uint32_t end = blk + 1 < n ? starts[blk + 1] : size;
+    const uint32_t off = p->offset < end - start ? p->offset : end - start;
+    return start + off;
 }

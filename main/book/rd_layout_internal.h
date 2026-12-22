@@ -18,6 +18,14 @@ int rd_layout_walk(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int
                    const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb, const char *footer,
                    rd_line_cb cb, void *arg);
 
+/* The same over blocks made by a test (no book or cache): paginate them with the book
+ * language lang, and walk page `page` of the result. */
+int rd_layout_paginate_blocks(const rd_block_t *blocks, int nblocks, const rd_layout_settings_t *s,
+                              const rd_page_geom_t *g, const char *lang, rd_chapter_pages_t *out);
+int rd_layout_walk_blocks(const rd_block_t *blocks, int nblocks, const rd_chapter_pages_t *pages, int page,
+                          const rd_layout_settings_t *s, const rd_page_geom_t *g, const char *lang, uint8_t *fb,
+                          rd_line_cb cb, void *arg);
+
 #ifdef __cplusplus
 }
 #endif

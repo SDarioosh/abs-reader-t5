@@ -1,6 +1,10 @@
 # A v* tag builds the firmware and publishes it as a GitHub release. The reader's
 # Status > Update installs the latest release's abs_reader_t5.bin (main/Kconfig.projbuild
 # RD_UPDATE_URL); abs-reader-t5-usb.zip has everything for a USB flash (README "Flash").
+# Next to the image, under the same name plus a suffix, the reader also fetches:
+#   abs_reader_t5.bin.sha256  its SHA-256 (sha256sum format): checked after the download,
+#                             before the new image may start (main/net/rd_ota.c)
+#   abs_reader_t5.bin.notes   what's new, shown shortened in the Install dialog
 name: release
 
 on:
@@ -48,10 +52,19 @@ jobs:
             on { print }
           ' CHANGELOG.md > out/notes.md
           if [ -s out/notes.md ]; then echo "notes from CHANGELOG.md"; else echo "no CHANGELOG.md section for $ver"; fi
+      - name: Checksum and notes for the reader
+        run: |
+          cd out
+          sha256sum abs_reader_t5.bin > abs_reader_t5.bin.sha256
+          cat abs_reader_t5.bin.sha256
+          # An empty notes file would only show an empty "New in" line: then there is none.
+          if [ -s notes.md ]; then cp notes.md abs_reader_t5.bin.notes; fi
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -s out/notes.md ]; then notes=(--notes-file out/notes.md); else notes=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" out/abs_reader_t5.bin out/abs-reader-t5-usb.zip \
+          files=(out/abs_reader_t5.bin out/abs_reader_t5.bin.sha256 out/abs-reader-t5-usb.zip)
+          if [ -f out/abs_reader_t5.bin.notes ]; then files+=(out/abs_reader_t5.bin.notes); fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "$GITHUB_REF_NAME" "${notes[@]}"

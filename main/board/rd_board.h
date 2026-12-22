@@ -20,7 +20,8 @@ typedef struct {
     bool present;   /* the gauge answered with a plausible voltage */
     int millivolts;
     int milliamps;  /* + charging, - discharging */
-    int percent;    /* state of charge, -1 if unknown */
+    int percent;    /* state of charge as shown (steadied, batt_filter.h), -1 if unknown */
+    int percent_raw; /* the gauge's own state of charge, -1 if unknown */
     bool charging;  /* charger status: pre-charge or fast charge */
     bool vbus;      /* USB power good */
 } t5_battery_t;
@@ -60,7 +61,8 @@ void t5_gauge_cmd(bool ocv);
 void t5_gauge_dm_dump(uint16_t addr, int n);
 
 /* Power management (set up by t5_board_init): DFS 240/40 MHz with automatic light sleep,
- * held off while the front light is lit or USB power is in. Console: the config and locks. */
+ * held off while USB power is in (and while the front light is lit, if its PWM can't run in
+ * light sleep). Console `power`: the config, the button wake mode and the locks. */
 void t5_board_print_power(void);
 
 esp_err_t t5_battery_read(t5_battery_t *out);

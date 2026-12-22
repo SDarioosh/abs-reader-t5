@@ -12,11 +12,20 @@
 #include "abs_client.h"
 #include "rd_config.h"
 #include "rd_layout.h"
+#include "rd_reading.h" /* rd_footer_t */
 #include "rd_sync.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* What the side button does on the reading page (Screen and sleep > Side button). Elsewhere it
+ * always switches the light (held: a clean refresh). */
+typedef enum {
+    RD_SIDE_TURN = 0, /* short: next page, held: previous page (the default) */
+    RD_SIDE_LIGHT,    /* the light, as on every other screen */
+    RD_SIDE_COUNT
+} rd_side_t;
 
 typedef struct {
     uint8_t clean_every; /* clean refresh every N counted updates (page turns), 1..50 */
@@ -26,12 +35,17 @@ typedef struct {
     bool sort_desc;
     uint8_t light;       /* front light level 0..100 (0 = off) */
     uint8_t light_on;    /* the level the side button turns on */
+    /* Added later: kept at the end, so the blob of an older build still loads (its fields
+     * come from the defaults). */
+    uint8_t footer;      /* rd_footer_t */
+    uint8_t side_button; /* rd_side_t */
 } rd_prefs_t;
 
 #define RD_PREFS_DEFAULT                                                                     \
     {                                                                                        \
         .clean_every = 10, .sleep_min = 10, .fast_turns = false, .sort = ABS_SORT_TITLE,     \
-        .sort_desc = false, .light = 0, .light_on = 50,                                      \
+        .sort_desc = false, .light = 0, .light_on = 50, .footer = RD_FOOTER_CHAPTER,         \
+        .side_button = RD_SIDE_TURN,                                                        \
     }
 
 /* nvs_flash_init (erasing a full or newer-version partition). Call first. */
@@ -45,7 +59,8 @@ void rd_settings_erase_all(void);
 void rd_settings_load_prefs(rd_prefs_t *p);
 void rd_settings_save_prefs(const rd_prefs_t *p);
 
-/* Missing or from another build (size differs): rd_layout_settings_default(). */
+/* Missing or damaged: rd_layout_settings_default(). A blob from an older build (fewer fields)
+ * keeps its values and takes the defaults for the new ones. */
 void rd_settings_load_layout(rd_layout_settings_t *s);
 void rd_settings_save_layout(const rd_layout_settings_t *s);
 
@@ -79,7 +94,8 @@ void rd_settings_save_clock(const rd_clock_t *c);
 /* Small strings: "lib_id" (last library), "lib_name", "last_book" (item id). "" if none. */
 void rd_settings_get_str(const char *key, char *out, size_t len);
 void rd_settings_set_str(const char *key, const char *value);
-/* Small flags/numbers: "resume" (the reader was open when the T5 went to sleep). */
+/* Small flags/numbers: "resume" (the reader was open when the T5 went to sleep), "pace" (the
+ * learnt reading speed, rd_pace_pack). */
 int rd_settings_get_int(const char *key, int def);
 void rd_settings_set_int(const char *key, int value);
 

@@ -18,6 +18,7 @@ The `sync_*` tests (sources in `test/sync/`):
 | `sync_merge` | the merge rules: every case of the Android app's `ProgressMergeTest` and `ClockSkewTest`, plus push log, apply, resetMissing rules and HTTP `Date` parsing |
 | `sync_progress` | `progress.json` JSON round trip and atomic save/load (including the FAT `.tmp` fallback) |
 | `sync_client` | `abs_client` against a fake transport: API key sign-in (`/api/me` with the key as Bearer, a revoked key, an outage that isn't a bad key, no refresh attempt on a 401), login with `x-return-tokens`, refresh on 401 with token rotation, legacy tokens, the ebooks filter, minified and expanded items, progress GET/PATCH/DELETE, `/api/me` walked record by record (and the progress list left out of the login and refresh answers), libraries beyond the limit (book libraries kept), downloads via `.part` (network drop keeps it and the next try continues with Range, a server that ignores Range, cancel, 404, SD error) |
+| `sync_util` | small firmware helpers that need no ESP-IDF: release notes shortened for the Install dialog (bullets, first sentences, links and Markdown dropped, UTF-8 safe), the release checksum file parsed and compared, the sibling `.sha256`/`.notes` addresses, version order, and the card log's line level, secret scrubbing (URL queries, user info, Bearer tokens, `key=`/`password:` values), buffer that drops whole old lines, and rotation |
 | `sync_engine` | the sync engine against an in-memory fake ABS: push, pull, stale echo, hide/unhide, mark unread (DELETE), offline queueing, clock skew from `Date` headers, `rd_sync_all` with resetMissing and the open book |
 
 ### Live test against a real Audiobookshelf
@@ -58,17 +59,26 @@ structs and zlib for the compressed glyphs). The test EPUBs are generated at bui
 `tools/make_test_epubs.py` (fictional text) and cover EPUB 3 nav and EPUB 2 NCX books,
 sloppy HTML, entities, CDATA, nested divs, lists, a 126 KB chapter, a data descriptor, a
 missing spine file, DRM (`encryption.xml`), font obfuscation (allowed), a bad CRC, an
-encrypted zip entry, a truncated file and a book with no container.xml.
+encrypted zip entry, a truncated file and a book with no container.xml. `images.epub` holds
+pictures of every kind the converter meets (the generator writes its own PNGs and baseline
+JPEGs): grey and colour JPEG, PNG in each colour type and depth, palette and alpha
+transparency, interlaced, a 2400 x 3200 photo, a tall strip, a 1 px spacer, a lone plate page
+and an `<svg>`-wrapped cover, `../../Images` paths, a picture used twice, and the failures
+(damaged PNG and JPEG, too many pixels, too wide, missing file, GIF, web address, SVG drawing).
 
     cmake -S test -B build-host && cmake --build build-host -j
     ctest --test-dir build-host -R book --output-on-failure
 
 | Test | What it checks |
 |---|---|
-| `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; a damaged chapter left empty and an oversized one cut short while the rest of the book converts; cancel and progress callback; cache rebuild |
+| `book_convert` | block kinds, text, runs and CFI element paths; TOC mapping; error messages; a damaged chapter left empty and an oversized one cut short while the rest of the book converts; cancel and progress callback; cache rebuild; pictures: stored sizes, transparency on white, the spacer hidden, failures left as alt text, a reused picture stored once |
 | `book_positions` | CFI parsing (epub.js forms, ranges, `^` escapes, id assertions) and round trips; progress to position and back |
-| `book_layout` | every byte on exactly one page in order, for six settings sets; a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; timings |
-| `book_render` | renders pages for each family and size to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
+| `book_layout` | every byte on exactly one page in order, for eight settings sets (with and without hyphenation); a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; crafted chapters at many page heights: no orphan or widow line, a heading never ends a page, no blank paragraph at a page top, hyphen minimums (2 and 3 letters) and at most 2 in a row, no dictionary hyphens in all-caps words, digits or URLs, none in a French book; writes the Text and font sample and the progress bar footer to PNGs; pictures fit the column and page, a too-tall one starts a page, a lone plate is centred; timings |
+| `book_hyph` | Liang hyphenation of known English words, capitals, minimum lengths, long words, the language check; speed |
+| `book_pace` | reading speed learning, flips and long pauses ignored, outliers, NVS packing, the "time left" wording |
+| `book_reading` | the footer: every choice's wording (low battery, no title, the Back chip, long titles, bad stored values), the tap cycle (each choice once, Nothing last, old NVS numbers kept), each drawn with no missing glyph in both families (`footer-split*.png` in the work dir); Back to where I was: the offer, its percent, staleness after five turns, no offer on the same page, jumping around keeps the first place, taking it ends it; which pages hold a picture; when a turn flashes clean (chapter start, picture, leaving a picture in Faster mode, never extra at "every page") |
+| `book_bookinfo` | the Continue reading panel's and sleep screen's details: the contents entry of a position (by block), words left after a progress, "47% read · 5 h 10 min left" (rounded down, never 100 % early), a position from another device (no locator), no cache |
+| `book_render` | renders pages for each family and size, and every page of `images.epub` at two margins, to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
 
 Look at the PNGs after changing the layout or fonts: descenders, margins, justification,
 footer.
@@ -98,7 +108,14 @@ host decoder (libjpeg, `test/host/rd_jpeg_libjpeg.c`) and test JPEGs generated i
 | render | output size and aspect, every pixel on the 16 levels, tone stretch |
 | file format | `.rdc` header, nibble order, odd widths, round trip, damaged files rejected |
 | make | JPEG file to `.rdc` for each kind |
-| sleep screen | `gfx_image4` nibble order; renders the sleep screen (light, dark, square, tall cover, and the text fallback) to PNGs in `build-host/cover/render` and checks bars, the strip and centring |
+| half size | `rd_cover_half`: 2 x 2 means rounded, odd widths and heights, the padding nibble, a 200 x 300 cover to 100 x 150 |
+| sleep screen | `gfx_image4` nibble order; renders the sleep screen (light and dark covers with and without the book's details, a square cover with a long title on three lines and the progress bar, a tall cover, and the text fallback with and without details) to PNGs in `build-host/cover/render` and checks bars, the title above, the details and hint below, the bar and centring; the progress line's wording |
+
+`cover_png` (needs libpng's dev headers) checks the PNG decoder (`main/cover/rd_png.c`)
+against libpng: 54 PNGs written by libpng with every filter, in each colour type, bit depth,
+interlace and transparency, compared pixel for pixel at reductions 1 to 3; then truncated
+data, a bad filter byte, missing rows, no IDAT, illegal depth, a palette PNG without a
+palette, too wide and too many pixels, all refused with an error.
 
 Look at the PNGs after changing the tone curve or the sleep layout.
 
@@ -114,6 +131,17 @@ address cleanup (scheme, trailing slashes, spaces and quotes refused), the one-t
 (alphabet, case-insensitive compare, empty never matches), HTML escaping, and that the
 longest setup address fits a small QR code. In the emulator, `screen phone` opens the screen;
 QEMU's user network needs `hostfwd=tcp::8080-:80` on `-nic` to reach the page from the host.
+
+## Power policies (main/board, main/net)
+
+`test/power` (ctest `power`) checks the pure parts of the idle and battery code: when the
+button task may trust the PCA9535's INT line and sleep 2 s between safety-net polls, and when
+it falls back to 100 ms polling (a press INT missed, an interrupt storm, a line held low)
+(`button_idle.c`); the steadied battery percentage (only down while discharging, only up
+while charging, a big jump taken at once) (`batt_filter.c`); the touch idle policy
+(`touch_idle.c`); and the Wi-Fi backoff for automatic work (5, 10, 20, 40, then 60 min after
+tries that join nothing; a success clears it) (`rd_wifi_backoff.c`). What they save is
+measured on the T5: `docs/BATTERY-BENCH.md` "Idle power audit".
 
 ## Emulator run (main/qemu, tools/qemu)
 
@@ -131,7 +159,8 @@ python3 tools/qemu/walk.py --out /tmp/walk   # build, flash, ABS server, walk, t
 books (one PNG-sourced cover, so the built-in fallback JPEG decoder runs; two JPEG covers
 for the ROM decoder), builds and boots the emulator, drives it over its serial console and
 saves every screen as a PNG made from the firmware's own framebuffer, `01-boot.png` to
-`15-woken-same-page.png`. It checks the pushed position on the server, moves it there with
+`17-continued-same-page.png` (after the wake it goes back to the library, `16-library-continue.png`,
+and opens the book again from the Continue reading panel). It checks the pushed position on the server, moves it there with
 `PATCH /api/me/progress` and checks that the device offers the jump. It exits non-zero if a
 step fails and removes both containers and the server's data at the end (`--keep` leaves
 them running). The steps by hand:
@@ -193,6 +222,9 @@ the tasks' stack high-water marks) for the leak check.
 | `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in; the library config.json names opens, not the account's default |
 | `paging` | 62 items: the second chunk loads while paging, the last page, a swipe past it does nothing |
 | `sort_spam` | Sort tapped twice while the first list is still loading (slow server): the list ends in the order the label says |
+| `search` | Search typed on the keyboard: "filler" lists many (a second page, one opened and Back to the results), nonsense lists none, the server down shows a message and Retry finds the book once it is back |
+| `card_sort` | On this reader: four Sort presses go round Recent, title, author, newest and back, with no list request to the server |
+| `card_grid` | On this reader as a grid of covers: the button left of Sort switches to the grid and back, a cell opens its book's screen |
 | `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
 | `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
 | `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |
@@ -207,7 +239,7 @@ the tasks' stack high-water marks) for the leak check.
 | `sleep_during_download` | sleep while a download runs: no `.part` left |
 | `delete_last_then_sleep` | the last read book deleted: the Asleep screen falls back to text |
 | `key_revoked` | the API key revoked (every `/api/` call answers 401): a message, no refresh tried, the key checked again; after the server accepts it again a restart signs in with the stored key |
-| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
+| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; an image whose published `.sha256` doesn't match is refused before it may start; with the right `.sha256` and a `.notes` file, the notes are read and the checksum matches; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
 
 The update scenario can't test the rollback of a build that fails its first start: the
 bootloader's flash writes hang in Espressif's QEMU, so the emulator build turns rollback off

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -41,6 +42,11 @@ static const char *TAG = "ui";
  * cleanly instead of dying in the middle of a write to the card. */
 #define BATT_LOW_PCT 15
 #define BATT_EMPTY_PCT 5
+/* A cell this low (resting, no charger) is empty whatever the gauge says: a gauge that never
+ * learned the cell (rd_board.c gauge_heal) can read 40% here. Below it the 3.3 V regulator
+ * and the SD card are close to their limits, and a Wi-Fi burst could reset the reader while
+ * it writes. */
+#define BATT_EMPTY_MV 3350
 #define BATT_CHECK_MS 60000
 
 typedef struct {
@@ -60,6 +66,24 @@ static EpdRect s_ref_area;
 static char s_toast[120];
 static int64_t s_toast_until;
 static esp_timer_handle_t s_tick;
+/* Held while the UI task handles an event and draws: DFS would otherwise leave the CPU at
+ * 40 MHz for the page's layout and glyph decompression (six times slower than 240), and a
+ * page turn waited on that before the panel update even started (which holds its own lock).
+ * Released before the task waits again, so light sleep comes back between events. */
+static esp_pm_lock_handle_t s_busy_lock;
+static bool s_busy;
+
+static void busy(bool on)
+{
+    if (s_busy_lock && on != s_busy) {
+        s_busy = on;
+        if (on) {
+            esp_pm_lock_acquire(s_busy_lock);
+        } else {
+            esp_pm_lock_release(s_busy_lock);
+        }
+    }
+}
 
 static int64_t mono_ms(void)
 {
@@ -182,6 +206,13 @@ void ui_hit(EpdRect r, int id, int arg, bool feedback)
     }
 }
 
+/* The toast's box. Showing or clearing it updates only this area (unless the same event
+ * changed more): a fast area update instead of the whole panel. */
+static EpdRect toast_rect(void)
+{
+    return (EpdRect){MARGIN, H - 150, W - 2 * MARGIN, 56};
+}
+
 void ui_toast(const char *fmt, ...)
 {
     va_list ap;
@@ -190,7 +221,7 @@ void ui_toast(const char *fmt, ...)
     va_end(ap);
     s_toast_until = mono_ms() + TOAST_MS;
     ESP_LOGI(TAG, "toast: %s", s_toast);
-    ui_invalidate();
+    ui_invalidate_area(toast_rect());
 }
 
 /* ---- drawing ---- */
@@ -200,8 +231,9 @@ static void draw_toast(void)
     if (!s_toast[0]) {
         return;
     }
-    const int h = 56, y = H - 150;
-    gfx_fill((EpdRect){MARGIN, y, W - 2 * MARGIN, h}, 0x00);
+    const EpdRect box = toast_rect();
+    const int y = box.y;
+    gfx_fill(box, 0x00);
     char line[120];
     snprintf(line, sizeof(line), "%s", s_toast);
     /* cut to the box: white on black, no fitting helper for inverted text */
@@ -328,6 +360,12 @@ static void on_button(t5_button_t b, bool lng)
         return;
     }
     if (b == T5_BUTTON_SIDE) {
+        /* On the reading page it turns pages (Kobo's page buttons), unless Screen and sleep
+         * says Light; the light and a clean refresh are then in the reader's menu. Every other
+         * screen keeps the light, and the hold for a clean refresh. */
+        if (ui_reader_side_button(lng)) {
+            return;
+        }
         if (lng) {
             ui_invalidate_clean(); /* held: a clean refresh against ghosting */
         } else {
@@ -386,22 +424,22 @@ static void check_battery(void)
         return;
     }
     next = mono_ms() + BATT_CHECK_MS;
-    bool chg = false;
-    const int pct = ui_battery_percent(&chg);
-    if (pct < 0 || chg) {
+    t5_battery_t b;
+    if (t5_battery_read(&b) != ESP_OK || !b.present || b.charging) {
         warned = false; /* unknown, or charging: a new discharge starts */
         empty = 0;
         return;
     }
-    if (pct <= BATT_EMPTY_PCT) {
+    const int pct = b.percent;
+    if ((pct >= 0 && pct <= BATT_EMPTY_PCT) || b.millivolts < BATT_EMPTY_MV) {
         if (++empty >= 2) {
-            ESP_LOGW(TAG, "battery at %d%%: saving and sleeping", pct);
+            ESP_LOGW(TAG, "battery at %d%% (%d mV): saving and sleeping", pct, b.millivolts);
             sleep_now("Battery empty. Plug in the charger, then press BOOT.");
         }
         return;
     }
     empty = 0;
-    if (pct <= BATT_LOW_PCT && !warned) {
+    if (pct >= 0 && pct <= BATT_LOW_PCT && !warned) {
         warned = true;
         ui_toast("Battery low (%d%%): plug in the charger soon", pct);
     }
@@ -411,7 +449,7 @@ static void on_tick(void)
 {
     if (s_toast[0] && mono_ms() > s_toast_until) {
         s_toast[0] = '\0';
-        ui_invalidate();
+        ui_invalidate_area(toast_rect());
     }
     check_battery();
     const int sleep_ms = rd_app()->prefs.sleep_min * 60000;
@@ -537,7 +575,9 @@ static void draw_asleep(const char *title, const char *note)
     }
     bool chg = false;
     const int pct = ui_battery_percent(&chg);
-    ui_sleep_draw(have ? &cover : NULL, title, pct, chg);
+    static ui_sleep_book_t book; /* title, % read and chapter (ui_library.c); static: 300 bytes */
+    ui_library_sleep_book(note ? NULL : id, title, &book);
+    ui_sleep_draw_book(have ? &cover : NULL, &book, pct, chg);
     rd_cover_free(&cover);
 }
 
@@ -700,6 +740,7 @@ static void tick_cb(void *arg)
 static void ui_task(void *arg)
 {
     const bool resume = (bool)(intptr_t)arg;
+    busy(true);
     ui_flow_start(resume);
     /* rd_epd_init() left the panel as it was (the Asleep screen after a wake): one clean
      * refresh, a single flash, draws every pixel of the first screen. */
@@ -708,9 +749,13 @@ static void ui_task(void *arg)
     s_first_drawn = true;
     keep_update_if_started(false);
     for (;;) {
+        busy(false);
         rd_ev_t ev;
         if (!rd_app_wait(&ev, 60000)) {
             continue;
+        }
+        if (ev.type != RD_EV_TICK) {
+            busy(true); /* a tick that changes nothing stays at the low clock */
         }
         switch (ev.type) {
         case RD_EV_GESTURE:
@@ -749,6 +794,9 @@ static void ui_task(void *arg)
         default:
             break;
         }
+        if (s_ref != REF_NONE) {
+            busy(true);
+        }
         refresh();
         keep_update_if_started(false);
     }
@@ -756,6 +804,9 @@ static void ui_task(void *arg)
 
 void ui_start(void)
 {
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "ui", &s_busy_lock) != ESP_OK) {
+        s_busy_lock = NULL; /* no PM (emulator): nothing to hold */
+    }
     rd_epd_set_clean_every(rd_app()->prefs.clean_every);
     const esp_timer_create_args_t t = {.callback = tick_cb, .name = "ui_tick"};
     if (esp_timer_create(&t, &s_tick) == ESP_OK) {

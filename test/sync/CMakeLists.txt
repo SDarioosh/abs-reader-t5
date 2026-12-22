@@ -22,6 +22,11 @@ foreach(t config merge progress client engine)
     add_test(NAME sync_${t} COMMAND test_sync_${t})
 endforeach()
 
+# Pure helpers of updates and of the card's log (main/net/rd_ota_util.c, main/app/rd_log_util.c).
+add_executable(test_sync_util test_util.c ${FW}/net/rd_ota_util.c ${FW}/app/rd_log_util.c)
+target_include_directories(test_sync_util PRIVATE ${FW}/net ${FW}/app)
+add_test(NAME sync_util COMMAND test_sync_util)
+
 # Live test against a real Audiobookshelf (tools/abs_live_test.c, see docs/TESTING.md).
 # Not a ctest: it needs a running server.
 find_package(CURL QUIET)

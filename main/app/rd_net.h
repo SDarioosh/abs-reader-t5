@@ -32,13 +32,15 @@ typedef enum {
     RD_JOB_COVER,       /* one book's big cover (id): the book screen's image, the Asleep image
                            when the book is on the card, the thumbnail if missing; count = 1 */
     RD_JOB_UPDATE_CHECK, /* read the image at config.json "update_url": detail = its version,
-                            changed = it isn't the running build (rd_ota.h) */
-    RD_JOB_UPDATE,      /* install that image (id = the version checked); ok = restart to run it */
+                            changed = it isn't the running build, notes = what's new (rd_ota.h) */
+    RD_JOB_UPDATE,      /* install that image (id = the version checked; refused when it doesn't
+                           match the release's checksum file); ok = restart to run it */
     RD_JOB_WIFI_SCAN,   /* look for networks: result.aps (count of them); no account needed */
     RD_JOB_WIFI_TEST,   /* join job.ssid / job.wifi_pw once; err != ok: detail says why */
     RD_JOB_SETUP_START, /* start the phone setup page (rd_setup_http.h) and hold Wi-Fi up until
                            SETUP_STOP; detail = the page's address, or why it didn't start */
     RD_JOB_SETUP_STOP,  /* stop the page and let Wi-Fi go */
+    RD_JOB_SEARCH,      /* search library id for job.text: result.items (count), ebooks only */
     RD_JOB_COUNT
 } rd_job_kind_t;
 
@@ -54,6 +56,7 @@ typedef struct {
     char (*ids)[ABS_ID_LEN]; /* COVERS: nids item ids, malloc'd; the network task frees them
                               * (the caller does when rd_net_submit returns false) */
     int nids;
+    char text[72];        /* SEARCH: what was typed */
     char ssid[33];        /* WIFI_TEST: the network, and its password (wiped after the job) */
     char wifi_pw[65];
     uint32_t seq;         /* set by rd_net_submit */
@@ -70,6 +73,8 @@ typedef struct {
     abs_library_t *libs;  /* LIBRARIES (count) */
     abs_item_t *items;    /* ITEMS (count of total) */
     rd_wifi_ap_t *aps;    /* WIFI_SCAN (count) */
+    char *notes;          /* UPDATE_CHECK: what's new in that version, shortened for the dialog;
+                           * NULL when the release has no notes file */
     bool changed;         /* PULL / SYNC_BOOK: the server has another, newer position;
                            * UPDATE_CHECK: the image isn't the running build */
     rd_progress_t remote; /* ... merged record to jump to (its locator is empty) */
@@ -104,6 +109,9 @@ bool rd_net_no_cover(const char *item_id);
 void rd_net_covers_abandon(void);
 /* "12:03 pushed 1 book" etc.: the last sync's outcome, for the Status screen. */
 void rd_net_last_sync(char *out, size_t len);
+/* A newer firmware than this one was seen by the last update check (Settings > Update the
+ * reader, or the weekly look during a sync that had Wi-Fi up anyway): its version in out. */
+bool rd_net_update_available(char *out, size_t len);
 
 #ifdef __cplusplus
 }

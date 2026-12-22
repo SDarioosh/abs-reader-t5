@@ -22,8 +22,8 @@ if [ -z "${DOCKER:-}" ]; then
 fi
 B=build-qemu
 # partitions_qemu.csv: the "sdcard" partition
-SD_OFFSET=0x7E0000
-SD_SIZE=8519680
+SD_OFFSET=0xA20000
+SD_SIZE=6160384
 OTADATA_OFFSET=0xf000
 
 idf() { $DOCKER run --rm --network host -v "$ROOT:/project" -w /project "$@"; }

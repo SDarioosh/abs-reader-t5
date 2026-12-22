@@ -12,7 +12,8 @@
 extern "C" {
 #endif
 
-#define RD_BOOK_CACHE_VERSION 1
+/* 2: pictures (image ids and sizes in the block records, imgNNNN.rdc files) */
+#define RD_BOOK_CACHE_VERSION 2
 
 /* Inline style bits of a run. */
 enum {
@@ -29,7 +30,7 @@ typedef enum {
     RD_BLK_LIST_ITEM, /* text starts with the bullet or number, e.g. "• " / "3. " */
     RD_BLK_PRE,       /* keep line breaks and spaces */
     RD_BLK_HR,        /* no text */
-    RD_BLK_IMAGE,     /* text = "[image]" or "[image: alt]" in v1 */
+    RD_BLK_IMAGE,     /* a picture (image >= 0), else text "[image]" or "[image: alt]" */
 } rd_block_kind_t;
 
 enum {
@@ -53,7 +54,16 @@ typedef struct {
     const rd_run_t *runs;  /* runs[0].start == 0 */
     uint16_t nruns;
     const char *cfi_path;  /* epub.js element path from <html>, e.g. "/4/2/10" (no "!") */
+    /* RD_BLK_IMAGE: the picture's id in the book's cache (imgNNNN.rdc) and its stored size,
+     * RD_IMG_NONE when it couldn't be decoded (the text is drawn instead), RD_IMG_HIDDEN for a
+     * spacer pixel or similar that takes no room. The text stays "[image: alt]" either way: it
+     * is the block's progress weight, and a position in an image block is always offset 0. */
+    int32_t image;
+    uint16_t img_w, img_h;
 } rd_block_t;
+
+#define RD_IMG_NONE (-1)
+#define RD_IMG_HIDDEN (-2)
 
 typedef struct {
     char title[160];
@@ -82,6 +92,7 @@ void rd_book_close(rd_book_t *b);
 
 const char *rd_book_title(const rd_book_t *b);
 const char *rd_book_author(const rd_book_t *b);
+const char *rd_book_language(const rd_book_t *b); /* dc:language as written, "" if none */
 int rd_book_spine_count(const rd_book_t *b);
 /* Text bytes of a spine item (0 for an empty or non-linear one): overall progress weights. */
 uint32_t rd_book_spine_size(const rd_book_t *b, int spine);

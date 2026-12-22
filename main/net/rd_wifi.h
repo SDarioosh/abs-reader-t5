@@ -53,10 +53,19 @@ bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms);
  * and the CPU clock up until rd_wifi_release(). Returns false when no network answered;
  * rd_wifi_last_error() says why. Nested calls count. */
 bool rd_wifi_acquire(int timeout_ms);
+/* The same for work the reader does by itself (background pushes, the pull when a book
+ * opens, library covers): after tries that joined nothing it returns false at once for a
+ * while, without the radio (rd_wifi_backoff.h). A failed try of either kind switches the
+ * radio off at once instead of leaving it searching for RD_WIFI_IDLE_MS. */
+bool rd_wifi_acquire_auto(int timeout_ms);
 void rd_wifi_release(void);
 /* The network task calls this when idle: radio off once nothing held it for
  * RD_WIFI_IDLE_MS. */
 void rd_wifi_poll_idle(void);
+/* How long the network task may wait for a job before rd_wifi_poll_idle() has work: the
+ * rest of the linger while the radio is on, RD_WIFI_IDLE_MS while it is off (then nothing
+ * is due; the wait only bounds a stale answer). Any task. */
+int rd_wifi_idle_wait_ms(void);
 /* Radio off now (deep sleep). */
 void rd_wifi_stop(void);
 

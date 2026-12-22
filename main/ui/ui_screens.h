@@ -55,6 +55,13 @@ void ui_reader_close(void);
 double ui_reader_progress(void);
 int ui_reader_toc(const rd_toc_entry_t **out); /* the open book's contents */
 int ui_reader_spine(void);                      /* current chapter, -1 none */
+/* "Back to where I was" after a jump: the place's percent while it is offered, else -1; and
+ * going there. */
+int ui_reader_back_pct(void);
+void ui_reader_go_back_place(void);
+/* The side button on the reading page: true when it turned a page (Screen and sleep > Side
+ * button), false to let it do what it does elsewhere. held: the 1 s press. */
+bool ui_reader_side_button(bool held);
 
 /* ui_keyboard.c: an on-screen keyboard over the whole screen. cb runs once the keyboard is
  * gone: text = what was typed, or NULL when it was cancelled (Back, BOOT). The text is only

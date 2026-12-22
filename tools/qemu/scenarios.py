@@ -14,6 +14,7 @@ downloaded); --only runs a subset by name, which may then skip what it depends o
 Exits non-zero when a scenario fails. Screens go to --out as <scenario>-<what>.png.
 """
 import functools
+import hashlib
 import json
 import os
 import re
@@ -43,13 +44,30 @@ EXTRA = [("Edge Author", EDGE, ["--no-cover", "--chapters=4", "--edge"]),
 
 # Portrait UI coordinates (540 x 960).
 SORT = (464, 132)
+ALL_TAB, CARD_TAB = (70, 132), (250, 132)  # "All books", "On this reader"
+VIEW = (391, 132)  # On this reader: the Grid / List button left of Sort (Recent, title or newest)
+SEARCH = (464, 32)                         # the header's Search button (All books tab)
+NEW_SEARCH = (106, 914)
+KB_DONE = (467, 904)
+
+
+def key_xy(c):
+    """A lower-case letter or space on the keyboard (main/ui/ui_keyboard.c's layout)."""
+    if c == " ":
+        return (270, 904)
+    kw, gap, y0 = 47, 6, 484
+    for row, keys in ((1, "qwertyuiop"), (2, "asdfghjkl"), (3, "zxcvbnm")):
+        if c in keys:
+            x0 = 8 + (10 - len(keys)) * (kw + gap) // 2 if row < 3 else 8 + (3 * kw + gap) // 2 + gap
+            return (x0 + keys.index(c) * (kw + gap) + kw // 2, y0 + row * (88 + gap) + 44)
+    raise ValueError(c)
 REFRESH = (468, 914)
 RETRY = (97, 914)
 STAY = (385, 560)
 MENU_GOTO, MENU_CLOSE = (270, 244), (270, 564)
 GOTO_BAR_Y, GO = 455, (270, 913)
 DELETE = (401, 913)
-UPDATE = (401, 916)  # Status: third row, second button
+UPDATE = (270, 570)  # Settings: the "Update the reader" row (sixth, rows 84 px from y 108)
 DIALOG_FIRST_X = 155  # a two-button dialog's first button ("Install"); its y is in the log
 
 
@@ -57,8 +75,12 @@ def row_xy(i):
     return (270, 210 + 88 * i)
 
 
+ROWS = 8         # library rows a page
+PANEL_SLOTS = 2  # the Continue reading panel takes two rows at the top of a tab's first page
+
+
 def text_xy(row, plus):
-    y = 146 + 74 * row
+    y = 138 + 60 * row  # Text and font rows (ui_reader_menu.c SET_ROW)
     return (492 if plus else 420, y)
 
 
@@ -94,6 +116,7 @@ class Scenarios(walk.Walk):
         walk.sh("sh", os.path.join(walk.ROOT, "tools/abs_live_server.sh"), "up")
         self.token = walk.api("POST", "/login", body={"username": walk.ABS_USER,
                                                       "password": walk.ABS_PASSWORD})["user"]["accessToken"]
+        self.api_key = walk.make_api_key(self.token)  # used by sc_setup's re-sign-in
         lib = next(x for x in walk.api("GET", "/api/libraries", self.token)["libraries"]
                    if x["name"] == "Books")
         self.lib = lib["id"]
@@ -140,11 +163,17 @@ class Scenarios(walk.Walk):
         path = re.sub(r"([?&])limit=\d+", r"\1limit=200", path)
         return [i["id"] for i in walk.api("GET", path, self.token)["results"]]
 
+    def lead(self):
+        """Rows the Continue reading panel takes on the first page: the library logs its book
+        at every rescan of the card ("continue reading: <id>" or "none")."""
+        got = self.log_since(0, r"library: continue reading: ")
+        return PANEL_SLOTS if got and not got[-1].rstrip().endswith(": none") else 0
+
     def open_detail(self, title):
         """From the library's first tab: page to the book's row and open its detail."""
         e = self.e
         idx = self.order().index(self.ids[title])
-        page, row = divmod(idx, 8)
+        page, row = divmod(idx + self.lead(), ROWS)
         for _ in range(page):
             self.act("swipe up", quiet=2)
         m = e.mark()
@@ -171,6 +200,9 @@ class Scenarios(walk.Walk):
         """The library list, first tab, first page, whatever screen the last scenario left
         (a book left open in the reader stays open until another one is opened)."""
         self.act("screen library", quiet=2, frame=False)  # no frame if already showing
+        # the list keeps the tab it was left on: back to "All books"
+        self.e.cmd(f"tap {ALL_TAB[0]} {ALL_TAB[1]}")
+        time.sleep(1)
         for _ in range(8):
             self.e.cmd("swipe down")
             time.sleep(0.3)
@@ -232,7 +264,7 @@ class Scenarios(walk.Walk):
         m = e.mark()
         pages = 0
         n = len(self.ids)
-        for _ in range((n - 1) // 8):   # 8 a page
+        for _ in range((n + self.lead() - 1) // ROWS):   # 8 a page, the panel's two rows first
             self.act("swipe up", quiet=2)
             pages += 1
         self.shot("last-page")
@@ -269,6 +301,103 @@ class Scenarios(walk.Walk):
         self.check("addedAt" in last or "sort=addedAt" in last,
                    f"the last list request isn't sorted by date added: {last}")
         return f"lists accepted with sort {sorts}; last request {last.split('?')[1][:60]}"
+
+    def type_text(self, text):
+        """The keyboard is up: clear the field (it opens with the last search), type, Done."""
+        e = self.e
+        # The app's event queue holds 24 events and each key redraws its field: taps faster
+        # than the emulator draws them overflow it ("event queue full"), so pace them.
+        for _ in range(12):                     # longer than any search the scenarios type
+            e.cmd("tap 495 810")                # Del
+            time.sleep(0.4)
+        for c in text:
+            xy = key_xy(c)
+            e.cmd(f"tap {xy[0]} {xy[1]}")
+            time.sleep(0.5)
+        e.cmd(f"tap {KB_DONE[0]} {KB_DONE[1]}")
+
+    def sc_search(self):
+        """Search from the All books tab: many matches (paged), one opened and Back, none,
+        and the server down (a plain message, Retry finds them once it is back)."""
+        e = self.e
+        notes = []
+        m = e.mark()
+        self.tap(SEARCH, quiet=2)
+        self.type_text("filler")
+        line = e.wait_for(r"library: search: (\d+) ebook", 90, since=m)
+        e.settle(3, 60)
+        self.shot("filler")
+        self.check(int(line.group(1)) >= 8, f"too few filler matches: {line.string}")
+        notes.append(f"filler: {line.group(1)}")
+        self.act("swipe up", quiet=2)               # second page of results
+        m = e.mark()
+        self.tap(row_xy(0), wait=r"detail: ")
+        self.act("button boot", quiet=2)            # back to the results
+        self.shot("back-to-results")
+
+        m = e.mark()
+        self.tap(NEW_SEARCH, quiet=2)
+        self.type_text("qqqzz")
+        line = e.wait_for(r"library: search: (\d+) ebook", 90, since=m)
+        e.settle(3, 60)
+        self.shot("none")
+        self.check(line.group(1) == "0", f"nonsense matched: {line.string}")
+
+        self.proxy.down = True
+        m = e.mark()
+        self.tap(NEW_SEARCH, quiet=2)
+        self.type_text("edge")
+        e.wait_for(r"net: search .*: ", 90, since=m)
+        e.settle(3, 60)
+        self.shot("server-down")
+        self.proxy.down = False
+        m = e.mark()
+        self.tap(REFRESH, quiet=2)                  # Retry sits where Refresh does
+        line = e.wait_for(r"library: search: (\d+) ebook", 90, since=m)
+        e.settle(3, 60)
+        self.check(int(line.group(1)) >= 1, f"Retry found nothing: {line.string}")
+        notes.append(f"down then Retry: {line.group(1)}")
+        self.act("button boot", quiet=2)            # back to the library
+        return "; ".join(notes)
+
+    def sc_card_sort(self):
+        """On this reader: Sort goes round Recent, title, author, newest from the card alone
+        (no server request) and is kept across a restart of the list."""
+        e = self.e
+        self.tap(CARD_TAB, quiet=2)
+        n0 = len(self.proxy.requests(path=r"/api/libraries"))
+        m = e.mark()
+        labels = []
+        for _ in range(4):
+            self.tap(SORT, quiet=2)
+            labels.append(e.wait_for(r"on this reader: sort (\d)", 20, since=m).group(1))
+            m = e.mark()
+        self.shot("card-sort")
+        self.check(len(self.proxy.requests(path=r"/api/libraries")) == n0, "a card sort asked the server")
+        self.check(labels[-1] == "0", f"four presses didn't come back to Recent: {labels}")
+        self.tap(ALL_TAB, quiet=2)
+        return f"sorts {labels}"
+
+    def sc_card_grid(self):
+        """On this reader as a grid of covers: Grid shows nine cells a page (the panel takes
+        the first row), a cell opens its book's screen, List goes back."""
+        e = self.e
+        self.home()
+        self.tap(CARD_TAB, quiet=2)
+        m = e.mark()
+        self.tap(VIEW, quiet=3)
+        self.check(e.wait_for(r"on this reader: grid", 20, since=m), "Grid didn't switch")
+        self.shot("grid")
+        cell = (100, 460) if self.lead() else (100, 284)  # the first book's cell
+        self.tap(cell, wait=r"detail: ", timeout=30)
+        self.shot("grid-detail")
+        self.act("button boot", quiet=3)
+        self.shot("grid-back")
+        m = e.mark()
+        self.tap(VIEW, quiet=3)
+        self.check(e.wait_for(r"on this reader: list", 20, since=m), "List didn't switch back")
+        self.tap(ALL_TAB, quiet=2)
+        return "grid, a cell's book screen, list"
 
     def sc_server_errors(self):
         """500, garbage JSON and a dropped connection on Refresh; then a clean Refresh."""
@@ -472,13 +601,13 @@ class Scenarios(walk.Walk):
         rel = []
         plan = [[(1, True)] * 4 + [(2, True)] * 4 + [(3, True)] * 2,      # biggest
                 [(1, False)] * 4 + [(2, False)] * 4 + [(3, False)] * 2,   # smallest
-                [(0, None), (4, None), (5, None)],                         # toggles
-                [(0, None), (4, None), (5, None)]]                         # and back
+                [(0, None), (4, None), (5, None), (6, None)],              # toggles
+                [(0, None), (4, None), (5, None), (6, None)]]              # and back
         for i, taps in enumerate(plan):
             self.tap(walk.MENU)
             self.tap(walk.MENU_TEXT)
             for row, plus in taps:
-                xy = (480, 146 + 74 * row) if plus is None else text_xy(row, plus)
+                xy = (480, 138 + 60 * row) if plus is None else text_xy(row, plus)
                 self.tap(xy, quiet=1.5)
             m = e.mark()
             self.tap(walk.BOTTOM, quiet=4)
@@ -849,6 +978,18 @@ class Scenarios(walk.Walk):
         args = [sys.executable, "-I", os.path.join(HERE, "ota_image.py"), src, dst, version]
         walk.sh(*args, *(["--damage"] if damage else []))
 
+    def write_sha_and_notes(self):
+        """What release.yml publishes next to the image: its SHA-256 and what's new."""
+        img = os.path.join(self.updates, "abs-reader.bin")
+        with open(img, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        with open(img + ".sha256", "w") as f:
+            f.write(f"{digest}  abs_reader_t5.bin\n")
+        with open(img + ".notes", "w") as f:
+            f.write("- **Search** the library from the All books tab.\n"
+                    "- A *Recent* order for the books on the reader. It works offline.\n"
+                    "- See [the README](https://example.com/readme) for more.\n")
+
     def press_update(self, wait):
         """Status > Update; waits for the check's result (a regex on the log)."""
         e = self.e
@@ -893,8 +1034,20 @@ class Scenarios(walk.Walk):
         self.check(not self.log_since(m, r"restarting into"), "restarted after a damaged image")
         self.shot("damaged")
 
-        # stopped halfway: Stop update, the running firmware stays
+        # a checksum that isn't the image's: refused before the image may start
         self.serve_image("0.9.2-test")
+        with open(os.path.join(self.updates, "abs-reader.bin.sha256"), "w") as f:
+            f.write("0" * 64 + "  abs_reader_t5.bin\n")
+        m = self.press_update(r"the update has 0\.9\.2-test")
+        self.install(m)
+        e.wait_for(r"toast: Update failed", 400, since=m)
+        msg = self.log_since(m, r"toast: Update failed")[-1].split("toast: ")[1]
+        self.check("doesn't match" in msg, f"checksum mismatch not reported: {msg}")
+        self.check(not self.log_since(m, r"restarting into"), "restarted after a checksum mismatch")
+        self.shot("checksum")
+        self.write_sha_and_notes()
+
+        # stopped halfway: Stop update, the running firmware stays
         m = self.press_update(r"the update has 0\.9\.2-test")
         self.update_slow = 1.0                            # about two minutes for the image
         self.install(m)
@@ -910,7 +1063,10 @@ class Scenarios(walk.Walk):
 
         # good: installed, restarts into it
         m = self.press_update(r"the update has 0\.9\.2-test")
+        self.check(self.log_since(m, r"release notes: found"), "the release notes weren't read")
+        self.shot("ask-with-notes")
         self.install(m)
+        e.wait_for(r"checksum matches the release", 400, since=m)
         e.wait_for(r"restarting into 0\.9\.2-test", 400, since=m)
         e.wait_for(r"App version:\s+0\.9\.2-test", 180, since=m)
         e.wait_for(r"Loaded app from partition at offset 0x400000", 10, since=m)
@@ -927,6 +1083,8 @@ class Scenarios(walk.Walk):
             "down_at_boot",
             "paging",
             "sort_spam",
+            "search",
+            "card_sort",
             "server_errors",
             "detail_edge",
             "chunked",
@@ -937,6 +1095,7 @@ class Scenarios(walk.Walk):
             "offline_then_sync",
             "server_conflicts",
             "heap",
+            "card_grid",
             "sleep_cycles",
             "sleep_during_download",
             "delete_last_then_sleep",

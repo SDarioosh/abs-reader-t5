@@ -1,0 +1,357 @@
+/* The pure parts of updates: rd_ota_util.h. */
+#include "rd_ota_util.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int rd_ota_sibling_url(const char *url, const char *suffix, char *out, size_t len)
+{
+    if (!url || !suffix || !out || len == 0) {
+        return -1;
+    }
+    const char *q = strpbrk(url, "?#");
+    const size_t path = q ? (size_t)(q - url) : strlen(url);
+    const int n = snprintf(out, len, "%.*s%s%s", (int)path, url, suffix, q ? q : "");
+    if (n < 0 || (size_t)n >= len) {
+        out[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int rd_ota_parse_sha256(const char *text, size_t len, uint8_t out[32])
+{
+    if (!text || !out) {
+        return -1;
+    }
+    size_t i = 0;
+    while (i < len && isspace((unsigned char)text[i])) {
+        i++;
+    }
+    if (len - i < 64) {
+        return -1;
+    }
+    for (int k = 0; k < 32; k++) {
+        const int hi = hexval(text[i + 2 * k]), lo = hexval(text[i + 2 * k + 1]);
+        if (hi < 0 || lo < 0) {
+            return -1;
+        }
+        out[k] = (uint8_t)(hi << 4 | lo);
+    }
+    i += 64;
+    /* The digits end there: a 65th hex digit means it isn't a SHA-256. */
+    if (i < len && !isspace((unsigned char)text[i]) && text[i] != '\0') {
+        return -1;
+    }
+    return 0;
+}
+
+bool rd_ota_sha_equal(const uint8_t a[32], const uint8_t b[32])
+{
+    uint8_t diff = 0;
+    for (int i = 0; i < 32; i++) {
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+void rd_ota_sha_hex(const uint8_t h[32], char out[65])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[2 * i] = digits[h[i] >> 4];
+        out[2 * i + 1] = digits[h[i] & 15];
+    }
+    out[64] = '\0';
+}
+
+/* ---- release notes ---- */
+
+/* One item's text without Markdown: **, __, ` dropped, [text](link) -> text, a bare link
+ * dropped, an em or en dash between words -> a comma, runs of spaces -> one. */
+static void clean_item(const char *in, char *out, size_t len)
+{
+    size_t o = 0;
+    for (size_t i = 0; in[i] && o + 1 < len;) {
+        if ((in[i] == '*' && in[i + 1] == '*') || (in[i] == '_' && in[i + 1] == '_')) {
+            i += 2;
+            continue;
+        }
+        if (in[i] == '`') {
+            i++;
+            continue;
+        }
+        if (in[i] == '[') {
+            const char *close = strstr(in + i, "](");
+            const char *end = close ? strchr(close, ')') : NULL;
+            if (close && end) {
+                for (const char *p = in + i + 1; p < close && o + 1 < len; p++) {
+                    out[o++] = *p;
+                }
+                i = (size_t)(end + 1 - in);
+                continue;
+            }
+        }
+        if (strncmp(in + i, "http://", 7) == 0 || strncmp(in + i, "https://", 8) == 0) {
+            while (in[i] && in[i] != ' ' && in[i] != ')') {
+                i++;
+            }
+            continue;
+        }
+        /* U+2014 and U+2013: " - " style asides read as a comma here */
+        if ((unsigned char)in[i] == 0xE2 && (unsigned char)in[i + 1] == 0x80 &&
+            ((unsigned char)in[i + 2] == 0x94 || (unsigned char)in[i + 2] == 0x93)) {
+            while (o > 0 && out[o - 1] == ' ') {
+                o--;
+            }
+            out[o++] = ',';
+            i += 3;
+            continue;
+        }
+        const char c = in[i++];
+        if (c == ' ' || c == '\t') {
+            if (o > 0 && out[o - 1] != ' ') {
+                out[o++] = ' ';
+            }
+            continue;
+        }
+        out[o++] = c;
+    }
+    while (o > 0 && out[o - 1] == ' ') {
+        o--;
+    }
+    out[o] = '\0';
+}
+
+/* A '.', '!' or '?' at p ends a sentence: a space and a capital, digit or non-ASCII letter
+ * follow, and the word it ends has no other full stop ("e.g. after", "v0.3.0 is" go on). */
+static bool sentence_end(const char *s, const char *p)
+{
+    if ((*p != '.' && *p != '!' && *p != '?') || p[1] != ' ') {
+        return false;
+    }
+    const unsigned char next = (unsigned char)p[2];
+    if (!(isupper(next) || isdigit(next) || next >= 0x80)) {
+        return false;
+    }
+    for (const char *w = p - 1; w >= s && *w != ' '; w--) {
+        if (*w == '.') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The first sentence of an item; always ends with a full stop. */
+static void first_sentence(char *s, size_t cap)
+{
+    for (char *p = s; *p; p++) {
+        if (sentence_end(s, p)) {
+            p[1] = '\0';
+            break;
+        }
+    }
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ':' || s[n - 1] == ';' || s[n - 1] == ',')) {
+        s[--n] = '\0';
+    }
+    if (n > 0 && s[n - 1] != '.' && s[n - 1] != '!' && s[n - 1] != '?' && n + 1 < cap) {
+        s[n] = '.';
+        s[n + 1] = '\0';
+    }
+}
+
+/* Cut s to at most max bytes at a space (or a character boundary when one word is longer),
+ * then add an ellipsis. */
+static void cut_words(char *s, size_t max)
+{
+    if (strlen(s) <= max) {
+        return;
+    }
+    const size_t ell = 3; /* U+2026 */
+    size_t n = max > ell ? max - ell : 0;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) {
+        n--;
+    }
+    size_t sp = n;
+    while (sp > 0 && s[sp] != ' ') {
+        sp--;
+    }
+    if (sp > n / 2) {
+        n = sp;
+    }
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == ',' || s[n - 1] == ';')) {
+        n--;
+    }
+    memcpy(s + n, "\xe2\x80\xa6", 4);
+}
+
+static bool is_bullet(const char *line, size_t *skip)
+{
+    size_t i = 0;
+    while (line[i] == ' ') {
+        i++;
+    }
+    if ((line[i] == '-' || line[i] == '*' || line[i] == '+') && line[i + 1] == ' ') {
+        *skip = i + 2;
+        return true;
+    }
+    size_t d = i;
+    while (isdigit((unsigned char)line[d])) {
+        d++;
+    }
+    if (d > i && (line[d] == '.' || line[d] == ')') && line[d + 1] == ' ') {
+        *skip = d + 2;
+        return true;
+    }
+    return false;
+}
+
+#define ITEM_MAX 600
+#define MORE " And more."
+
+/* Adds the finished item to out (budget max), or tells the caller to stop. */
+static bool emit(char *item, char *out, size_t out_len, size_t max, size_t *o, bool *left_out)
+{
+    char clean[ITEM_MAX];
+    clean_item(item, clean, sizeof(clean));
+    item[0] = '\0';
+    first_sentence(clean, sizeof(clean));
+    if (!clean[0] || strcmp(clean, ".") == 0) {
+        return true;
+    }
+    const size_t room = (max < out_len ? max : out_len - 1);
+    const size_t sep = *o ? 1 : 0;
+    if (*o == 0) {
+        cut_words(clean, room);
+    } else if (*o + sep + strlen(clean) > room) {
+        *left_out = true;
+        return false;
+    }
+    if (sep) {
+        out[(*o)++] = ' ';
+    }
+    const size_t n = strlen(clean);
+    memcpy(out + *o, clean, n);
+    *o += n;
+    out[*o] = '\0';
+    return true;
+}
+
+size_t rd_ota_notes_shorten(const char *md, size_t md_len, char *out, size_t out_len, size_t max_chars)
+{
+    if (!out || out_len == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!md) {
+        return 0;
+    }
+    char item[ITEM_MAX] = "";
+    size_t o = 0;
+    bool left_out = false, stopped = false, fence = false;
+    size_t i = 0;
+    while (i < md_len && md[i] && !stopped) {
+        size_t e = i;
+        while (e < md_len && md[e] && md[e] != '\n') {
+            e++;
+        }
+        char line[ITEM_MAX];
+        size_t ll = e - i < sizeof(line) - 1 ? e - i : sizeof(line) - 1;
+        memcpy(line, md + i, ll);
+        line[ll] = '\0';
+        if (ll && line[ll - 1] == '\r') {
+            line[--ll] = '\0';
+        }
+        i = e < md_len && md[e] ? e + 1 : e;
+        size_t lead = 0;
+        while (line[lead] == ' ' || line[lead] == '\t') {
+            lead++;
+        }
+        if (strncmp(line + lead, "```", 3) == 0) {
+            fence = !fence;
+            continue;
+        }
+        size_t skip = 0;
+        const bool blank = line[lead] == '\0';
+        if (fence || line[lead] == '#' || line[lead] == '|' || line[lead] == '>') {
+            continue; /* code, headings, tables and quotes don't shorten well */
+        }
+        if (blank || is_bullet(line, &skip)) {
+            if (item[0] && !emit(item, out, out_len, max_chars, &o, &left_out)) {
+                stopped = true;
+                break;
+            }
+            if (blank) {
+                continue;
+            }
+            snprintf(item, sizeof(item), "%s", line + skip);
+            continue;
+        }
+        /* a continuation of the item (or a plain paragraph line) */
+        const size_t il = strlen(item);
+        snprintf(item + il, sizeof(item) - il, "%s%s", il ? " " : "", line + lead);
+    }
+    if (!stopped && item[0]) {
+        emit(item, out, out_len, max_chars, &o, &left_out);
+    }
+    if (left_out && o + strlen(MORE) <= max_chars && o + strlen(MORE) < out_len) {
+        memcpy(out + o, MORE, strlen(MORE) + 1);
+        o += strlen(MORE);
+    }
+    return o;
+}
+
+/* ---- versions ---- */
+
+int rd_ota_version_cmp(const char *a, const char *b)
+{
+    a = a ? a : "";
+    b = b ? b : "";
+    if (*a == 'v' || *a == 'V') a++;
+    if (*b == 'v' || *b == 'V') b++;
+    for (;;) {
+        const bool da = isdigit((unsigned char)*a), db = isdigit((unsigned char)*b);
+        if (!da || !db) {
+            /* numbers ran out on one side: more numbers is newer ("0.3" < "0.3.1") */
+            if (da != db) {
+                return da ? 1 : -1;
+            }
+            break;
+        }
+        char *ea, *eb;
+        const unsigned long na = strtoul(a, &ea, 10), nb = strtoul(b, &eb, 10);
+        if (na != nb) {
+            return na > nb ? 1 : -1;
+        }
+        a = ea;
+        b = eb;
+        const bool dot_a = *a == '.' && isdigit((unsigned char)a[1]);
+        const bool dot_b = *b == '.' && isdigit((unsigned char)b[1]);
+        if (dot_a != dot_b) {
+            return dot_a ? 1 : -1;
+        }
+        if (!dot_a) {
+            break;
+        }
+        a++;
+        b++;
+    }
+    /* same numbers: a suffix ("-test", "-rc1") is a pre-release, older than none */
+    const bool sa = *a != '\0', sb = *b != '\0';
+    if (sa != sb) {
+        return sa ? -1 : 1;
+    }
+    const int c = strcmp(a, b);
+    return c > 0 ? 1 : c < 0 ? -1 : 0;
+}

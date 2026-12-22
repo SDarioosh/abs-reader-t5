@@ -226,6 +226,20 @@ static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int time
     }
 }
 
+/* Response bodies (JSON pages up to a few hundred KB) go to PSRAM: the internal RAM is kept
+ * for the SD card's DMA and the radio. The caller frees with free(), which takes either. */
+static void *body_alloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+}
+
+static void *body_grow(void *old, size_t n)
+{
+    void *p = heap_caps_realloc(old, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : realloc(old, n);
+}
+
 static int http_request(void *ctx, const rd_http_req_t *req, size_t max_body, rd_http_resp_t *resp)
 {
     (void)ctx;
@@ -243,7 +257,7 @@ static int http_request(void *ctx, const rd_http_req_t *req, size_t max_body, rd
         return -1;
     }
     size_t cap = resp->content_length > 0 ? (size_t)resp->content_length + 1 : 4096;
-    char *buf = malloc(cap);
+    char *buf = body_alloc(cap);
     size_t len = 0;
     int rc = 0;
     while (buf) {
@@ -255,7 +269,7 @@ static int http_request(void *ctx, const rd_http_req_t *req, size_t max_body, rd
                 break;
             }
             size_t ncap = cap * 2 > max_body + 1 ? max_body + 1 : cap * 2;
-            char *nb = realloc(buf, ncap);
+            char *nb = body_grow(buf, ncap);
             if (!nb) {
                 free(buf);
                 buf = NULL;

@@ -495,11 +495,18 @@ static void h_item(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *res
                      "\"ebookFile\":{\"ino\":\"1\",\"ebookFormat\":\"epub\",\"metadata\":{\"filename\":\"b.epub\","
                      "\"size\":4294967297}}}}");
     } else {
-        CHECK_EQ_STR(fake_path(req), "/api/libraries/lib1/search?q=dune%20%26%20more&limit=5");
+        CHECK_EQ_STR(fake_path(req), "/api/libraries/lib1/search?q=dune%20%26%20more&limit=8");
+        /* an audiobook without an ebook between two ebooks, a PDF, a result without an item */
         fake_respond(resp, 200,
                      "{\"book\":[{\"libraryItem\":{\"id\":\"i1\",\"media\":{\"metadata\":{\"title\":\"Dune\","
                      "\"authorName\":\"Frank Herbert\"},\"ebookFile\":{\"ino\":\"2\",\"ebookFormat\":\"epub\","
-                     "\"metadata\":{\"size\":1234}}}}}],\"authors\":[],\"series\":[]}");
+                     "\"metadata\":{\"size\":1234}}}},\"matchKey\":\"title\",\"matchText\":\"Dune\"},"
+                     "{\"libraryItem\":{\"id\":\"a1\",\"media\":{\"metadata\":{\"title\":\"Dune (audio)\"},"
+                     "\"ebookFile\":null,\"audioFiles\":[{\"ino\":\"3\"}]}}},"
+                     "{\"matchKey\":\"title\"},"
+                     "{\"libraryItem\":{\"id\":\"i2\",\"media\":{\"metadata\":{\"title\":\"Dune Messiah\","
+                     "\"authors\":[{\"name\":\"Frank Herbert\"}]},\"ebookFile\":{\"ebookFormat\":\"pdf\"}}}}],"
+                     "\"authors\":[],\"series\":[]}");
     }
 }
 
@@ -516,9 +523,17 @@ static void expanded_item_and_search(void)
     CHECK_EQ_STR(it.ebook_format, "epub");
     CHECK_EQ_INT(it.ebook_size, 4294967297LL);
     abs_item_t found[5];
-    CHECK_EQ_INT(abs_search(&c, "lib1", "dune & more", found, 5), 1);
+    CHECK_EQ_INT(abs_search(&c, "lib1", "dune & more", 8, found, 5), 2); /* ebooks only */
     CHECK_EQ_STR(found[0].title, "Dune");
+    CHECK_EQ_STR(found[0].id, "i1");
     CHECK_EQ_INT(found[0].ebook_size, 1234);
+    CHECK_EQ_STR(found[1].id, "i2");
+    CHECK_EQ_STR(found[1].ebook_format, "pdf"); /* listed, marked "can't open" by the screen */
+    CHECK_EQ_STR(found[1].author, "Frank Herbert");
+    CHECK_EQ_INT(f.last_max_body, 1024 * 1024);
+    /* max caps what is kept */
+    CHECK_EQ_INT(abs_search(&c, "lib1", "dune & more", 8, found, 1), 1);
+    CHECK_EQ_STR(found[0].id, "i1");
 }
 
 /* ---- progress ---- */

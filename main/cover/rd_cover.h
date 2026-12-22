@@ -44,7 +44,7 @@ typedef enum {
     RD_COVER_E_ARG = -12,
 } rd_cover_err_t;
 
-typedef struct {
+typedef struct rd_cover_img {
     int w, h;
     uint8_t *px; /* h rows of rd_cover_stride(w) bytes */
 } rd_cover_img_t;
@@ -72,6 +72,10 @@ void rd_cover_fit(int src_w, int src_h, int box_w, int box_h, int *w, int *h);
 
 /* Tone, resample and dither src into a new image fitted into box_w x box_h. */
 int rd_cover_render(const rd_grey_t *src, int box_w, int box_h, rd_cover_img_t *out);
+
+/* src at half its width and height (rounded up), each pixel the mean of the 2 x 2 it covers:
+ * the book screen's cover as a library-sized one without a JPEG decode. */
+int rd_cover_half(const rd_cover_img_t *src, rd_cover_img_t *out);
 
 /* Write through path + ".tmp" and a rename. */
 int rd_cover_save(const char *path, const rd_cover_img_t *img);

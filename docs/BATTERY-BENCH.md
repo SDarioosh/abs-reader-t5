@@ -123,3 +123,116 @@ Bench check, on battery only (USB power keeps parts of the board up):
 | State | Before (e046bda) | After |
 |---|---|---|
 | Deep sleep, on battery | ~8.75 mA (16 h average) | |
+
+## Idle power audit (2026-12-22)
+
+A code audit of what wakes the chip, and what holds it awake, while a page is on screen and
+nothing happens (branch polish/power). Nothing here is measured yet: the "What to measure on
+the T5" list below is how to check it. Not redone: M3 (keep-alive dropped), H1 (the CPU lock
+around conversion was noise), M4 (modem sleep and TX cap, done).
+
+### What woke the chip while reading, and what does now
+
+| Source | Before | After |
+|---|---|---|
+| Side button (PCA9535 over I2C) | read 10 times a second | PCA9535 INT (GPIO38) and BOOT (GPIO0) as low-level interrupts that also wake light sleep; one safety-net read every 2 s once INT has proved itself; back to 100 ms polling if INT misses a press, storms or stays low |
+| USB power check | every second | with the button safety net, every 2 s |
+| Network task | every second, Wi-Fi off or not | when the radio's 15 s linger ends, or every 15 s while it is off |
+| UI tick | every second (CPU at 40 MHz, see below) | unchanged; the battery is read from it once a minute |
+| Touch safety net | 1 s once INT is trusted (earlier work) | unchanged |
+
+That is about 13 wakes a second before (ten of them with an I2C transfer, which holds light
+sleep off while it runs) and about 2 to 3 after.
+
+### What held light sleep off
+
+- **The front light.** Its PWM ran on the 80 MHz APB clock, which stops in light sleep, so
+  the light held a no-light-sleep lock the whole time it was lit (the light-on time, 1 to 10
+  minutes per touch, or always). The PWM now runs on RC_FAST with the LEDC driver's
+  keep-alive sleep mode, so the chip sleeps between wakes with the light steady; RC_FAST is
+  kept powered in sleep only while the light is lit (`backlight_keep_clock()`). If that clock
+  can't be set up the old behaviour stays (XTAL clock, lock held while lit) with a warning.
+  `power` on the console says which one runs.
+- Nothing else holds a lock while a page is on screen: I2C takes one only for a transfer,
+  the panel's CPU lock only for a refresh, Wi-Fi's only while held.
+
+### Responsiveness
+
+- **UI drawing ran at 40 MHz.** Only the panel refresh held the CPU at 240 MHz, so laying out
+  and drawing a page, the library and the menus ran at the minimum clock. The UI task now
+  holds a CPU lock while it handles any input or redraws, and drops it before it waits (a
+  tick that changes nothing stays at 40 MHz).
+- **The panel temperature** was read before every refresh (a TPS65185 conversion polled
+  over I2C); it is kept for 5 minutes.
+- **A toast** (and its going away) refreshed the whole panel; now only its box.
+
+### Wi-Fi
+
+- A try that joins nothing used to leave the radio searching for the 15 s linger; it is
+  switched off at once.
+- Away from every saved network, the background push every 5 minutes, the pull on opening a
+  book and library covers each scanned for every network again (several seconds at the
+  radio's highest current, each time). After a failed try, that automatic work now skips
+  Wi-Fi for 5, 10, 20, 40 and then 60 minutes (`rd_wifi_backoff.h`); anything the user asks
+  for always tries, the push before deep sleep tries once (bounded by its own 5 s Wi-Fi wait), and
+  a success clears the wait.
+
+### Memory
+
+- cJSON's nodes (a library page or `/api/me` is thousands of small blocks, all under the
+  16 KB "always internal" size) and HTTP response bodies now come from PSRAM, so a big list
+  no longer fills and fragments the internal RAM the SD card's DMA and the radio need.
+  The download buffer stays internal on purpose (SD DMA).
+- Baseline build: 130 KB of the 342 KB internal DRAM free at link time; the biggest static
+  users are the network task's static stack (16 KB, kept static on purpose), the drawing
+  scratch (4 KB) and two 4 KB I/O buffers. No leak found in the paths read.
+
+### Deep sleep and waking
+
+- PR 8's pin parking re-checked: the button interrupts are now switched off before the pins
+  are parked (`btn_stop()` first in `t5_board_deep_sleep()`), so neither line can fire or
+  wake anything on the way down; EXT0 on BOOT stays the only wake.
+- The gauge's learning settings were read back over I2C on every start (about 0.1 s). They
+  are lost only when the gauge itself loses power, which also resets the ESP32, so after a
+  deep-sleep wake the check is skipped when an RTC flag says it passed.
+
+### Low battery
+
+- The battery percentage shown is steadied (`batt_filter.c`): while discharging it only goes
+  down, while charging only up, and a jump of 5 points or more is taken at once, so the
+  header no longer flickers 41, 42, 41.
+- Empty now also counts the voltage: under 3350 mV (two readings a minute apart) saves the
+  position and sleeps even when the gauge's percentage lags, before the board browns out in
+  the middle of a write. The percentage rule (5 % or less, twice) is unchanged.
+
+### Findings for the reader screens (not changed here)
+
+- The reader's background push (`push_now()`, every 5 minutes while pages turn) gives Wi-Fi
+  the default 20 s; 8 s would be plenty for a known network and halves the worst case when
+  one is out of range (the backoff above now bounds the repeats).
+- The reader's per-second tick only checks timers; nothing in it refreshes the panel.
+
+### What to measure on the T5
+
+All on battery, USB unplugged (USB holds light sleep off), meter in series with the battery.
+
+1. `power` on the console (with `"console": true`): CPU 40 to 240 MHz, automatic light sleep
+   on, "front light: PWM on RC_FAST", "buttons: INT (trusted)" after a few presses, and no
+   lock but the ones named there active while a page is on screen.
+2. Reading current, light off, a page on screen, 1 minute: before vs after this branch.
+3. The same with the light at 50 %: it should now be close to (2) plus the LED, not tens of
+   mA more; and the light must look steady (no flicker) at 10 %, 50 % and 100 %.
+4. Side button: 20 presses, each one must register (short and long); the log says
+   "buttons: INT works" once. If it ever says "polling (INT missed a press)", report it.
+5. Page turn: 20 turns, the `epd:` line of `power` (last refresh times), and how quick the page feels
+   compared with main (drawing now at 240 MHz).
+6. Away from Wi-Fi (or with the router off), read for 20 minutes: the log should show one
+   failed try, then "trying again in N min" skips, and the radio off between them.
+7. BOOT wake to the first page, from deep sleep, with a stopwatch: before vs after.
+8. Battery header over half an hour of reading: it should only count down.
+
+| State | main | polish/power |
+|---|---|---|
+| Reading, light off (mA) | | |
+| Reading, light 50 % (mA) | | |
+| BOOT wake to page (s) | | |

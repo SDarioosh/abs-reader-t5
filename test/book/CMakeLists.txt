@@ -19,6 +19,20 @@ add_library(rd_epdiy_host STATIC ${CMAKE_CURRENT_SOURCE_DIR}/../host/epdiy_host.
 target_include_directories(rd_epdiy_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../host)
 target_link_libraries(rd_epdiy_host PUBLIC ZLIB::ZLIB)
 
+# Cover art and book pictures (main/cover): defined here because the book engine decodes the
+# pictures inside books with it; test/cover uses the same library. On the host
+# rd_jpeg_decode_grey() is libjpeg (test/host); the device's ROM TJpgDec glue
+# (main/cover/rd_jpeg_esp.c) is not built here.
+find_package(JPEG REQUIRED)
+add_library(rd_cover_core STATIC
+    ${FW}/cover/rd_cover.c
+    ${FW}/cover/rd_jpeg.c
+    ${FW}/cover/rd_png.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../host/rd_jpeg_libjpeg.c
+)
+target_include_directories(rd_cover_core PUBLIC ${FW}/cover)
+target_link_libraries(rd_cover_core PUBLIC rd_miniz JPEG::JPEG m)
+
 add_library(rd_book_core STATIC
     ${FW}/book/rd_zip.c
     ${FW}/book/rd_xml.c
@@ -28,10 +42,15 @@ add_library(rd_book_core STATIC
     ${FW}/book/rd_book.c
     ${FW}/book/rd_cfi.c
     ${FW}/book/rd_layout.c
+    ${FW}/book/rd_images.c
+    ${FW}/book/rd_hyph.c
+    ${FW}/book/rd_pace.c
+    ${FW}/book/rd_reading.c
+    ${FW}/book/rd_bookinfo.c
     ${FW}/fonts/reader_fonts.c
 )
 target_include_directories(rd_book_core PUBLIC ${FW}/book ${FW}/fonts)
-target_link_libraries(rd_book_core PUBLIC rd_miniz rd_epdiy_host m)
+target_link_libraries(rd_book_core PUBLIC rd_cover_core rd_miniz rd_epdiy_host m)
 # The generated font tables are large; their translation unit doesn't need sanitizers.
 set_source_files_properties(${FW}/fonts/reader_fonts.c PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all;-O1")
 
@@ -47,7 +66,7 @@ add_custom_target(rd_test_epubs ALL DEPENDS ${EPUBS}/basic.epub)
 add_library(rd_book_testutil STATIC testutil.c)
 target_link_libraries(rd_book_testutil PUBLIC rd_book_core PNG::PNG)
 
-foreach(t convert positions layout render)
+foreach(t convert positions layout render hyph pace reading bookinfo)
     add_executable(test_book_${t} test_${t}.c)
     target_link_libraries(test_book_${t} PRIVATE rd_book_testutil)
     add_dependencies(test_book_${t} rd_test_epubs)

@@ -115,7 +115,7 @@ esp_err_t t5_battery_read(t5_battery_t *out)
 {
     *out = (t5_battery_t){
         .present = true, .millivolts = 3950, .milliamps = s_batt_charging ? 400 : -40,
-        .percent = s_batt_pct, .charging = s_batt_charging, .vbus = true,
+        .percent = s_batt_pct, .percent_raw = s_batt_pct, .charging = s_batt_charging, .vbus = true,
     };
     return ESP_OK;
 }

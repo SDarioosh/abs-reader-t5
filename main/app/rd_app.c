@@ -8,6 +8,7 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -45,8 +46,21 @@ static esp_timer_handle_t s_light_timer;
 static volatile bool s_lit;
 static volatile int64_t s_last_input_ms;
 
+/* cJSON makes one small block per value: a library page or /api/me is thousands of them,
+ * and each is under the 16 KB "always internal" size, so by default they all land in internal
+ * RAM, the RAM the SD card's DMA and the radio need, and leave it in pieces. In PSRAM they
+ * cost nothing that matters (the parse is a fraction of the network wait). free() releases
+ * either kind, so blocks made before this or by the fallback free the same way. */
+static void *json_malloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+}
+
 void rd_app_init(void)
 {
+    cJSON_Hooks hooks = {.malloc_fn = json_malloc, .free_fn = free};
+    cJSON_InitHooks(&hooks);
     s_q = xQueueCreate(QUEUE_LEN, sizeof(rd_ev_t));
     s_clock_lock = xSemaphoreCreateMutex();
     s_book_lock = xSemaphoreCreateMutex();

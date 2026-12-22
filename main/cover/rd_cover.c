@@ -130,13 +130,15 @@ int rd_cover_render(const rd_grey_t *src, int box_w, int box_h, rd_cover_img_t *
     rd_cover_fit(src->w, src->h, box_w, box_h, &w, &h);
     const int stride = rd_cover_stride(w);
     const int capx = (int)ceil((double)src->w / w) + 2, capy = (int)ceil((double)src->h / h) + 2;
+    /* All in PSRAM on the device: this also runs while a book converts, when the internal heap
+     * (where every malloc <= 16 KB would go) must stay free for the SD card driver. */
     uint8_t *px = rd_cover_malloc((size_t)stride * (size_t)h);
-    float *acc = malloc(sizeof(float) * (size_t)src->w);
-    float *line = malloc(sizeof(float) * (size_t)w);
-    float *err = calloc((size_t)(w + 2) * 2, sizeof(float));
-    float *hw = malloc(sizeof(float) * (size_t)w * (size_t)capx);
-    int *hfirst = malloc(sizeof(int) * (size_t)w), *hn = malloc(sizeof(int) * (size_t)w);
-    float *vw = malloc(sizeof(float) * (size_t)capy);
+    float *acc = rd_cover_malloc(sizeof(float) * (size_t)src->w);
+    float *line = rd_cover_malloc(sizeof(float) * (size_t)w);
+    float *err = rd_cover_malloc(sizeof(float) * (size_t)(w + 2) * 2);
+    float *hw = rd_cover_malloc(sizeof(float) * (size_t)w * (size_t)capx);
+    int *hfirst = rd_cover_malloc(sizeof(int) * (size_t)w), *hn = rd_cover_malloc(sizeof(int) * (size_t)w);
+    float *vw = rd_cover_malloc(sizeof(float) * (size_t)capy);
     if (!px || !acc || !line || !err || !hw || !hfirst || !hn || !vw) {
         free(px);
         free(acc);
@@ -149,6 +151,7 @@ int rd_cover_render(const rd_grey_t *src, int box_w, int box_h, rd_cover_img_t *
         return RD_JPEG_E_NOMEM;
     }
     memset(px, 0xFF, (size_t)stride * (size_t)h);
+    memset(err, 0, sizeof(float) * (size_t)(w + 2) * 2);
     uint8_t lut[256];
     tone_lut(src, lut);
     for (int x = 0; x < w; x++) {
@@ -218,6 +221,38 @@ void rd_cover_free(rd_cover_img_t *img)
         img->px = NULL;
         img->w = img->h = 0;
     }
+}
+
+int rd_cover_half(const rd_cover_img_t *src, rd_cover_img_t *out)
+{
+    if (!src || !src->px || src->w < 1 || src->h < 1 || !out) {
+        return RD_COVER_E_ARG;
+    }
+    const int w = (src->w + 1) / 2, h = (src->h + 1) / 2, stride = rd_cover_stride(w);
+    uint8_t *px = rd_cover_malloc((size_t)stride * (size_t)h);
+    if (!px) {
+        return RD_JPEG_E_NOMEM;
+    }
+    memset(px, 0xFF, (size_t)stride * (size_t)h); /* an odd width's last nibble stays white */
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            /* the mean of the 2 x 2 source pixels (fewer at an odd edge), rounded */
+            int sum = 0, n = 0;
+            for (int dy = 0; dy < 2 && 2 * y + dy < src->h; dy++) {
+                for (int dx = 0; dx < 2 && 2 * x + dx < src->w; dx++) {
+                    sum += rd_cover_get(src, 2 * x + dx, 2 * y + dy);
+                    n++;
+                }
+            }
+            const uint8_t v = (uint8_t)((sum + n / 2) / n);
+            uint8_t *b = &px[y * stride + x / 2];
+            *b = (x & 1) ? (uint8_t)((*b & 0x0F) | (v << 4)) : (uint8_t)((*b & 0xF0) | v);
+        }
+    }
+    out->w = w;
+    out->h = h;
+    out->px = px;
+    return RD_COVER_OK;
 }
 
 int rd_cover_save(const char *path, const rd_cover_img_t *img)
