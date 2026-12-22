@@ -17,6 +17,7 @@ typedef struct {
 struct rd_book {
     char dir[256];
     char *title, *author;
+    char lang[16];      /* dc:language ("" if none; caches made before it was kept have none) */
     sp_t *spine;
     int nspine;
     rd_toc_entry_t *toc;
@@ -239,6 +240,9 @@ rd_book_t *rd_book_open(const char *cache_dir)
         b->ntoc = (int)i + 1;
     }
     b->total = r32(&r);
+    if (!r.bad && r.end - r.p > 4) {
+        rstr_into(&r, b->lang, sizeof(b->lang));
+    }
     free(buf);
     if (r.bad || !b->title || !b->author) {
         rd_book_close(b);
@@ -255,6 +259,11 @@ const char *rd_book_title(const rd_book_t *b)
 const char *rd_book_author(const rd_book_t *b)
 {
     return b->author;
+}
+
+const char *rd_book_language(const rd_book_t *b)
+{
+    return b->lang;
 }
 
 int rd_book_spine_count(const rd_book_t *b)

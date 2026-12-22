@@ -99,17 +99,19 @@ static void check_chapter(rd_book_t *b, int spine, const rd_layout_settings_t *s
     rd_layout_pages_free(&pages);
 }
 
-static rd_layout_settings_t settings(int family, int size, int spacing, int margin, bool justify, bool para)
+static rd_layout_settings_t settings(int family, int size, int spacing, int margin, bool justify, bool para, bool hyph)
 {
-    return (rd_layout_settings_t){(uint8_t)family, (uint8_t)size, (uint8_t)spacing, (uint8_t)margin, justify, para};
+    return (rd_layout_settings_t){(uint8_t)family, (uint8_t)size, (uint8_t)spacing, (uint8_t)margin, justify, para,
+                                  hyph};
 }
 
 static void test_invariants(rd_book_t *b, const char *name)
 {
     rd_layout_settings_t list[] = {
-        settings(0, 0, 100, 0, true, false), settings(0, 2, 130, 1, true, false),
-        settings(0, 4, 175, 2, false, true), settings(1, 1, 115, 0, false, false),
-        settings(1, 3, 150, 1, true, true), settings(1, 4, 100, 2, true, false),
+        settings(0, 0, 100, 0, true, false, true),  settings(0, 2, 130, 1, true, false, false),
+        settings(0, 4, 175, 2, false, true, true),  settings(1, 1, 115, 0, false, false, false),
+        settings(1, 3, 150, 1, true, true, true),   settings(1, 4, 100, 2, true, false, true),
+        settings(0, 2, 130, 1, true, false, true),  settings(1, 4, 175, 2, false, false, true),
     };
     char what[64];
     for (size_t k = 0; k < sizeof(list) / sizeof(list[0]); k++) {
@@ -124,7 +126,7 @@ static void test_invariants(rd_book_t *b, const char *name)
 static void test_settings_change(rd_book_t *b)
 {
     rd_page_geom_t g = t_geom();
-    rd_layout_settings_t a = settings(0, 1, 130, 1, true, false), c = settings(1, 4, 175, 2, false, true);
+    rd_layout_settings_t a = settings(0, 1, 130, 1, true, false, true), c = settings(1, 4, 175, 2, false, true, true);
     rd_chapter_pages_t pa, pc;
     CHECK_EQ_INT(rd_layout_chapter(b, NULL, 2, &a, &g, &pa), 0);
     CHECK_EQ_INT(rd_layout_chapter(b, NULL, 2, &c, &g, &pc), 0);
@@ -199,7 +201,7 @@ static void test_render_bounds(rd_book_t *b)
     static uint8_t fb[HOST_FB_W * HOST_FB_H];
     const int margins[3] = {16, 32, 56};
     for (int k = 0; k < 4; k++) {
-        rd_layout_settings_t s = settings(k & 1, k == 3 ? 4 : k, 100, (uint8_t)(k % 3), true, k & 1);
+        rd_layout_settings_t s = settings(k & 1, k == 3 ? 4 : k, 100, (uint8_t)(k % 3), true, k & 1, k != 1);
         rd_chapter_pages_t pages;
         for (int spine = 0; spine < rd_book_spine_count(b); spine++) {
             CHECK_EQ_INT(rd_layout_chapter(b, NULL, spine, &s, &g, &pages), 0);
@@ -406,6 +408,419 @@ static void test_picture_timing(const char *dir)
     rd_book_close(b);
 }
 
+/* ---- crafted chapters: hyphenation and page-break rules ------------------------------------- */
+
+#define MAXB 96
+#define MAXL 4000
+
+typedef struct {
+    rd_block_t b[MAXB];
+    char *text[MAXB];
+    int n;
+} chap_t;
+
+static const rd_run_t RUN0[1] = {{0, 0}};
+
+static void add_block(chap_t *c, uint8_t kind, const char *text)
+{
+    if (c->n >= MAXB) {
+        return;
+    }
+    char *t = strdup(text);
+    c->text[c->n] = t;
+    c->b[c->n] = (rd_block_t){.kind = kind, .text = t, .text_len = (uint32_t)strlen(t), .runs = RUN0, .nruns = 1,
+                              .cfi_path = ""};
+    c->n++;
+}
+
+static void free_chap(chap_t *c)
+{
+    for (int i = 0; i < c->n; i++) {
+        free(c->text[i]);
+    }
+    c->n = 0;
+}
+
+static uint32_t lcg(uint32_t *st)
+{
+    *st = *st * 1103515245u + 12345u;
+    return (*st >> 16) & 0x7FFF;
+}
+
+/* A paragraph of `words` words, long words included so lines stretch and hyphenate. */
+static void para(chap_t *c, uint32_t *st, int words)
+{
+    static const char *const W[] = {"the", "reader", "understanding", "of", "a", "window", "extraordinary",
+                                    "and", "morning", "possibility", "was", "beautiful", "in", "neighborhood",
+                                    "responsibility", "it", "photographic", "quietly", "characterization",
+                                    "letter", "to", "international", "garden", "unbelievable", "afternoon"};
+    char buf[4096];
+    size_t o = 0;
+    for (int w = 0; w < words && o + 40 < sizeof(buf); w++) {
+        const char *x = W[lcg(st) % (sizeof(W) / sizeof(W[0]))];
+        o += (size_t)snprintf(buf + o, sizeof(buf) - o, "%s%s", w ? " " : "", x);
+    }
+    o += (size_t)snprintf(buf + o, sizeof(buf) - o, ".");
+    add_block(c, RD_BLK_PARA, buf);
+}
+
+static void make_chapter(chap_t *c, uint32_t seed)
+{
+    uint32_t st = seed;
+    memset(c, 0, sizeof(*c));
+    add_block(c, RD_BLK_PARA, " "); /* a spacer before the title, as some books have */
+    add_block(c, RD_BLK_H1, "A Chapter Title");
+    for (int i = 0; i < 60 && c->n < MAXB - 4; i++) {
+        const uint32_t r = lcg(&st) % 10;
+        if (r == 0) {
+            add_block(c, RD_BLK_H2, "A Heading Inside the Chapter");
+        } else if (r == 1) {
+            add_block(c, RD_BLK_PARA, "\xc2\xa0"); /* <p>&nbsp;</p> */
+        } else {
+            /* one to about twelve lines */
+            para(c, &st, 4 + (int)(lcg(&st) % 110));
+        }
+    }
+}
+
+typedef struct {
+    int block;
+    uint32_t start, end, next;
+    int y, page;
+} rline_t;
+
+typedef struct {
+    rline_t v[MAXL];
+    int n;
+    int page;
+} lines_t;
+
+static void collect(int block, uint32_t start, uint32_t end, uint32_t next, int y, void *arg)
+{
+    lines_t *l = arg;
+    if (l->n < MAXL) {
+        l->v[l->n++] = (rline_t){block, start, end, next, y, l->page};
+    }
+}
+
+static bool blank_text(const rd_block_t *b)
+{
+    for (uint32_t i = 0; i < b->text_len; i++) {
+        const unsigned char ch = (unsigned char)b->text[i];
+        if (ch != ' ' && ch != 0xC2 && ch != 0xA0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool alpha(char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+/* Counts the lines that end inside a word, checking each such break keeps 2 letters before
+ * and 3 after and that no more than two lines in a row end with one. */
+static int check_hyphens(const chap_t *c, const lines_t *l, const char *what)
+{
+    int count = 0, run = 0;
+    for (int i = 0; i < l->n; i++) {
+        const rline_t *x = &l->v[i];
+        const rd_block_t *b = &c->b[x->block];
+        const bool mid = x->end == x->next && x->end > 0 && x->end < b->text_len && alpha(b->text[x->end - 1]) &&
+                         alpha(b->text[x->end]);
+        if (!mid) {
+            run = 0;
+            continue;
+        }
+        count++;
+        run++;
+        uint32_t w0 = x->end, we = x->end;
+        while (w0 > 0 && alpha(b->text[w0 - 1])) {
+            w0--;
+        }
+        while (we < b->text_len && alpha(b->text[we])) {
+            we++;
+        }
+        if (x->end - w0 < 2 || we - x->end < 3 || run > 2) {
+            fprintf(stderr, "%s: bad hyphen in block %d at %u (word %u..%u, %d in a row)\n", what, x->block,
+                    (unsigned)x->end, (unsigned)w0, (unsigned)we, run);
+            t_failures++;
+        }
+    }
+    return count;
+}
+
+/* Lays the chapter out and checks the page-break rules on every page break. Returns the
+ * number of dictionary hyphens. */
+static int check_rules(const chap_t *c, const rd_layout_settings_t *s, const rd_page_geom_t *g, const char *lang,
+                       const char *what)
+{
+    static lines_t l;
+    rd_chapter_pages_t pages;
+    CHECK_EQ_INT(rd_layout_paginate_blocks(c->b, c->n, s, g, lang, &pages), 0);
+    l.n = 0;
+    for (int p = 0; p < pages.npages; p++) {
+        l.page = p;
+        CHECK_EQ_INT(rd_layout_walk_blocks(c->b, c->n, &pages, p, s, g, lang, NULL, collect, &l), 0);
+    }
+    /* every byte once, in order */
+    int blk = 0;
+    uint32_t off = 0;
+    for (int i = 0; i < l.n; i++) {
+        const rline_t *x = &l.v[i];
+        if (x->block != blk || x->start != off) {
+            fprintf(stderr, "%s: line %d starts at %d:%u, expected %d:%u\n", what, i, x->block, (unsigned)x->start, blk,
+                    (unsigned)off);
+            t_failures++;
+            break;
+        }
+        off = x->next;
+        if (off >= c->b[blk].text_len) {
+            blk++;
+            off = 0;
+        }
+    }
+    CHECK_EQ_INT(blk, c->n);
+    const int margins[3] = {16, 32, 56}, top = margins[s->margin];
+    int first = 0; /* first line of the current page */
+    for (int i = 0; i <= l.n; i++) {
+        if (i < l.n && l.v[i].page == l.v[first].page) {
+            continue;
+        }
+        /* page l.v[first].page is lines [first, i) */
+        const rline_t *pf = &l.v[first];
+        int j = first;
+        while (j < i && blank_text(&c->b[l.v[j].block])) {
+            j++;
+        }
+        if (j < i && l.v[j].y != top) {
+            fprintf(stderr, "%s: page %d's first text at y %d, not %d\n", what, pf->page, l.v[j].y, top);
+            t_failures++;
+        }
+        if (i < l.n) {
+            const rline_t *last = &l.v[i - 1], *next = &l.v[i];
+            const rd_block_t *lb = &c->b[last->block];
+            const bool split = next->block == last->block; /* a paragraph goes on over the page */
+            int k = 0;
+            bool started = false;
+            for (int m = first; m < i; m++) {
+                if (l.v[m].block == last->block) {
+                    k++;
+                    started |= l.v[m].start == 0;
+                }
+            }
+            const bool block_starts_page = pf->block == last->block && pf->start == 0;
+            int after = 0;
+            for (int m = i; m < l.n && l.v[m].block == last->block; m++) {
+                after++;
+            }
+            if (split && lb->kind == RD_BLK_PARA && !block_starts_page) {
+                if (started && k < 2) {
+                    fprintf(stderr, "%s: orphan at the end of page %d (block %d)\n", what, pf->page, last->block);
+                    t_failures++;
+                }
+                if (after < 2) {
+                    fprintf(stderr, "%s: widow at the top of page %d (block %d)\n", what, next->page, last->block);
+                    t_failures++;
+                }
+            }
+            /* a heading at the bottom keeps two lines of what follows (or all of it) */
+            int h = -1;
+            if (lb->kind >= RD_BLK_H1 && lb->kind <= RD_BLK_H6) {
+                h = last->block;
+            } else if (split && started && k < 2 && last->block > 0) {
+                const rd_block_t *pb = &c->b[last->block - 1];
+                if (pb->kind >= RD_BLK_H1 && pb->kind <= RD_BLK_H6) {
+                    h = last->block - 1;
+                }
+            }
+            if (h >= 0) {
+                int hs = h; /* the first heading of a run of headings */
+                while (hs > 0 && c->b[hs - 1].kind >= RD_BLK_H1 && c->b[hs - 1].kind <= RD_BLK_H6) {
+                    hs--;
+                }
+                bool at_top = false;
+                for (int m = first; m < i && !at_top; m++) {
+                    at_top = l.v[m].block >= hs && l.v[m].block <= h && (m == first || blank_text(&c->b[l.v[m - 1].block]));
+                    if (!blank_text(&c->b[l.v[m].block]) && !at_top) {
+                        break;
+                    }
+                }
+                if (!at_top) {
+                    if (getenv("RD_DEBUG")) {
+                        for (int m = first; m < i + 3 && m < l.n; m++) {
+                            fprintf(stderr, "  p%d b%d kind %d [%u,%u) y %d\n", l.v[m].page, l.v[m].block,
+                                    c->b[l.v[m].block].kind, (unsigned)l.v[m].start, (unsigned)l.v[m].end, l.v[m].y);
+                        }
+                    }
+                    fprintf(stderr, "%s: heading %d left at the bottom of page %d\n", what, h, pf->page);
+                    t_failures++;
+                }
+            }
+        }
+        first = i;
+    }
+    int n = check_hyphens(c, &l, what);
+    rd_layout_pages_free(&pages);
+    return n;
+}
+
+static void test_page_rules(void)
+{
+    rd_page_geom_t g = t_geom();
+    chap_t c;
+    char what[96];
+    int hyphens = 0;
+    for (uint32_t seed = 1; seed <= 4; seed++) {
+        make_chapter(&c, seed);
+        for (int h = 420; h <= 960; h += 45) {
+            g.height = h;
+            for (int k = 0; k < 4; k++) {
+                rd_layout_settings_t s = settings(k & 1, (uint8_t)(k + 1), k ? 130 : 100, (uint8_t)(k % 3), k != 2,
+                                                  k == 3, true);
+                snprintf(what, sizeof(what), "crafted %u, height %d, settings %d", (unsigned)seed, h, k);
+                hyphens += check_rules(&c, &s, &g, "en", what);
+            }
+        }
+        /* not English, or hyphenation off: no word is broken (the crafted words all fit a line) */
+        g = t_geom();
+        rd_layout_settings_t s;
+        rd_layout_settings_default(&s);
+        CHECK_EQ_INT(check_rules(&c, &s, &g, "fr", "crafted, French"), 0);
+        s.hyphenate = false;
+        CHECK_EQ_INT(check_rules(&c, &s, &g, "en", "crafted, hyphenation off"), 0);
+        s.hyphenate = true;
+        CHECK(check_rules(&c, &s, &g, "", "crafted, no language") > 0);
+        free_chap(&c);
+    }
+    printf("crafted chapters: %d hyphenated line ends checked\n", hyphens);
+    CHECK(hyphens > 100);
+}
+
+/* Words the patterns must leave whole: all capitals, digits, addresses, the book's own soft
+ * hyphens, a paragraph's last word. */
+static void test_hyphen_exclusions(void)
+{
+    chap_t c;
+    memset(&c, 0, sizeof(c));
+    uint32_t st = 7;
+    char buf[2048];
+    for (int i = 0; i < 30; i++) {
+        size_t o = 0;
+        for (int w = 0; w < 40; w++) {
+            static const char *const W[] = {"a", "an", "the", "of", "INTERNATIONALIZATION", "abc123defghijk",
+                                            "example.org/understanding", "re\xc2\xadsponsibility", "UNDERSTANDING",
+                                            "to", "and", "it"};
+            o += (size_t)snprintf(buf + o, sizeof(buf) - o, "%s%s", w ? " " : "", W[lcg(&st) % 12]);
+        }
+        snprintf(buf + o, sizeof(buf) - o, " photographic");
+        add_block(&c, RD_BLK_PARA, buf);
+    }
+    rd_page_geom_t g = t_geom();
+    rd_layout_settings_t s;
+    rd_layout_settings_default(&s);
+    static lines_t l;
+    rd_chapter_pages_t pages;
+    CHECK_EQ_INT(rd_layout_paginate_blocks(c.b, c.n, &s, &g, "en", &pages), 0);
+    l.n = 0;
+    for (int p = 0; p < pages.npages; p++) {
+        CHECK_EQ_INT(rd_layout_walk_blocks(c.b, c.n, &pages, p, &s, &g, "en", NULL, collect, &l), 0);
+    }
+    int soft = 0;
+    for (int i = 0; i < l.n; i++) {
+        const rline_t *x = &l.v[i];
+        const rd_block_t *b = &c.b[x->block];
+        if (x->end == x->next && x->end > 0 && x->end < b->text_len && alpha(b->text[x->end - 1]) &&
+            alpha(b->text[x->end])) {
+            fprintf(stderr, "a protected word was broken in block %d at %u: %.20s\n", x->block, (unsigned)x->end,
+                    b->text + x->end - 6);
+            t_failures++;
+        }
+        soft += x->next == x->end + 2 && (unsigned char)b->text[x->end] == 0xC2;
+    }
+    CHECK(soft > 0); /* the book's soft hyphens still break */
+    rd_layout_pages_free(&pages);
+    free_chap(&c);
+}
+
+/* The Text and font sample: drawn only inside its area, in the page's column, with more lines
+ * for smaller text; and the progress-bar footer inside the footer strip. PNGs in the work dir. */
+static void test_preview_and_bar(void)
+{
+    static const char t1[] = "It was nearly dark when the letter finally arrived. Mara read it twice by the "
+                             "kitchen window, then folded it carefully, wondering how long the extraordinary "
+                             "news had been travelling to reach her.";
+    static const char t2[] = "Tomorrow, she decided, everything would be different.";
+    static const rd_run_t r2[] = {{0, RD_STYLE_ITALIC}, {8, 0}};
+    const rd_block_t blocks[2] = {
+        {.kind = RD_BLK_PARA, .flags = RD_BLKF_NO_INDENT, .text = t1, .text_len = sizeof(t1) - 1, .runs = RUN0,
+         .nruns = 1, .cfi_path = ""},
+        {.kind = RD_BLK_PARA, .text = t2, .text_len = sizeof(t2) - 1, .runs = r2, .nruns = 2, .cfi_path = ""},
+    };
+    static uint8_t fb[HOST_FB_W * HOST_FB_H];
+    const rd_page_geom_t g = {.width = 540, .height = 960, .footer_height = 0};
+    const int y0 = 600, y1 = 876;
+    int prev_ink_rows = 1 << 30;
+    for (int size = 0; size < RD_FONT_SIZES; size++) {
+        rd_layout_settings_t s = settings(0, size, 130, 1, true, false, true);
+        memset(fb, 255, sizeof(fb));
+        host_fb_outside = 0;
+        CHECK_EQ_INT(rd_layout_preview(&s, &g, blocks, 2, y0, y1, fb), 0);
+        CHECK_EQ_INT(host_fb_outside, 0);
+        int outside = 0, ink_rows = 0;
+        for (int y = 0; y < 960; y++) {
+            bool row = false;
+            for (int x = 0; x < 540; x++) {
+                if (fb[y * HOST_FB_W + x] < 160) {
+                    row = true;
+                    outside += y < y0 - 4 || y >= y1 || x < 32 - 4 || x >= 540 - 32 + 4;
+                }
+            }
+            ink_rows += row;
+        }
+        CHECK_EQ_INT(outside, 0);
+        CHECK(ink_rows > 0 && ink_rows <= prev_ink_rows + 40);
+        prev_ink_rows = ink_rows;
+        char path[700];
+        snprintf(path, sizeof(path), "%s/preview-size%d.png", t_work, size);
+        t_write_png(path, fb, 540, 960);
+    }
+    /* too small an area: nothing */
+    rd_layout_settings_t s;
+    rd_layout_settings_default(&s);
+    CHECK_EQ_INT(rd_layout_preview(&s, &g, blocks, 2, 600, 610, fb), -1);
+
+    /* the bar footer: in the footer strip only, filled up to the progress */
+    const rd_page_geom_t pg = t_geom();
+    const double marks[] = {0.1, 0.35, 0.6, 0.9};
+    for (int k = 0; k < 2; k++) {
+        memset(fb, 255, sizeof(fb));
+        host_fb_outside = 0;
+        rd_layout_footer_bar(&s, &pg, fb, 0.5, marks, 4, k ? "Battery 12%" : NULL);
+        CHECK_EQ_INT(host_fb_outside, 0);
+        int outside = 0, black_left = 0, black_right = 0;
+        for (int y = 0; y < 960; y++) {
+            for (int x = 0; x < 540; x++) {
+                const uint8_t v = fb[y * HOST_FB_W + x];
+                if (v < 160) {
+                    outside += y < 960 - pg.footer_height;
+                }
+                if (v == 0 && y == 960 - pg.footer_height / 2) {
+                    black_left += x < 200;
+                    black_right += x > 300 && x < 380;
+                }
+            }
+        }
+        CHECK_EQ_INT(outside, 0);
+        CHECK(black_left > 100);  /* the first half is filled */
+        CHECK(black_right < 10);  /* the second isn't (a tick at most) */
+        char path[700];
+        snprintf(path, sizeof(path), "%s/footer-bar%d.png", t_work, k);
+        t_write_png(path, fb, 540, 960);
+    }
+}
+
 static void test_fonts(void)
 {
     for (int f = 0; f < 2; f++) {
@@ -436,6 +851,9 @@ int main(int argc, char **argv)
 {
     t_setup(argc, argv);
     test_fonts();
+    test_page_rules();
+    test_hyphen_exclusions();
+    test_preview_and_bar();
     char dir[512], dir2[512];
     rd_book_t *b = t_open("basic.epub", dir, sizeof(dir));
     rd_book_t *b2 = t_open("ncx.epub", dir2, sizeof(dir2));

@@ -228,11 +228,21 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 Chapters follow each other without a stop. At the end of the book the reader offers to mark
 it as finished.
 
-**Menu:** *Contents*, *Go to %*, *Text settings* (font Serif/Sans, size, line spacing,
-margins, justified or ragged, paragraph indent or space; plus how often the screen does a
-clean refresh, fast black-and-white page turns, and the sleep timeout), *Sync now*, *Mark as
-finished*. *Back* (or BOOT) in the menu closes the book and goes to the library; *Back to the
-book* (or a swipe up) returns to the page. Changing the text settings re-paginates and keeps the first word of
+The footer shows the chapter on the left and, by your choice, the book's percentage, the page
+in the chapter ("Page 3 of 12"), the time left in the chapter, or a progress bar with the
+chapters marked; or nothing at all. The time left uses your own reading speed, which the reader
+learns from how long you spend on each page (it starts at 250 words a minute). Below 20 %
+battery the footer also says so. Long words are hyphenated in English books (the book's own
+soft hyphens in others), only where a line would otherwise be stretched or cut badly, and a
+page never ends with a heading or leaves a paragraph's single first or last line on its own.
+
+**Menu:** *Chapters*, *Jump to a place*, *Text and font* (font Serif/Sans, size, line
+spacing, margins, justified or ragged, paragraph indent or space, hyphenation on or off, and
+the page footer; a sample paragraph under the rows shows each change at once), *Light*, *Sync
+my place*, *Mark as finished*, *Screen and sleep* (how often the screen does a clean refresh,
+fast black-and-white page turns, and the sleep timeout). *Back* (or BOOT) in the menu closes
+the book and goes to the library; *Back to the book* (or a swipe up) returns to the page.
+Changing the text settings re-paginates when you leave the page and keeps the first word of
 the page on screen.
 
 **Screen refresh.** Page turns use a fast non-flashing update; every 10 pages (adjustable)

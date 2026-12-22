@@ -18,6 +18,16 @@
 extern "C" {
 #endif
 
+/* What the reading page's footer shows (Text and font > Page footer). */
+typedef enum {
+    RD_FOOTER_CHAPTER = 0, /* the chapter's title and the book's percent (the default) */
+    RD_FOOTER_PAGES,       /* the chapter's title and "Page 3 of 12" in the chapter */
+    RD_FOOTER_TIME,        /* the chapter's title and the time left in it, at the learnt pace */
+    RD_FOOTER_BAR,         /* a thin bar of the book's progress with chapter marks */
+    RD_FOOTER_NONE,        /* nothing (the battery still shows when it runs low) */
+    RD_FOOTER_COUNT
+} rd_footer_t;
+
 typedef struct {
     uint8_t clean_every; /* clean refresh every N counted updates (page turns), 1..50 */
     uint8_t sleep_min;   /* deep sleep after N minutes without input, 1..120 */
@@ -26,12 +36,15 @@ typedef struct {
     bool sort_desc;
     uint8_t light;       /* front light level 0..100 (0 = off) */
     uint8_t light_on;    /* the level the side button turns on */
+    /* Added later: kept at the end, so the blob of an older build still loads (its fields
+     * come from the defaults). */
+    uint8_t footer;      /* rd_footer_t */
 } rd_prefs_t;
 
 #define RD_PREFS_DEFAULT                                                                     \
     {                                                                                        \
         .clean_every = 10, .sleep_min = 10, .fast_turns = false, .sort = ABS_SORT_TITLE,     \
-        .sort_desc = false, .light = 0, .light_on = 50,                                      \
+        .sort_desc = false, .light = 0, .light_on = 50, .footer = RD_FOOTER_CHAPTER,         \
     }
 
 /* nvs_flash_init (erasing a full or newer-version partition). Call first. */
@@ -45,7 +58,8 @@ void rd_settings_erase_all(void);
 void rd_settings_load_prefs(rd_prefs_t *p);
 void rd_settings_save_prefs(const rd_prefs_t *p);
 
-/* Missing or from another build (size differs): rd_layout_settings_default(). */
+/* Missing or damaged: rd_layout_settings_default(). A blob from an older build (fewer fields)
+ * keeps its values and takes the defaults for the new ones. */
 void rd_settings_load_layout(rd_layout_settings_t *s);
 void rd_settings_save_layout(const rd_layout_settings_t *s);
 
@@ -79,7 +93,8 @@ void rd_settings_save_clock(const rd_clock_t *c);
 /* Small strings: "lib_id" (last library), "lib_name", "last_book" (item id). "" if none. */
 void rd_settings_get_str(const char *key, char *out, size_t len);
 void rd_settings_set_str(const char *key, const char *value);
-/* Small flags/numbers: "resume" (the reader was open when the T5 went to sleep). */
+/* Small flags/numbers: "resume" (the reader was open when the T5 went to sleep), "pace" (the
+ * learnt reading speed, rd_pace_pack). */
 int rd_settings_get_int(const char *key, int def);
 void rd_settings_set_int(const char *key, int value);
 
