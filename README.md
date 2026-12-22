@@ -18,9 +18,14 @@ Once someone has set the reader up (below), this is all there is to it:
 - **Wake it:** press **BOOT**, the small button next to the USB socket. It opens on the page
   you left.
 - **Turn pages:** tap the right side of the screen for the next page, the left side to go
-  back. Tap the middle for the menu (contents, text size, sync).
+  back, or press the **side button** (next to BOOT) for the next page and hold it for a
+  second to go back. Tap the middle for the menu (contents, text size, light, sync).
+- **Footer:** tap the bottom edge of the page to change what it shows (chapter, time left,
+  page, a progress bar, or nothing).
 - **Back to your books:** press **BOOT** once. Your place is saved and sent to the server.
-- **Light:** press the **side button** (next to BOOT) to switch the front light on or off.
+- **Light:** in a book, the menu's **Light** row; anywhere else, press the **side button**.
+  (In a book's menu, *Screen and sleep > Side button: Light* makes the button switch the
+  light in books too.)
 - **Sleep:** hold **BOOT** for a second, or just leave it: it sleeps by itself after 10
   minutes and shows the cover of your book.
 - **Charge:** plug in the USB cable **without** holding BOOT. (Holding BOOT while plugging in
@@ -241,21 +246,34 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 |---|---|
 | tap the right two thirds | next page |
 | tap the left third | previous page |
+| tap the bottom edge (the footer strip, 48 px) | the next footer choice; while it says "‹ Back to 34%", back there |
 | tap the top strip or the centre, long press, swipe down | menu |
 | swipe left / right | next / previous page |
 | BOOT short | back to the library (position saved and pushed) |
 | BOOT held 1 s | deep sleep (the screen shows the book's cover) |
-| side button short | front light on / off |
-| side button held 1 s | clean refresh (clears ghosting) |
+| side button short | next page (*Side button: Light*: front light on / off) |
+| side button held 1 s | previous page (*Side button: Light*: clean refresh) |
+
+On every other screen the side button switches the light, and held for a second does a clean
+refresh. In a book with *Turn pages* (the default), the light is the menu's **Light** row and
+a clean refresh is the menu's **Clear ghosting** row.
 
 Chapters follow each other without a stop. At the end of the book the reader offers to mark
 it as finished.
 
-The footer shows the chapter on the left and, by your choice, the book's percentage, the page
-in the chapter ("Page 3 of 12"), the time left in the chapter, or a progress bar with the
-chapters marked; or nothing at all. The time left uses your own reading speed, which the reader
-learns from how long you spend on each page (it starts at 250 words a minute). Below 20 %
-battery the footer also says so. Long words are hyphenated in English books (the book's own
+The footer shows, by your choice: the chapter and the book's percentage; the time left in the
+chapter with the chapter's title, and the percentage on the right; the chapter and the page in
+it ("Page 3 of 12"); the chapter and the time left in it; the chapter and the time left in the
+whole book; a progress bar with the chapters marked; or nothing at all. Tap the bottom edge of
+the page to go to the next choice (it is saved, and only the footer is redrawn; with *Nothing*
+the edge still takes the tap). The times use your own reading speed, which the reader learns
+from how long you spend on each page (it starts at 250 words a minute). Below 20 % battery the
+footer also says so.
+
+**Back to where I was.** After *Chapters*, *Jump to a place* or the server's *Jump*, the
+footer's left side says "‹ Back to 34%" (the place you were reading) and the menu has a **Back
+to where I was** row; a tap on either goes back there. The offer stays for five page turns
+after the last jump, then goes; jumping again while it shows keeps the first place. Long words are hyphenated in English books (the book's own
 soft hyphens in others), only where a line would otherwise be stretched or cut badly, and a
 page never ends with a heading or leaves a paragraph's single first or last line on its own.
 
@@ -263,13 +281,19 @@ page never ends with a heading or leaves a paragraph's single first or last line
 spacing, margins, justified or ragged, paragraph indent or space, hyphenation on or off, and
 the page footer; a sample paragraph under the rows shows each change at once), *Light*, *Sync
 my place*, *Mark as finished*, *Screen and sleep* (how often the screen does a clean refresh,
-fast black-and-white page turns, and the sleep timeout). *Back* (or BOOT) in the menu closes
+fast black-and-white page turns, the sleep timeout, and what the side button does on a page:
+*Turn pages* or *Light*), *Clear ghosting* (one clean refresh of the page), and after a jump
+*Back to where I was*. *Back* (or BOOT) in the menu closes
 the book and goes to the library; *Back to the book* (or a swipe up) returns to the page.
 Changing the text settings re-paginates when you leave the page and keeps the first word of
 the page on screen.
 
 **Screen refresh.** Page turns use a fast non-flashing update; every 10 pages (adjustable)
-the screen does one clean refresh to clear ghosting. The side button held does one on demand.
+the screen does one clean refresh to clear ghosting. The first page of a new chapter (turning
+forward) and a page with a picture also get one, so pictures show all their greys (with
+*Faster* page turns, the page after a picture too, to wipe its shadow). On demand: the menu's
+*Clear ghosting*, or the side button held on any screen but a book's page (or on a page with
+*Side button: Light*).
 
 **Sleep.** After 10 minutes without a touch (adjustable) the reader saves, pushes the
 position if Wi-Fi connects within a few seconds and goes into deep sleep. The sleep screen

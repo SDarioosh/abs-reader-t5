@@ -79,6 +79,17 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   need; starting from sleep skips a battery-gauge check that only matters after power-on.
 - Console: `power` shows what keeps the chip awake, the button and touch interrupts, and the
   last refresh times.
+- In a book, the **side button turns pages**: press for the next page, hold for a second for
+  the page before (as on Kobo readers). Screen and sleep > **Side button** sets it back to
+  *Light*. The light stays in the book's menu, which also gets **Clear ghosting**; on every
+  other screen the button works as before.
+- **Tap the bottom edge** of a page to change what the footer shows, without opening a menu.
+  Two new footers: the time left in the chapter with the chapter's title and the book's
+  percentage, and the time left in the whole book.
+- **Back to where I was**: after Chapters, Jump to a place or the server's Jump, the footer
+  says "‹ Back to 34%" for five page turns, and the menu has a row for it; a tap goes back.
+- A new chapter and pages with pictures get one clean refresh, so pictures show all their
+  greys and the next page starts clean.
 
 ## 0.2.1 (2026-12-18)
 
