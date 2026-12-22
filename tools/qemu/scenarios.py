@@ -940,6 +940,10 @@ class Scenarios(walk.Walk):
         srv = self
 
         class Quiet(SimpleHTTPRequestHandler):
+            # HTTP/1.1, as GitHub answers: on HTTP/1.0 the server closes the connection after
+            # the 302 and the firmware's HTTP client sends the redirected request on it anyway
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, *a):
                 pass
 
@@ -1069,7 +1073,7 @@ class Scenarios(walk.Walk):
         e.wait_for(r"checksum matches the release", 400, since=m)
         e.wait_for(r"restarting into 0\.9\.2-test", 400, since=m)
         e.wait_for(r"App version:\s+0\.9\.2-test", 180, since=m)
-        e.wait_for(r"Loaded app from partition at offset 0x400000", 10, since=m)
+        e.wait_for(r"Loaded app from partition at offset 0x520000", 10, since=m)
         e.wait_for(r"library: items|reader: opened", 180, since=m)
         e.settle(3, 60)
         self.act("screen status", quiet=2)
