@@ -1,5 +1,6 @@
 #include "rd_epd.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #include "epd_highlevel.h"
@@ -121,6 +122,25 @@ void rd_epd_mark_shown(void)
     xSemaphoreGive(s_lock);
 }
 
+#if !CONFIG_RD_TARGET_QEMU
+/* The panel temperature picks the waveform's timing. Reading it starts a TPS65185 conversion
+ * and polls the bus until it is done, on every page turn; the room changes far slower than
+ * that, so a reading serves for TEMP_KEEP_MS (panel powered, as epdiy's own read needs). */
+#define TEMP_KEEP_MS (5 * 60 * 1000)
+
+static int panel_temperature(void)
+{
+    static int temp;
+    static int64_t read_at = INT64_MIN;
+    const int64_t now = esp_timer_get_time() / 1000;
+    if (read_at == INT64_MIN || now - read_at >= TEMP_KEEP_MS) {
+        temp = (int)epd_ambient_temperature();
+        read_at = now;
+    }
+    return temp;
+}
+#endif
+
 static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool count, bool fast)
 {
     if (!s_ready) {
@@ -155,7 +175,7 @@ static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool co
     const enum EpdDrawError e = EPD_DRAW_SUCCESS;
 #else
     epd_poweron();
-    const int temp = (int)epd_ambient_temperature();
+    const int temp = panel_temperature();
     enum EpdDrawError e;
     if (kind == RD_EPD_CLEAN) {
         /* epdiy's highlevel update only drives pixels that differ from the back buffer, so
