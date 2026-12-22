@@ -67,7 +67,7 @@ STAY = (385, 560)
 MENU_GOTO, MENU_CLOSE = (270, 244), (270, 564)
 GOTO_BAR_Y, GO = 455, (270, 913)
 DELETE = (401, 913)
-UPDATE = (401, 916)  # Status: third row, second button
+UPDATE = (270, 570)  # Settings: the "Update the reader" row (sixth, rows 84 px from y 108)
 DIALOG_FIRST_X = 155  # a two-button dialog's first button ("Install"); its y is in the log
 
 
