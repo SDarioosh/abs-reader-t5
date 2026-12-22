@@ -26,6 +26,7 @@ typedef struct {
     uint8_t margin;        /* 0 small, 1 medium, 2 large */
     bool justify;
     bool para_spacing;     /* true: blank line between paragraphs, false: first-line indent */
+    bool hyphenate;        /* English hyphenation where a line would stretch badly (rd_hyph.c) */
 } rd_layout_settings_t;
 
 void rd_layout_settings_default(rd_layout_settings_t *s);
@@ -63,6 +64,21 @@ int rd_layout_page_of(const rd_chapter_pages_t *p, const rd_pos_t *pos);
 int rd_layout_render(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int page,
                      const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb,
                      const char *footer);
+
+/* A footer drawn as a thin bar of the book's progress (0..1) across the text column, with a
+ * tick at each of `marks` (chapter starts, 0..1); right: text at the right end (a low
+ * battery), NULL for none. Draws into the footer strip of a page rendered without a footer. */
+void rd_layout_footer_bar(const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb, double progress,
+                          const double *marks, int nmarks, const char *right);
+
+/* Text settings preview: lays the blocks out with settings s in the page's own column (its
+ * margins) between y0 and y1, as English text, and draws them; lines that don't fit are left
+ * out. Returns 0, -1 when the area is too small. */
+int rd_layout_preview(const rd_layout_settings_t *s, const rd_page_geom_t *g, const rd_block_t *blocks, int nblocks,
+                      int y0, int y1, uint8_t *fb);
+
+/* Byte offset of p's text in its chapter (0..rd_book_spine_size): pages' sizes, time left. */
+uint32_t rd_layout_text_offset(rd_book_t *b, const rd_pos_t *p);
 
 #ifdef __cplusplus
 }
