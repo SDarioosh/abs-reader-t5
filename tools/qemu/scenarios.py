@@ -305,13 +305,15 @@ class Scenarios(walk.Walk):
     def type_text(self, text):
         """The keyboard is up: clear the field (it opens with the last search), type, Done."""
         e = self.e
-        for _ in range(30):
+        # The app's event queue holds 24 events and each key redraws its field: taps faster
+        # than the emulator draws them overflow it ("event queue full"), so pace them.
+        for _ in range(12):                     # longer than any search the scenarios type
             e.cmd("tap 495 810")                # Del
-            time.sleep(0.15)
+            time.sleep(0.4)
         for c in text:
             xy = key_xy(c)
             e.cmd(f"tap {xy[0]} {xy[1]}")
-            time.sleep(0.25)
+            time.sleep(0.5)
         e.cmd(f"tap {KB_DONE[0]} {KB_DONE[1]}")
 
     def sc_search(self):
