@@ -31,8 +31,18 @@ bool rd_ota_has_source(const char *url);
 /* Read the image's header at url. 0, or -1 with a one-line reason in err. */
 int rd_ota_check(const char *url, rd_ota_info_t *info, char *err, size_t err_len);
 
+/* What's new in the release at url: its notes file (abs_reader_t5.bin.notes next to the image,
+ * the CHANGELOG section release.yml publishes) shortened for the Install dialog
+ * (rd_ota_notes_shorten). Returns the length, 0 when there are none (an older release, or the
+ * file can't be read: nothing to tell). */
+#define RD_OTA_NOTES_MAX 200
+int rd_ota_notes(const char *url, char *out, size_t len);
+
 /* Download the image at url into the other slot and make it the one to boot. want_version
  * (may be NULL): refuse an image of another version (the file changed since the check).
+ * When the release publishes a checksum (abs_reader_t5.bin.sha256 next to the image), the
+ * downloaded bytes must match it before the image is made bootable; without one (an older
+ * release) the image's own checks (its hash, the header) decide, as before.
  * 0 = installed (restart to run it), -1 = failed (err says why), -2 = cancelled. The
  * running firmware stays untouched either way. */
 int rd_ota_install(const char *url, const char *want_version, rd_ota_progress_fn progress,

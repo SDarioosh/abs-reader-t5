@@ -1,7 +1,9 @@
 /* Settings: a short list of plain actions (light, Wi-Fi, sync, turn the screen, clear ghosting,
  * update) and a second screen, "About this reader", with what the reader knows
- * about itself (Wi-Fi, server, account, battery, card, firmware, last sync) and
- * "Reset this reader". */
+ * about itself (Wi-Fi, server, account, battery, card, firmware, last sync, why it last
+ * restarted) and "Reset this reader". The update row says "Update available" when the last
+ * check (a tap here, or the weekly look during a sync) saw a newer version: the reader is
+ * never interrupted for it. */
 #include <stdio.h>
 #include <string.h>
 
@@ -11,6 +13,7 @@
 #include "rd_net.h"
 #include "rd_ota.h"
 #include "rd_board.h"
+#include "rd_log.h"
 #include "rd_sd.h"
 #include "rd_wifi.h"
 #include "ui_layout.h"
@@ -29,6 +32,7 @@ static struct {
     bool checking, installing;
     int done_kb, total_kb;
     char version[32];
+    char seen[32]; /* a newer version the last check saw */
 } U;
 
 static void line(int *y, const char *label, const char *value)
@@ -67,6 +71,11 @@ static void about_draw(void)
     line(&y, "Version", rd_ota_version());
     rd_net_last_sync(v, sizeof(v));
     line(&y, "Last sync", v[0] ? v : "none yet");
+    line(&y, "Last start", rd_log_start_reason());
+    rd_log_last_problem(v, sizeof(v));
+    if (v[0]) {
+        line(&y, "Last problem", v); /* crashes, freezes, power dips (log.txt on the card) */
+    }
     ui_list_row(y + 20, "Reset this reader", NULL, A_RESET, 0);
 }
 
@@ -162,6 +171,8 @@ static void st_draw(void)
         }
     } else if (U.checking) {
         snprintf(v, sizeof(v), "checking\xe2\x80\xa6");
+    } else if (rd_net_update_available(U.seen, sizeof(U.seen))) {
+        snprintf(v, sizeof(v), "Update available");
     } else {
         snprintf(v, sizeof(v), "%s", rd_ota_version());
     }
@@ -278,12 +289,20 @@ static void st_job(const rd_job_result_t *r)
         } else if (!r->changed) {
             ui_toast("Up to date (%s)", rd_ota_version());
         } else if (ui_top() == &ui_status_screen_def && !battery_too_low()) {
-            static char text[200];
+            static char text[320]; /* the dialog's room */
             snprintf(U.version, sizeof(U.version), "%.31s", r->detail);
-            snprintf(text, sizeof(text),
-                     "Version %s is ready (this reader has %s). The reader restarts to run it, and "
-                     "goes back to %s by itself if the new one doesn't start properly.",
-                     U.version, rd_ota_version(), rd_ota_version());
+            if (r->notes && r->notes[0]) {
+                /* what's new (the release's CHANGELOG section, shortened to fit) */
+                snprintf(text, sizeof(text),
+                         "New in %s: %.160s\nIt restarts to run it, and goes back to %s by itself if "
+                         "it doesn't start properly.",
+                         U.version, r->notes, rd_ota_version());
+            } else {
+                snprintf(text, sizeof(text),
+                         "Version %s is ready (this reader has %s). The reader restarts to run it, and "
+                         "goes back to %s by itself if the new one doesn't start properly.",
+                         U.version, rd_ota_version(), rd_ota_version());
+            }
             ui_dialog("Install update?", text, "Install", "Not now", install_chosen, NULL);
         }
         return;
