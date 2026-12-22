@@ -326,6 +326,10 @@ with a "config.json" tag and are changed in the file, which the reader never rew
 this. The passwords of networks added on the reader are kept in its flash (like the sign-in),
 not on the card.
 
+Away from every saved network, the reader stops looking for a while (5 minutes, then longer,
+up to an hour) before its own background syncs try again; reading is not affected, positions
+are kept and sent later, and anything you ask for (the library, *Sync now*) always tries.
+
 **Light** (Settings, or the reader's menu): brightness by tapping a bar, Dimmer/Brighter or
 quick levels, and how long the light stays on after the last touch (1, 3, 10 minutes or
 always). The T5 Pro's front light is one white LED channel, so there is no colour-temperature
@@ -373,7 +377,8 @@ With `"console": true` in config.json, the USB port also carries a console (`abs
 the commands. `screen <name>`, `tap <x> <y>`, `swipe <dir>` and
 `button <boot|side> [long]` drive the UI without touching it; `fb` dumps the framebuffer as
 base64; `wifi [on|off]`, `sync`, `ls [path]`, `rm <path>`, `sd`, `settings`, `batt`,
-`light <0-100>`, `sleep`, `reboot`, `apikey <server> <key>` (see [Signing in](#signing-in-the-api-key)).
+`light <0-100>`, `sleep`, `heap`, `power` (what keeps the chip awake, see
+[docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)), `reboot`, `apikey <server> <key>` (see [Signing in](#signing-in-the-api-key)).
 The API key is never printed or logged.
 
 ## Licences

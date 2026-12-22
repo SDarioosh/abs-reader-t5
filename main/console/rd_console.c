@@ -25,6 +25,7 @@
 #include "rd_net.h"
 #include "rd_sd.h"
 #include "rd_settings.h"
+#include "rd_touch.h"
 #include "rd_setup_form.h"
 #include "rd_wifi.h"
 #include "ui_screens.h"
@@ -355,6 +356,22 @@ static int cmd_heap(int argc, char **argv)
     return 0;
 }
 
+/* What keeps the reader awake (docs/BATTERY-BENCH.md "What to measure on the T5"). */
+static int cmd_power(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    t5_board_print_power();
+    rd_touch_print();
+    rd_epd_stats_t st;
+    rd_epd_get_stats(&st);
+    printf("epd: last partial %d ms, full %d ms, clean %d ms (%lu/%lu/%lu updates, %lu skipped)\n",
+           st.last_ms[RD_EPD_PARTIAL], st.last_ms[RD_EPD_FULL], st.last_ms[RD_EPD_CLEAN],
+           (unsigned long)st.count[RD_EPD_PARTIAL], (unsigned long)st.count[RD_EPD_FULL],
+           (unsigned long)st.count[RD_EPD_CLEAN], (unsigned long)st.skipped);
+    return 0;
+}
+
 static int cmd_reboot(int argc, char **argv)
 {
     (void)argc;
@@ -466,6 +483,7 @@ void rd_console_start(void)
     reg("light", "light [0-100]: front light level", cmd_light);
     reg("sleep", "Deep sleep now (BOOT wakes)", cmd_sleep);
     reg("heap", "Free heap (internal, PSRAM) and the tasks' stack high-water marks", cmd_heap);
+    reg("power", "Clock, light sleep and what holds it off (PM locks), buttons, touch", cmd_power);
     reg("reboot", "Restart", cmd_reboot);
     reg("apikey", "apikey <server-url> <key> | <key> | clear: set the sign-in key (saved in NVS, never printed)",
         cmd_apikey);
