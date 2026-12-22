@@ -44,7 +44,7 @@ typedef enum {
     RD_COVER_E_ARG = -12,
 } rd_cover_err_t;
 
-typedef struct {
+typedef struct rd_cover_img {
     int w, h;
     uint8_t *px; /* h rows of rd_cover_stride(w) bytes */
 } rd_cover_img_t;

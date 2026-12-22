@@ -130,13 +130,15 @@ int rd_cover_render(const rd_grey_t *src, int box_w, int box_h, rd_cover_img_t *
     rd_cover_fit(src->w, src->h, box_w, box_h, &w, &h);
     const int stride = rd_cover_stride(w);
     const int capx = (int)ceil((double)src->w / w) + 2, capy = (int)ceil((double)src->h / h) + 2;
+    /* All in PSRAM on the device: this also runs while a book converts, when the internal heap
+     * (where every malloc <= 16 KB would go) must stay free for the SD card driver. */
     uint8_t *px = rd_cover_malloc((size_t)stride * (size_t)h);
-    float *acc = malloc(sizeof(float) * (size_t)src->w);
-    float *line = malloc(sizeof(float) * (size_t)w);
-    float *err = calloc((size_t)(w + 2) * 2, sizeof(float));
-    float *hw = malloc(sizeof(float) * (size_t)w * (size_t)capx);
-    int *hfirst = malloc(sizeof(int) * (size_t)w), *hn = malloc(sizeof(int) * (size_t)w);
-    float *vw = malloc(sizeof(float) * (size_t)capy);
+    float *acc = rd_cover_malloc(sizeof(float) * (size_t)src->w);
+    float *line = rd_cover_malloc(sizeof(float) * (size_t)w);
+    float *err = rd_cover_malloc(sizeof(float) * (size_t)(w + 2) * 2);
+    float *hw = rd_cover_malloc(sizeof(float) * (size_t)w * (size_t)capx);
+    int *hfirst = rd_cover_malloc(sizeof(int) * (size_t)w), *hn = rd_cover_malloc(sizeof(int) * (size_t)w);
+    float *vw = rd_cover_malloc(sizeof(float) * (size_t)capy);
     if (!px || !acc || !line || !err || !hw || !hfirst || !hn || !vw) {
         free(px);
         free(acc);
@@ -149,6 +151,7 @@ int rd_cover_render(const rd_grey_t *src, int box_w, int box_h, rd_cover_img_t *
         return RD_JPEG_E_NOMEM;
     }
     memset(px, 0xFF, (size_t)stride * (size_t)h);
+    memset(err, 0, sizeof(float) * (size_t)(w + 2) * 2);
     uint8_t lut[256];
     tone_lut(src, lut);
     for (int x = 0; x < w; x++) {

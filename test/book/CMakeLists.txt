@@ -19,6 +19,20 @@ add_library(rd_epdiy_host STATIC ${CMAKE_CURRENT_SOURCE_DIR}/../host/epdiy_host.
 target_include_directories(rd_epdiy_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../host)
 target_link_libraries(rd_epdiy_host PUBLIC ZLIB::ZLIB)
 
+# Cover art and book pictures (main/cover): defined here because the book engine decodes the
+# pictures inside books with it; test/cover uses the same library. On the host
+# rd_jpeg_decode_grey() is libjpeg (test/host); the device's ROM TJpgDec glue
+# (main/cover/rd_jpeg_esp.c) is not built here.
+find_package(JPEG REQUIRED)
+add_library(rd_cover_core STATIC
+    ${FW}/cover/rd_cover.c
+    ${FW}/cover/rd_jpeg.c
+    ${FW}/cover/rd_png.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../host/rd_jpeg_libjpeg.c
+)
+target_include_directories(rd_cover_core PUBLIC ${FW}/cover)
+target_link_libraries(rd_cover_core PUBLIC rd_miniz JPEG::JPEG m)
+
 add_library(rd_book_core STATIC
     ${FW}/book/rd_zip.c
     ${FW}/book/rd_xml.c

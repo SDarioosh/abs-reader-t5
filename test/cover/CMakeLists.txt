@@ -1,17 +1,7 @@
 # Cover art host tests (main/cover, main/ui/ui_sleep.c, gfx_image4 in main/board/gfx.c): the
-# built-in JPEG decoder against libjpeg, tone/resample/dither, the .rdc format, and the Asleep
-# screen rendered to PNGs. On the host rd_jpeg_decode_grey() is libjpeg (test/host); the
-# device's ROM TJpgDec glue (main/cover/rd_jpeg_esp.c) is not built here.
-
-find_package(JPEG REQUIRED)
-
-add_library(rd_cover_core STATIC
-    ${FW}/cover/rd_cover.c
-    ${FW}/cover/rd_jpeg.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../host/rd_jpeg_libjpeg.c
-)
-target_include_directories(rd_cover_core PUBLIC ${FW}/cover)
-target_link_libraries(rd_cover_core PUBLIC JPEG::JPEG m)
+# built-in JPEG decoder against libjpeg, the PNG decoder against libpng, tone/resample/dither,
+# the .rdc format, and the Asleep screen rendered to PNGs. rd_cover_core (main/cover with
+# libjpeg standing in for the device's decoders) is defined in test/book, which uses it too.
 
 # The UI drawing the Asleep screen uses: gfx + the UI fonts on the host stand-in for epdiy.
 add_library(rd_ui_host STATIC
@@ -27,3 +17,11 @@ add_executable(test_cover test_cover.c)
 target_link_libraries(test_cover PRIVATE rd_ui_host rd_book_testutil)
 add_test(NAME cover COMMAND test_cover ${CMAKE_CURRENT_BINARY_DIR}/work)
 set_tests_properties(cover PROPERTIES ENVIRONMENT "RD_RENDER_DIR=${CMAKE_CURRENT_BINARY_DIR}/render")
+
+# The PNG decoder (main/cover/rd_png.c) against libpng: every colour type, depth, interlace and
+# transparency, at reductions 1 to 3, plus damaged and oversized files.
+find_package(PNG REQUIRED)
+find_package(ZLIB REQUIRED)
+add_executable(test_png test_png.c)
+target_link_libraries(test_png PRIVATE rd_cover_core PNG::PNG ZLIB::ZLIB)
+add_test(NAME cover_png COMMAND test_png)
