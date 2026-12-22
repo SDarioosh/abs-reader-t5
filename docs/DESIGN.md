@@ -108,7 +108,12 @@ tests:
 - reaching the last page offers "Mark as finished" (`isFinished:true`).
 
 Wi-Fi is switched on only for server work (list, download, sync) and off again after
-15 s idle, so reading stays on battery like the PDA.
+15 s idle, so reading stays on battery like the PDA. A try that joins no network switches the
+radio off at once. After such a try the reader's own background work (the push every few
+minutes, the pull when a book opens, library covers) skips Wi-Fi for 5 minutes, then 10, 20,
+40 and at most 60 (`rd_wifi_backoff.h`), so reading away from home doesn't scan for the
+networks again and again; anything the user asks for always tries, the push before sleep
+tries once, and a success clears the wait.
 
 ## Tokens and credentials
 

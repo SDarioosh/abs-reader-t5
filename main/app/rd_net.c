@@ -556,7 +556,7 @@ static bool cover_online(bool *held)
     if (!rd_app()->signed_in) {
         return false;
     }
-    *held = rd_wifi_acquire(COVER_WIFI_MS);
+    *held = rd_wifi_acquire_auto(COVER_WIFI_MS); /* covers are background work */
     if (*held) {
         client_prepare();
     }
@@ -867,7 +867,11 @@ static void run(const rd_job_t *j)
             snprintf(r->detail, sizeof(r->detail), "not signed in");
             goto done;
         }
-        held = rd_wifi_acquire(j->wifi_ms > 0 ? j->wifi_ms : DEFAULT_WIFI_MS);
+        /* Work the reader starts by itself waits out a run of failed tries without the
+         * radio (rd_wifi_backoff.h); the push before sleep (its own wifi_ms) tries once. */
+        const bool automatic = (j->kind == RD_JOB_PUSH && j->wifi_ms == 0) || j->kind == RD_JOB_PULL;
+        const int wait = j->wifi_ms > 0 ? j->wifi_ms : DEFAULT_WIFI_MS;
+        held = automatic ? rd_wifi_acquire_auto(wait) : rd_wifi_acquire(wait);
         if (!held) {
             r->err = ABS_ERR_NETWORK;
             snprintf(r->detail, sizeof(r->detail), "Wi-Fi: %s", rd_wifi_last_error());
@@ -935,7 +939,9 @@ static void net_task(void *arg)
     (void)arg;
     for (;;) {
         rd_job_t j;
-        if (xQueueReceive(s_q, &j, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        /* Wake only when the radio's linger ends (or a job comes), not every second: with
+         * Wi-Fi off this task sleeps through whole pages of reading. */
+        if (xQueueReceive(s_q, &j, pdMS_TO_TICKS(rd_wifi_idle_wait_ms())) == pdTRUE) {
             s_running = true;
             run(&j);
             s_running = false;

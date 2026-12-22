@@ -18,6 +18,7 @@
 #include "freertos/semphr.h"
 #include "rd_board.h"
 #include "rd_time.h"
+#include "rd_wifi_backoff.h"
 
 static const char *TAG = "wifi";
 
@@ -39,6 +40,7 @@ static char s_ssid[33];
 static char s_err[160] = "";
 static volatile bool s_synced;
 static int s_last_reason;
+static rd_wifi_backoff_t s_backoff; /* automatic work after failed tries (lock held) */
 /* Server work holds the CPU at full speed and out of light sleep: downloads and TLS
  * handshakes are CPU-bound, and automatic light sleep between packets slows them down. */
 static esp_pm_lock_handle_t s_pm_cpu, s_pm_nosleep;
@@ -189,7 +191,21 @@ static void radio_tune(void)
     esp_wifi_set_max_tx_power(60);
 }
 
-bool rd_wifi_acquire(int timeout_ms)
+/* Radio off now: a try that joined nothing must not leave it searching for the idle time
+ * (lock held, nothing holding it). */
+static void stop_locked(void)
+{
+    if (s_started) {
+        esp_wifi_disconnect();
+        esp_wifi_stop();
+        s_started = false;
+        ESP_LOGI(TAG, "off");
+    }
+    s_state = RD_WIFI_OFF;
+    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_FAILED);
+}
+
+static bool acquire(int timeout_ms, bool automatic)
 {
     if (!s_inited) {
         if (!s_err[0]) {
@@ -198,6 +214,14 @@ bool rd_wifi_acquire(int timeout_ms)
         return false;
     }
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    const bool up = s_state == RD_WIFI_UP && (xEventGroupGetBits(s_ev) & BIT_GOT_IP);
+    if (automatic && !up && rd_wifi_backoff_skip(&s_backoff, now_ms())) {
+        const int64_t left = (s_backoff.until_ms - now_ms() + 59999) / 60000;
+        snprintf(s_err, sizeof(s_err), "no saved Wi-Fi network answered; trying again in %d min",
+                 (int)left);
+        xSemaphoreGiveRecursive(s_lock);
+        return false;
+    }
     if (s_holders++ == 0) {
         if (s_pm_cpu) {
             esp_pm_lock_acquire(s_pm_cpu);
@@ -230,6 +254,7 @@ bool rd_wifi_acquire(int timeout_ms)
         if (ok) {
             s_state = RD_WIFI_UP;
             s_err[0] = '\0';
+            rd_wifi_backoff_ok(&s_backoff);
             esp_netif_ip_info_t ip;
             if (esp_netif_get_ip_info(s_netif, &ip) == ESP_OK) {
                 ESP_LOGI(TAG, "up: \"%s\", " IPSTR, s_ssid, IP2STR(&ip.ip));
@@ -237,7 +262,11 @@ bool rd_wifi_acquire(int timeout_ms)
             start_sntp();
         } else {
             s_state = s_started ? RD_WIFI_CONNECTING : RD_WIFI_OFF;
-            ESP_LOGW(TAG, "no network: %s", s_err);
+            if (s_nnets > 0) {
+                rd_wifi_backoff_failed(&s_backoff, now_ms());
+            }
+            ESP_LOGW(TAG, "no network: %s (automatic work waits %lld min)", s_err,
+                     (long long)(rd_wifi_backoff_wait_ms(s_backoff.fails) / 60000));
         }
     }
     if (!ok) {
@@ -248,10 +277,21 @@ bool rd_wifi_acquire(int timeout_ms)
                 esp_pm_lock_release(s_pm_cpu);
                 esp_pm_lock_release(s_pm_nosleep);
             }
+            stop_locked();
         }
     }
     xSemaphoreGiveRecursive(s_lock);
     return ok;
+}
+
+bool rd_wifi_acquire(int timeout_ms)
+{
+    return acquire(timeout_ms, false);
+}
+
+bool rd_wifi_acquire_auto(int timeout_ms)
+{
+    return acquire(timeout_ms, true);
 }
 
 /* Keep the CPU up and out of light sleep while a scan or a trial runs (lock held). */
@@ -364,6 +404,7 @@ bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
     if (ok) {
         s_state = RD_WIFI_UP;
         s_err[0] = '\0';
+        rd_wifi_backoff_ok(&s_backoff);
         start_sntp();
     } else {
         s_state = s_started ? RD_WIFI_CONNECTING : RD_WIFI_OFF;
@@ -393,14 +434,7 @@ void rd_wifi_stop(void)
         return;
     }
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    if (s_started) {
-        esp_wifi_disconnect();
-        esp_wifi_stop();
-        s_started = false;
-        ESP_LOGI(TAG, "off");
-    }
-    s_state = RD_WIFI_OFF;
-    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_FAILED);
+    stop_locked();
     xSemaphoreGiveRecursive(s_lock);
 }
 
@@ -415,6 +449,22 @@ void rd_wifi_poll_idle(void)
     if (idle) {
         rd_wifi_stop();
     }
+}
+
+int rd_wifi_idle_wait_ms(void)
+{
+    /* Read without the lock: a stale answer only moves one wake by a little. */
+    if (!s_inited || !s_started) {
+        return RD_WIFI_IDLE_MS;
+    }
+    if (s_holders > 0) {
+        return 1000;
+    }
+    int64_t left = RD_WIFI_IDLE_MS - (now_ms() - s_idle_since_ms);
+    if (left < 50) {
+        left = 50;
+    }
+    return (int)(left > RD_WIFI_IDLE_MS ? RD_WIFI_IDLE_MS : left);
 }
 
 rd_wifi_state_t rd_wifi_state(void)

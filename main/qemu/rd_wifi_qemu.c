@@ -143,6 +143,13 @@ bool rd_wifi_acquire(int timeout_ms)
     return ok;
 }
 
+/* No backoff here: the emulator's link never goes missing, and the scenarios expect every
+ * push to reach the test server. */
+bool rd_wifi_acquire_auto(int timeout_ms)
+{
+    return rd_wifi_acquire(timeout_ms);
+}
+
 /* The emulator hears three made-up networks (an open one, and a name that tests the
  * on-screen keyboard's characters); a trial "joins" whatever name is given whose password is
  * not "wrong" (the way tools/qemu/scenarios.py makes a refused password), over the
@@ -216,6 +223,21 @@ void rd_wifi_poll_idle(void)
     if (idle) {
         rd_wifi_stop();
     }
+}
+
+int rd_wifi_idle_wait_ms(void)
+{
+    if (!s_inited || s_state == RD_WIFI_OFF) {
+        return RD_WIFI_IDLE_MS;
+    }
+    if (s_holders > 0) {
+        return 1000;
+    }
+    int64_t left = RD_WIFI_IDLE_MS - (now_ms() - s_idle_since_ms);
+    if (left < 50) {
+        left = 50;
+    }
+    return (int)(left > RD_WIFI_IDLE_MS ? RD_WIFI_IDLE_MS : left);
 }
 
 rd_wifi_state_t rd_wifi_state(void)
