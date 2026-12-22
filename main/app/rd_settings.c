@@ -1,5 +1,6 @@
 #include "rd_settings.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -50,6 +51,23 @@ static bool get_blob(const char *key, void *out, size_t len)
     return err == ESP_OK && n == len;
 }
 
+/* A blob of at least min and at most len bytes (an older build's shorter struct); out keeps
+ * what the caller put there past the bytes read. */
+static bool get_blob_upto(const char *key, void *out, size_t min, size_t len)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    size_t n = 0;
+    bool ok = nvs_get_blob(h, key, NULL, &n) == ESP_OK && n >= min && n <= len;
+    if (ok) {
+        ok = nvs_get_blob(h, key, out, &n) == ESP_OK;
+    }
+    nvs_close(h);
+    return ok;
+}
+
 static void set_blob(const char *key, const void *data, size_t len)
 {
     nvs_handle_t h;
@@ -77,7 +95,9 @@ static bool get_str(nvs_handle_t h, const char *key, char *out, size_t len)
 void rd_settings_load_prefs(rd_prefs_t *p)
 {
     const rd_prefs_t def = RD_PREFS_DEFAULT;
-    if (!get_blob("prefs", p, sizeof(*p))) {
+    *p = def;
+    /* 7 bytes: the prefs before the footer choice */
+    if (!get_blob_upto("prefs", p, offsetof(rd_prefs_t, footer), sizeof(*p))) {
         *p = def;
     }
     if (p->clean_every < 1 || p->clean_every > 50) {
@@ -95,6 +115,9 @@ void rd_settings_load_prefs(rd_prefs_t *p)
     if (p->light_on < 1 || p->light_on > 100) {
         p->light_on = def.light_on;
     }
+    if (p->footer >= RD_FOOTER_COUNT) {
+        p->footer = def.footer;
+    }
 }
 
 void rd_settings_save_prefs(const rd_prefs_t *p)
@@ -104,8 +127,10 @@ void rd_settings_save_prefs(const rd_prefs_t *p)
 
 void rd_settings_load_layout(rd_layout_settings_t *s)
 {
-    if (!get_blob("layout", s, sizeof(*s)) || s->family > RD_FONT_SANS ||
-        s->size >= RD_FONT_SIZES || s->margin > 2 || s->line_spacing < 100 ||
+    rd_layout_settings_default(s);
+    /* 6 bytes: the settings before hyphenation (which then stays on, the default) */
+    if (!get_blob_upto("layout", s, offsetof(rd_layout_settings_t, hyphenate), sizeof(*s)) ||
+        s->family > RD_FONT_SANS || s->size >= RD_FONT_SIZES || s->margin > 2 || s->line_spacing < 100 ||
         s->line_spacing > 200) {
         rd_layout_settings_default(s);
     }

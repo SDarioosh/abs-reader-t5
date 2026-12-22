@@ -2,7 +2,14 @@
  * drawn by rd_layout_render. Tap the right two thirds for the next page, the left third for
  * the previous one, the top strip or the centre for the menu; swipe left/right turns too.
  * Every turn is a local change of the shared progress record (saved at most every 10 s,
- * pushed on close, every 5 minutes while dirty, and before deep sleep). */
+ * pushed on close, every 5 minutes while dirty, and before deep sleep).
+ *
+ * The footer shows what Text and font > Page footer chose (chapter and percent, page of the
+ * chapter, time left in the chapter, a progress bar, or nothing), and the battery when it runs
+ * low. Time left comes from the reading pace (rd_pace.c), learnt from how long pages stay on
+ * screen before a turn forward and kept in NVS. A page turn does only in-memory work before
+ * the panel update: the page table is already loaded, the footer is a few numbers, and the
+ * progress record is written to the card later by the tick. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +21,7 @@
 #include "rd_app.h"
 #include "rd_book.h"
 #include "rd_layout.h"
+#include "rd_pace.h"
 #include "rd_sd.h"
 #include "rd_sync.h"
 #include "ui_layout.h"
@@ -26,6 +34,9 @@ static const char *TAG = "reader";
 #define TOP_STRIP 90
 #define PUSH_EVERY_MS (5 * 60 * 1000)
 #define PULL_ASK_WINDOW_MS 30000 /* a late answer (slow Wi-Fi) doesn't interrupt reading */
+#define LOW_BATTERY_PCT 20        /* the footer shows the battery below this, whatever it shows */
+#define PACE_SAVE_EVERY 10        /* learnt pages between two saves of the pace to NVS */
+#define MAX_MARKS 64              /* chapter ticks on the progress bar footer */
 
 enum { A_RETRY = 1, A_BACK };
 
@@ -49,6 +60,11 @@ static struct {
     int turns;          /* since open */
     bool pull_pending;
     bool damage_told;   /* a chapter with text failed to load: said once, cache marked */
+    int64_t shown_ms;   /* when this page came on screen by a turn forward; 0: not a reading */
+    rd_pace_t pace;
+    int pace_new;       /* pages learnt since the pace was last saved */
+    double marks[MAX_MARKS]; /* where the top-level chapters start (0..1), for the bar footer */
+    int nmarks;
 } R;
 
 static const rd_page_geom_t GEOM = {.width = W, .height = H, .footer_height = FOOTER_H};
@@ -127,6 +143,7 @@ static bool load_chapter(int spine)
 /* Go to a position: its chapter (or the next one with pages) and the page holding it. */
 static bool go_to(rd_pos_t pos)
 {
+    R.shown_ms = 0; /* a jump: the next page isn't timed */
     if (pos.spine < 0) {
         pos.spine = 0;
     }
@@ -200,6 +217,28 @@ static void push_now(void)
     }
 }
 
+/* The top-level chapters' starts as fractions of the book, for the bar footer's ticks. */
+static void chapter_marks(void)
+{
+    const rd_toc_entry_t *toc = NULL;
+    const int n = rd_book_toc(R.book, &toc);
+    R.nmarks = 0;
+    for (int i = 0; i < n && R.nmarks < MAX_MARKS; i++) {
+        if (toc[i].level == 0) {
+            const rd_pos_t p = {.spine = toc[i].spine_index, .block = toc[i].block, .offset = 0};
+            R.marks[R.nmarks++] = rd_book_progress_of(R.book, &p);
+        }
+    }
+}
+
+static void save_pace(void)
+{
+    if (R.pace_new > 0) {
+        rd_settings_set_int("pace", rd_pace_pack(&R.pace));
+        R.pace_new = 0;
+    }
+}
+
 static void finish_open(void)
 {
     R.book = rd_book_open(R.cache);
@@ -224,6 +263,10 @@ static void finish_open(void)
     R.opened_ms = mono_ms();
     R.pushed_ms = R.opened_ms;
     R.turns = 0;
+    R.shown_ms = 0;
+    rd_pace_unpack(rd_settings_get_int("pace", 0), &R.pace);
+    R.pace_new = 0;
+    chapter_marks();
     /* Pull: another device may be further on. Wi-Fi gets 5 s; offline reading starts at once. */
     if (rd_app()->signed_in) {
         rd_job_t j = {.kind = RD_JOB_PULL, .wifi_ms = 5000};
@@ -352,6 +395,7 @@ void ui_reader_close(void)
     if (R.converting) {
         rd_net_cancel_item(R.id); /* this book's conversion, not another book's download */
     }
+    save_pace();
     close_book_internals();
     rd_app_book_close(); /* saves progress.json */
     const bool dirty_push = rd_app()->signed_in;
@@ -371,6 +415,8 @@ void ui_reader_close(void)
 }
 
 /* ---- drawing ---- */
+
+static void draw_page(void);
 
 static void rd_draw(void)
 {
@@ -397,21 +443,76 @@ static void rd_draw(void)
         }
         return;
     }
-    const rd_pos_t pos = cur_pos();
-    char footer[220];
-    const int pct = (int)(rd_book_progress_of(R.book, &pos) * 100);
-    if (R.chapter[0]) {
-        /* a long chapter title is cut; the percent always shows */
-        snprintf(footer, sizeof(footer), "%.100s \xc2\xb7 %d%%", R.chapter, pct);
-    } else {
-        snprintf(footer, sizeof(footer), "%d%%", pct);
+    draw_page();
+}
+
+/* Text bytes of the current page (to the next page's start, or the chapter's end). */
+static uint32_t page_bytes(void)
+{
+    const rd_pos_t from = cur_pos();
+    const uint32_t a = rd_layout_text_offset(R.book, &from);
+    uint32_t b = rd_book_spine_size(R.book, R.spine);
+    if (R.page + 1 < R.pages.npages) {
+        b = rd_layout_text_offset(R.book, &R.pages.starts[R.page + 1]);
     }
-    if (rd_layout_render(R.book, &R.pages, R.spine, R.page, &rd_app()->layout, &GEOM, rd_epd_fb(),
-                         footer) != 0) {
+    return b > a ? b - a : 0;
+}
+
+/* The page and its footer: "chapter\tright" for rd_layout, or the bar drawn after the page. */
+static void draw_page(void)
+{
+    const rd_app_state_t *a = rd_app();
+    const rd_pos_t pos = cur_pos();
+    const double progress = rd_book_progress_of(R.book, &pos);
+    bool charging = false;
+    const int batt = ui_battery_percent(&charging);
+    char low[24] = "";
+    if (batt >= 0 && batt < LOW_BATTERY_PCT && !charging) {
+        snprintf(low, sizeof(low), "Battery %d%%", batt);
+    }
+    char right[64] = "";
+    switch (a->prefs.footer) {
+    case RD_FOOTER_PAGES:
+        snprintf(right, sizeof(right), "Page %d of %d", R.page + 1, R.pages.npages);
+        break;
+    case RD_FOOTER_TIME: {
+        const uint32_t at = rd_layout_text_offset(R.book, &pos), size = rd_book_spine_size(R.book, R.spine);
+        const uint32_t words = (size > at ? size - at : 0) / RD_PACE_BYTES_PER_WORD;
+        char t[32];
+        rd_pace_format(rd_pace_seconds(&R.pace, words), t, sizeof(t));
+        snprintf(right, sizeof(right), "%s in chapter", t);
+        break;
+    }
+    case RD_FOOTER_CHAPTER:
+        snprintf(right, sizeof(right), "%d%%", (int)(progress * 100));
+        break;
+    default:
+        break;
+    }
+    if (low[0]) {
+        const size_t n = strlen(right);
+        snprintf(right + n, sizeof(right) - n, "%s%s", n ? " \xc2\xb7 " : "", low);
+    }
+    char footer[240];
+    const char *ft = NULL;
+    if (a->prefs.footer == RD_FOOTER_CHAPTER || a->prefs.footer == RD_FOOTER_PAGES ||
+        a->prefs.footer == RD_FOOTER_TIME) {
+        /* the chapter's title on the left, cut with an ellipsis; the right part always shows */
+        snprintf(footer, sizeof(footer), "%.150s\t%s", R.chapter, right);
+        ft = footer;
+    } else if (right[0]) {
+        snprintf(footer, sizeof(footer), "\t%s", right);
+        ft = a->prefs.footer == RD_FOOTER_BAR ? NULL : footer;
+    }
+    if (rd_layout_render(R.book, &R.pages, R.spine, R.page, &a->layout, &GEOM, rd_epd_fb(), ft) != 0) {
         /* the page table loaded but the chapter's text didn't (a damaged chapter file) */
         gfx_wrap(TEXT, MARGIN, 100, W - 2 * MARGIN,
                  "This page can't be drawn. Close the book and open it again to repair it.", GFX_INK, 0, 3);
         chapter_damaged(R.spine, false);
+        return;
+    }
+    if (a->prefs.footer == RD_FOOTER_BAR) {
+        rd_layout_footer_bar(&a->layout, &GEOM, rd_epd_fb(), progress, R.marks, R.nmarks, low[0] ? low : NULL);
     }
 }
 
@@ -425,11 +526,27 @@ static void end_of_book(int choice, void *ctx)
     }
 }
 
+/* The page on screen is left by a turn forward: learn from how long it was read. */
+static void learn_pace(void)
+{
+    const int64_t now = mono_ms();
+    if (R.shown_ms > 0 &&
+        rd_pace_page(&R.pace, page_bytes() / RD_PACE_BYTES_PER_WORD, (uint32_t)(now - R.shown_ms)) &&
+        ++R.pace_new >= PACE_SAVE_EVERY) {
+        save_pace();
+    }
+}
+
 static void turn(int dir)
 {
     if (!R.ready) {
         return;
     }
+    if (dir > 0) {
+        learn_pace();
+    }
+    /* only a page reached by a turn forward is timed (back means re-reading) */
+    R.shown_ms = dir > 0 ? mono_ms() : 0;
     if (dir > 0) {
         if (R.page + 1 < R.pages.npages) {
             R.page++;
@@ -469,6 +586,12 @@ static void turn(int dir)
     ui_invalidate_page();
 }
 
+static void open_menu(void)
+{
+    R.shown_ms = 0; /* time in the menu isn't reading time */
+    ui_reader_menu_open();
+}
+
 static bool rd_gesture(gesture_kind_t k, int x, int y)
 {
     if (!R.ready) {
@@ -477,7 +600,7 @@ static bool rd_gesture(gesture_kind_t k, int x, int y)
     switch (k) {
     case GESTURE_TAP:
         if (y < TOP_STRIP || (x > W / 3 && x < W * 2 / 3 && y > H / 3 && y < H * 2 / 3)) {
-            ui_reader_menu_open();
+            open_menu();
         } else if (x >= W / 3) {
             turn(1);
         } else {
@@ -486,7 +609,7 @@ static bool rd_gesture(gesture_kind_t k, int x, int y)
         return true;
     case GESTURE_LONG:
     case GESTURE_SWIPE_DOWN:
-        ui_reader_menu_open();
+        open_menu();
         return true;
     case GESTURE_SWIPE_LEFT:
     case GESTURE_SWIPE_UP:
