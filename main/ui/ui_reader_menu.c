@@ -366,7 +366,7 @@ static void draw_preview(void)
 static void text_draw(void)
 {
     edit_begin();
-    ui_header("Text and font", "The sample below shows your choice");
+    ui_header("Text and font", "Sample below");
     int y = TOP + 4;
     for (int r = 0; r < S_TEXT_ROWS; r++) {
         setting_row(r, y, SET_ROW);

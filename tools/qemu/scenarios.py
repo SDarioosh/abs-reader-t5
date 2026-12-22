@@ -111,6 +111,7 @@ class Scenarios(walk.Walk):
         walk.sh("sh", os.path.join(walk.ROOT, "tools/abs_live_server.sh"), "up")
         self.token = walk.api("POST", "/login", body={"username": walk.ABS_USER,
                                                       "password": walk.ABS_PASSWORD})["user"]["accessToken"]
+        self.api_key = walk.make_api_key(self.token)  # used by sc_setup's re-sign-in
         lib = next(x for x in walk.api("GET", "/api/libraries", self.token)["libraries"]
                    if x["name"] == "Books")
         self.lib = lib["id"]

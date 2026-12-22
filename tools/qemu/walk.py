@@ -49,7 +49,7 @@ ROW2 = (270, 297)            # library: second row (default sort by title: Lante
 BOTTOM = (270, 913)          # detail: Download; settings and Go to: Done
 OPEN = (139, 913)            # detail of a downloaded book
 NEXT, MENU = (450, 500), (270, 480)
-MENU_TEXT, MENU_SYNC = (270, 320), (270, 400)
+MENU_TEXT, MENU_SYNC = (270, 320), (270, 486)   # rows 84 px from y 108; Light sits between
 JUMP = (155, 552)            # "Jump" in the "further on elsewhere" dialog
 # Text and font: rows 60 px from y 108; toggles at x 480, "-" at 420, "+" at 492
 TEXT_TAPS = [(480, 138), (492, 198), (420, 258), (492, 318), (480, 378), (470, 438), (480, 498), (440, 558)]
