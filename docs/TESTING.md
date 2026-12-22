@@ -76,6 +76,7 @@ and an `<svg>`-wrapped cover, `../../Images` paths, a picture used twice, and th
 | `book_layout` | every byte on exactly one page in order, for eight settings sets (with and without hyphenation); a settings change keeps the page's block; cached page tables reload identically and a damaged one is rebuilt; crafted chapters at many page heights: no orphan or widow line, a heading never ends a page, no blank paragraph at a page top, hyphen minimums (2 and 3 letters) and at most 2 in a row, no dictionary hyphens in all-caps words, digits or URLs, none in a French book; writes the Text and font sample and the progress bar footer to PNGs; pictures fit the column and page, a too-tall one starts a page, a lone plate is centred; timings |
 | `book_hyph` | Liang hyphenation of known English words, capitals, minimum lengths, long words, the language check; speed |
 | `book_pace` | reading speed learning, flips and long pauses ignored, outliers, NVS packing, the "time left" wording |
+| `book_bookinfo` | the Continue reading panel's and sleep screen's details: the contents entry of a position (by block), words left after a progress, "47% read · 5 h 10 min left" (rounded down, never 100 % early), a position from another device (no locator), no cache |
 | `book_render` | renders pages for each family and size, and every page of `images.epub` at two margins, to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
 
 Look at the PNGs after changing the layout or fonts: descenders, margins, justification,
@@ -106,7 +107,8 @@ host decoder (libjpeg, `test/host/rd_jpeg_libjpeg.c`) and test JPEGs generated i
 | render | output size and aspect, every pixel on the 16 levels, tone stretch |
 | file format | `.rdc` header, nibble order, odd widths, round trip, damaged files rejected |
 | make | JPEG file to `.rdc` for each kind |
-| sleep screen | `gfx_image4` nibble order; renders the sleep screen (light, dark, square, tall cover, and the text fallback) to PNGs in `build-host/cover/render` and checks bars, the strip and centring |
+| half size | `rd_cover_half`: 2 x 2 means rounded, odd widths and heights, the padding nibble, a 200 x 300 cover to 100 x 150 |
+| sleep screen | `gfx_image4` nibble order; renders the sleep screen (light and dark covers with and without the book's details, a square cover with a long title on three lines and the progress bar, a tall cover, and the text fallback with and without details) to PNGs in `build-host/cover/render` and checks bars, the title above, the details and hint below, the bar and centring; the progress line's wording |
 
 `cover_png` (needs libpng's dev headers) checks the PNG decoder (`main/cover/rd_png.c`)
 against libpng: 54 PNGs written by libpng with every filter, in each colour type, bit depth,
@@ -156,7 +158,8 @@ python3 tools/qemu/walk.py --out /tmp/walk   # build, flash, ABS server, walk, t
 books (one PNG-sourced cover, so the built-in fallback JPEG decoder runs; two JPEG covers
 for the ROM decoder), builds and boots the emulator, drives it over its serial console and
 saves every screen as a PNG made from the firmware's own framebuffer, `01-boot.png` to
-`15-woken-same-page.png`. It checks the pushed position on the server, moves it there with
+`17-continued-same-page.png` (after the wake it goes back to the library, `16-library-continue.png`,
+and opens the book again from the Continue reading panel). It checks the pushed position on the server, moves it there with
 `PATCH /api/me/progress` and checks that the device offers the jump. It exits non-zero if a
 step fails and removes both containers and the server's data at the end (`--keep` leaves
 them running). The steps by hand:
@@ -220,6 +223,7 @@ the tasks' stack high-water marks) for the leak check.
 | `sort_spam` | Sort tapped twice while the first list is still loading (slow server): the list ends in the order the label says |
 | `search` | Search typed on the keyboard: "filler" lists many (a second page, one opened and Back to the results), nonsense lists none, the server down shows a message and Retry finds the book once it is back |
 | `card_sort` | On this reader: four Sort presses go round Recent, title, author, newest and back, with no list request to the server |
+| `card_grid` | On this reader as a grid of covers: the button left of Sort switches to the grid and back, a cell opens its book's screen |
 | `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
 | `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
 | `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |

@@ -79,6 +79,16 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   need; starting from sleep skips a battery-gauge check that only matters after power-on.
 - Console: `power` shows what keeps the chip awake, the button and touch interrupts, and the
   last refresh times.
+- **Continue reading** at the top of the library (both tabs, first page): the book you are
+  reading with its cover, title, author, chapter, "47% read", the time left in the book at
+  your own reading speed and a progress bar. One tap opens it at your place. It replaces the
+  Continue button at the bottom.
+- The sleep screen shows the book's title above the cover and "47% read · chapter" with the
+  battery under it (and a progress bar when there is room); the text sleep screen shows the
+  same.
+- *On this reader* can show your books as a **grid of covers**, nine to a page, with the title
+  and how much is read under each: the button left of Sort switches between grid and list,
+  and the reader remembers which.
 
 ## 0.2.1 (2026-12-18)
 
