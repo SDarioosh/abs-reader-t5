@@ -54,6 +54,13 @@ char *rd_progress_to_json(const rd_progress_t *p); /* malloc'd */
 /* File I/O on the device's filesystem (fopen; works on the host too). */
 int rd_progress_load(const char *path, rd_progress_t *out); /* missing file -> exists=false, 0 */
 int rd_progress_save(const char *path, const rd_progress_t *p); /* write tmp + rename */
+/* When the book was last read, on any device: the time of the position the record holds
+ * (server clock, Unix ms). A page turn here sets it, and so does a newer position taken from
+ * the server. 0 when there is no record. */
+int64_t rd_progress_last_read(const rd_progress_t *p);
+/* The Downloaded tab's "Recent" order (qsort style): the larger time first; equal times (two
+ * books never opened) by title, case-insensitively, so the order is stable. */
+int rd_progress_cmp_recent(int64_t a_at, const char *a_title, int64_t b_at, const char *b_title);
 
 /* ---- merge rules (ProgressMerge) ------------------------------------------------------ */
 

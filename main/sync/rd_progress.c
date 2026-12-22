@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "cJSON.h"
@@ -148,4 +149,15 @@ int rd_progress_save(const char *path, const rd_progress_t *p)
         if (rename(tmp, path) != 0) return -1;
     }
     return 0;
+}
+
+int64_t rd_progress_last_read(const rd_progress_t *p)
+{
+    return p && p->exists && p->local_updated_at > 0 ? p->local_updated_at : 0;
+}
+
+int rd_progress_cmp_recent(int64_t a_at, const char *a_title, int64_t b_at, const char *b_title)
+{
+    if (a_at != b_at) return a_at > b_at ? -1 : 1;
+    return strcasecmp(a_title ? a_title : "", b_title ? b_title : "");
 }

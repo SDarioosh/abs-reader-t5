@@ -123,8 +123,11 @@ typedef enum { ABS_SORT_TITLE, ABS_SORT_AUTHOR, ABS_SORT_ADDED } abs_sort_t;
 int abs_library_items(abs_client_t *c, const char *library_id, int page, int limit, abs_sort_t sort,
                       bool desc, abs_item_t *out, int max, int *total);
 
-/* GET /api/libraries/:id/search?q&limit (books only). Returns count or error. */
-int abs_search(abs_client_t *c, const char *library_id, const char *query, abs_item_t *out, int max);
+/* GET /api/libraries/:id/search?q&limit (books only). Only books that have an ebook are kept
+ * (an audiobook without one can't be read here); limit is what the server is asked for, at
+ * most max are returned. Returns count or error. */
+int abs_search(abs_client_t *c, const char *library_id, const char *query, int limit, abs_item_t *out,
+               int max);
 
 /* GET /api/items/:id?expanded=1 : title, author, ebook format/size. */
 abs_err_t abs_item(abs_client_t *c, const char *item_id, abs_item_t *out);

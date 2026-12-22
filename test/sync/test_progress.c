@@ -102,12 +102,50 @@ static void file_save_and_load(void)
     CHECK_EQ_INT(rd_progress_save(bad, &p), -1);
 }
 
+/* The Downloaded tab's Recent order: last read first, never-opened books by title. */
+typedef struct {
+    const char *title;
+    int64_t at;
+} recent_t;
+
+static int cmp_recent(const void *a, const void *b)
+{
+    const recent_t *x = a, *y = b;
+    return rd_progress_cmp_recent(x->at, x->title, y->at, y->title);
+}
+
+static void recent_order(void)
+{
+    rd_progress_t p = sample();
+    CHECK_EQ_INT(rd_progress_last_read(&p), 1797529768792LL);
+    p.exists = false;
+    CHECK_EQ_INT(rd_progress_last_read(&p), 0); /* no progress.json yet */
+    CHECK_EQ_INT(rd_progress_last_read(NULL), 0);
+    p.exists = true;
+    p.local_updated_at = -5; /* a damaged file */
+    CHECK_EQ_INT(rd_progress_last_read(&p), 0);
+
+    recent_t books[] = {
+        {"zebra", 0}, {"Middle", 1797529700000LL}, {"apple", 0}, {"Newest", 1797529768792LL},
+        {"Banana", 0}, {"Old", 1600000000000LL},
+    };
+    qsort(books, sizeof(books) / sizeof(books[0]), sizeof(books[0]), cmp_recent);
+    CHECK_EQ_STR(books[0].title, "Newest");
+    CHECK_EQ_STR(books[1].title, "Middle");
+    CHECK_EQ_STR(books[2].title, "Old");
+    CHECK_EQ_STR(books[3].title, "apple");
+    CHECK_EQ_STR(books[4].title, "Banana");
+    CHECK_EQ_STR(books[5].title, "zebra");
+    CHECK_EQ_INT(rd_progress_cmp_recent(5, NULL, 5, NULL), 0);
+}
+
 int main(void)
 {
     snprintf(dir, sizeof(dir), "/tmp/rd_progress_XXXXXX");
     if (!mkdtemp(dir)) return 2;
     RUN(json_round_trip);
     RUN(file_save_and_load);
+    RUN(recent_order);
     rmdir(dir);
     CHECK_DONE();
 }
