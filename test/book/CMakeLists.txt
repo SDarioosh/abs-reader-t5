@@ -42,10 +42,11 @@ add_library(rd_book_core STATIC
     ${FW}/book/rd_book.c
     ${FW}/book/rd_cfi.c
     ${FW}/book/rd_layout.c
+    ${FW}/book/rd_images.c
     ${FW}/fonts/reader_fonts.c
 )
 target_include_directories(rd_book_core PUBLIC ${FW}/book ${FW}/fonts)
-target_link_libraries(rd_book_core PUBLIC rd_miniz rd_epdiy_host m)
+target_link_libraries(rd_book_core PUBLIC rd_cover_core rd_miniz rd_epdiy_host m)
 # The generated font tables are large; their translation unit doesn't need sanitizers.
 set_source_files_properties(${FW}/fonts/reader_fonts.c PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all;-O1")
 

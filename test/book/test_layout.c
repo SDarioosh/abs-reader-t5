@@ -1,6 +1,7 @@
 /* Pagination invariants: every byte of text is on exactly one page, in order; page starts are
  * line starts; a position keeps its place across settings changes; page tables reload from
- * the cache unchanged; pages stay inside the text area. Also times the layout. */
+ * the cache unchanged; pages stay inside the text area; pictures are placed whole, fitted
+ * and centred. Also times the layout and drawing a page with a picture. */
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -263,6 +264,148 @@ static void test_timing(const char *dir)
     rd_book_close(b);
 }
 
+/* ---- pictures (images.epub) ------------------------------------------------------------------ */
+
+typedef struct {
+    int block, y; /* the block looked for, and its line's top (-1: not on the page) */
+} find_line_t;
+
+static void on_find(int block, uint32_t start, uint32_t end, uint32_t next, int y, void *arg)
+{
+    (void)start;
+    (void)end;
+    (void)next;
+    find_line_t *f = arg;
+    if (block == f->block) {
+        f->y = y;
+    }
+}
+
+static int block_with(const rd_block_t *bl, int n, const char *text)
+{
+    for (int i = 0; i < n; i++) {
+        if (strcmp(bl[i].text, text) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Ink (< 200) bounding box of rows [y0, y1) of the framebuffer; false if there is none. */
+static bool ink_box(const uint8_t *fb, int y0, int y1, int *x0, int *x1, int *top, int *bottom)
+{
+    *x0 = HOST_FB_W;
+    *x1 = -1;
+    *top = -1;
+    *bottom = -1;
+    for (int y = y0; y < y1; y++) {
+        for (int x = 0; x < HOST_FB_W; x++) {
+            if (fb[y * HOST_FB_W + x] < 200) {
+                *x0 = x < *x0 ? x : *x0;
+                *x1 = x > *x1 ? x : *x1;
+                *top = *top < 0 ? y : *top;
+                *bottom = y;
+            }
+        }
+    }
+    return *x1 >= 0;
+}
+
+static void test_pictures(rd_book_t *b)
+{
+    static uint8_t fb[HOST_FB_W * HOST_FB_H];
+    rd_page_geom_t g = t_geom();
+    rd_layout_settings_t s;
+    rd_layout_settings_default(&s);
+    const rd_block_t *bl;
+    rd_chapter_pages_t pages;
+
+    /* a strip taller than the page: fitted to the text area's height, alone on its page */
+    int n = rd_book_load_chapter(b, 3, &bl);
+    const int strip = block_with(bl, n, "[image: A very tall strip]");
+    CHECK(strip > 0);
+    CHECK_EQ_INT(rd_layout_chapter(b, NULL, 3, &s, &g, &pages), 0);
+    int p = rd_layout_page_of(&pages, &(rd_pos_t){3, strip, 0});
+    CHECK(pages.starts[p].block == strip && pages.starts[p].offset == 0);
+    CHECK(p + 1 < pages.npages && pages.starts[p + 1].block == strip + 1);
+    memset(fb, 255, sizeof(fb));
+    CHECK_EQ_INT(rd_layout_render(b, &pages, 3, p, &s, &g, fb, NULL), 0);
+    int x0, x1, top, bottom;
+    CHECK(ink_box(fb, 0, HOST_FB_H, &x0, &x1, &top, &bottom));
+    const int text_h = g.height - g.footer_height - 32; /* medium margins */
+    CHECK_EQ_INT(top, 32);
+    CHECK(bottom - top + 1 >= text_h - 2 && bottom < g.height - g.footer_height);
+    CHECK(abs((x0 + x1) / 2 - g.width / 2) <= 1); /* centred */
+    rd_layout_pages_free(&pages);
+
+    /* a chapter that is one picture: centred on its page */
+    CHECK_EQ_INT(rd_layout_chapter(b, NULL, 2, &s, &g, &pages), 0);
+    CHECK_EQ_INT(pages.npages, 1);
+    memset(fb, 255, sizeof(fb));
+    CHECK_EQ_INT(rd_layout_render(b, &pages, 2, 0, &s, &g, fb, NULL), 0);
+    CHECK(ink_box(fb, 0, HOST_FB_H, &x0, &x1, &top, &bottom));
+    CHECK(abs((top - 32) - (g.height - g.footer_height - 1 - bottom)) <= 2);
+    CHECK(abs((x0 + x1) / 2 - g.width / 2) <= 1);
+    rd_layout_pages_free(&pages);
+
+    /* wide margins: the photo (stored 508 wide) is drawn at the 428 px column, aspect kept */
+    s.margin = 2;
+    n = rd_book_load_chapter(b, 1, &bl);
+    const int photo = block_with(bl, n, "[image: Harbour at dusk]");
+    CHECK(photo > 0);
+    CHECK_EQ_INT(rd_layout_chapter(b, NULL, 1, &s, &g, &pages), 0);
+    p = rd_layout_page_of(&pages, &(rd_pos_t){1, photo, 0});
+    memset(fb, 255, sizeof(fb));
+    find_line_t f = {photo, -1};
+    CHECK_EQ_INT(rd_layout_walk(b, &pages, 1, p, &s, &g, fb, NULL, on_find, &f), 0);
+    CHECK(f.y >= 0);
+    const int h = 381 * 428 / 508;
+    if (f.y >= 0 && ink_box(fb, f.y, f.y + h, &x0, &x1, &top, &bottom)) {
+        CHECK(x0 >= 56 && x1 < 540 - 56 && x1 - x0 + 1 >= 420);
+        CHECK(top >= f.y && top <= f.y + 3);
+    }
+    rd_layout_pages_free(&pages);
+}
+
+static void test_picture_timing(const char *dir)
+{
+    static uint8_t fb[HOST_FB_W * HOST_FB_H];
+    rd_page_geom_t g = t_geom();
+    rd_layout_settings_t s;
+    rd_layout_settings_default(&s);
+    rd_layout_settings_t wide = s;
+    wide.margin = 2;
+    rd_book_t *b = rd_book_open(dir);
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    const rd_block_t *bl;
+    int n = rd_book_load_chapter(b, 1, &bl);
+    const int photo = block_with(bl, n, "[image: Harbour at dusk]");
+    rd_chapter_pages_t pages, pw;
+    CHECK_EQ_INT(rd_layout_chapter(b, NULL, 1, &s, &g, &pages), 0);
+    CHECK_EQ_INT(rd_layout_chapter(b, NULL, 1, &wide, &g, &pw), 0);
+    const int p = rd_layout_page_of(&pages, &(rd_pos_t){1, photo, 0});
+    const int q = rd_layout_page_of(&pw, &(rd_pos_t){1, photo, 0});
+    memset(fb, 255, sizeof(fb));
+    double t0 = t_now();
+    rd_layout_render(b, &pages, 1, p, &s, &g, fb, "Pictures\t10%");
+    double t1 = t_now();
+    memset(fb, 255, sizeof(fb));
+    rd_layout_render(b, &pages, 1, p, &s, &g, fb, "Pictures\t10%");
+    double t2 = t_now();
+    memset(fb, 255, sizeof(fb));
+    rd_layout_render(b, &pw, 1, q, &wide, &g, fb, "Pictures\t10%");
+    double t3 = t_now();
+    printf("page with a 508 x 381 picture: %.1f ms reading it from the cache dir, %.1f ms from memory, "
+           "%.1f ms scaled to 428 px (host, ASan build)\n",
+           (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000);
+    rd_layout_pages_free(&pages);
+    rd_layout_pages_free(&pw);
+    rd_book_close(b);
+}
+
 static void test_fonts(void)
 {
     for (int f = 0; f < 2; f++) {
@@ -307,6 +450,16 @@ int main(int argc, char **argv)
         rd_book_close(b2);
         test_cache(dir);
         test_timing(dir);
+    }
+    char dir3[512];
+    rd_book_t *b3 = t_open("images.epub", dir3, sizeof(dir3));
+    CHECK(b3 != NULL);
+    if (b3) {
+        test_invariants(b3, "images");
+        test_render_bounds(b3);
+        test_pictures(b3);
+        rd_book_close(b3);
+        test_picture_timing(dir3);
     }
     T_DONE();
 }

@@ -76,7 +76,27 @@ int main(int argc, char **argv)
     s.line_spacing = 175;
     s.family = RD_FONT_SANS;
     render(b, dir, "sans-loose", &s, 1, 2);
-    printf("pages written to %s\n", dir);
     rd_book_close(b);
+
+    /* every page of the picture book, at medium and wide margins */
+    b = t_open("images.epub", cache, sizeof(cache));
+    CHECK(b != NULL);
+    for (int m = 1; b && m <= 2; m += 1) {
+        rd_layout_settings_default(&s);
+        s.margin = (uint8_t)m;
+        rd_page_geom_t g = t_geom();
+        for (int spine = 0; spine < rd_book_spine_count(b); spine++) {
+            rd_chapter_pages_t pages;
+            CHECK_EQ_INT(rd_layout_chapter(b, NULL, spine, &s, &g, &pages), 0);
+            for (int p = 0; p < pages.npages; p++) {
+                char tag[64];
+                snprintf(tag, sizeof(tag), "pictures-margin%d", m);
+                render(b, dir, tag, &s, spine, p);
+            }
+            rd_layout_pages_free(&pages);
+        }
+    }
+    rd_book_close(b);
+    printf("pages written to %s\n", dir);
     T_DONE();
 }

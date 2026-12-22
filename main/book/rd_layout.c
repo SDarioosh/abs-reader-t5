@@ -16,7 +16,7 @@
 #include "rd_layout.h"
 #include "rd_layout_internal.h"
 
-#define LAYOUT_VERSION 1
+#define LAYOUT_VERSION 2 /* 2: pictures */
 #define PG_MAGIC "RDPG"
 
 /* ---- glyph advances ------------------------------------------------------------------------- */
@@ -213,6 +213,8 @@ typedef struct {
     int hang;            /* extra x for the other lines (list items) */
     int before, after;   /* vertical space */
     bool justify, center, pre;
+    bool unit;           /* one "line" for the whole block: a picture */
+    int img_w, img_h;    /* a picture's drawn size (lh is its height) */
     const fmet_t *fm[16];
 } bstyle_t;
 
@@ -252,6 +254,23 @@ static int marker_width(bstyle_t *bs, const rd_block_t *b)
         }
     }
     return 0;
+}
+
+/* A picture is one line as tall as itself: fitted into its column and the text area (never
+ * enlarged), so it fits on an empty page; one that doesn't fit below the text before it starts
+ * the next page. A spacer pixel takes no room. */
+static void picture_style(const lctx_t *c, const rd_block_t *b, bstyle_t *bs)
+{
+    bs->unit = true;
+    bs->center = true;
+    bs->justify = false;
+    if (b->image == RD_IMG_HIDDEN) {
+        bs->lh = 1;
+        bs->before = bs->after = 0;
+        return;
+    }
+    rd_image_fit(b->img_w, b->img_h, bs->width, c->height, &bs->img_w, &bs->img_h);
+    bs->lh = bs->img_h;
 }
 
 static void block_style(const lctx_t *c, const rd_block_t *b, bstyle_t *bs)
@@ -311,6 +330,9 @@ static void block_style(const lctx_t *c, const rd_block_t *b, bstyle_t *bs)
     } else {
         /* PRE, HR, IMAGE */
         bs->before = bs->after = c->lh / 3;
+    }
+    if (k == RD_BLK_IMAGE && b->image != RD_IMG_NONE) {
+        picture_style(c, b, bs);
     }
 }
 
@@ -445,6 +467,16 @@ static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, line_t
     ln->last = true;
 }
 
+/* The next line of a block: a rule and a picture are one line covering the whole block. */
+static void block_line(bstyle_t *bs, const rd_block_t *b, uint32_t off, line_t *ln)
+{
+    if (b->kind == RD_BLK_HR || bs->unit) {
+        *ln = (line_t){0, b->text_len, b->text_len, 0, 0, false, true};
+        return;
+    }
+    break_line(bs, b, off, ln);
+}
+
 /* ---- pagination ------------------------------------------------------------------------------- */
 
 typedef struct {
@@ -487,11 +519,7 @@ static int paginate(const lctx_t *c, const rd_chapter_t *ch, starts_t *out)
         bool first = true;
         for (;;) {
             line_t ln;
-            if (b->kind == RD_BLK_HR) {
-                ln = (line_t){0, 0, 0, 0, 0, false, true};
-            } else {
-                break_line(&bs, b, off, &ln);
-            }
+            block_line(&bs, b, off, &ln);
             int gap = (first && !top) ? (prev_after > bs.before ? prev_after : bs.before) : 0;
             if (!top && y + gap + bs.lh > H) {
                 if (first && !is_heading(b->kind) && head_first >= 0 && !head_at_top) {
@@ -828,6 +856,24 @@ static void draw_footer(draw_t *d, const lctx_t *c, const char *footer)
     draw_text(d, f, buf, left, base);
 }
 
+/* A picture at line top ly; a chapter that is only a picture has it centred on the page. */
+static void draw_picture(rd_book_t *b, const lctx_t *c, const bstyle_t *bs, const rd_block_t *blk, bool alone,
+                         int ly, uint8_t *fb)
+{
+    if (blk->image < 0) {
+        return; /* a spacer */
+    }
+    const int x = bs->x0 + (bs->width - bs->img_w) / 2;
+    const int y = alone ? c->top + (c->height - bs->img_h) / 2 : ly;
+    const struct rd_cover_img *img = rd_book_image(b, blk->image);
+    if (!img) {
+        /* the picture's file is gone from the card: a light frame in its place */
+        epd_draw_rect((EpdRect){x, y, bs->img_w, bs->img_h}, 0xC0, fb);
+        return;
+    }
+    rd_image_draw(img, x, y, bs->img_w, bs->img_h, fb);
+}
+
 int rd_layout_walk(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int page,
                    const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb, const char *footer,
                    rd_line_cb cb, void *arg)
@@ -861,11 +907,7 @@ int rd_layout_walk(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int
                 goto footer; /* the next page starts here */
             }
             line_t ln;
-            if (blk->kind == RD_BLK_HR) {
-                ln = (line_t){0, 0, 0, 0, 0, false, true};
-            } else {
-                break_line(&bs, blk, off, &ln);
-            }
+            block_line(&bs, blk, off, &ln);
             int gap = (first && !top) ? (prev_after > bs.before ? prev_after : bs.before) : 0;
             if (!top && y + gap + bs.lh > c.height) {
                 rc = -2; /* can't happen with a matching page table; never draw past it */
@@ -881,6 +923,8 @@ int rd_layout_walk(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int
             } else if (blk->kind == RD_BLK_HR) {
                 int w = bs.width / 3;
                 epd_draw_hline(bs.x0 + (bs.width - w) / 2, ly + bs.lh / 2, w, 0x40, fb);
+            } else if (bs.unit) {
+                draw_picture(b, &c, &bs, blk, ch->nblocks == 1, ly, fb);
             } else {
                 int indent = off == 0 ? bs.first_indent : bs.hang;
                 int avail = bs.width - indent;

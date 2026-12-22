@@ -39,6 +39,12 @@ typedef struct {
 } toc_t;
 
 typedef struct {
+    char *path;         /* resolved path in the zip */
+    int32_t image;      /* id, RD_IMG_NONE (couldn't decode) or RD_IMG_HIDDEN */
+    uint16_t w, h;
+} pic_t;
+
+typedef struct {
     rd_zip_t zip;
     char opf_path[256];
     char title[256], author[256];
@@ -56,6 +62,10 @@ typedef struct {
     int cur_spine;
     int nbad;            /* chapters that couldn't be read (corrupt, too big): left empty */
     char bad_err[96];    /* the first such chapter's reason */
+    pic_t *pics;         /* every picture address seen, once (the same one in two chapters is
+                          * decoded once) */
+    int npics, cap_pics;
+    int next_pic;        /* the next picture id */
 } conv_t;
 
 /* Everything the converter keeps for the whole book (item/spine/TOC tables and their strings,
@@ -555,6 +565,7 @@ static void clear_cache_dir(const char *dir)
         const char *n = de->d_name;
         size_t l = strlen(n);
         bool ours = (strncmp(n, "ch", 2) == 0 && l > 4 && strcmp(n + l - 4, ".blk") == 0) ||
+                    (strncmp(n, "img", 3) == 0 && l > 4 && strcmp(n + l - 4, ".rdc") == 0) ||
                     (strncmp(n, "pages-", 6) == 0) || (l > 4 && strcmp(n + l - 4, ".tmp") == 0);
         if (ours) {
             snprintf(path, sizeof(path), "%s/%s", dir, n);
@@ -568,6 +579,87 @@ static bool keep_converting(void *arg)
 {
     conv_t *c = arg;
     return !c->progress || c->progress(c->cur_spine, c->nspine, c->progress_arg);
+}
+
+/* ---- pictures --------------------------------------------------------------------------------- */
+
+/* A picture already seen in this book, or NULL. */
+static const pic_t *known_picture(const conv_t *c, const char *path)
+{
+    for (int i = 0; i < c->npics; i++) {
+        if (strcmp(c->pics[i].path, path) == 0) {
+            return &c->pics[i];
+        }
+    }
+    return NULL;
+}
+
+/* Decodes the picture at `path` (in the zip) into the cache and adds it to the table. Returns
+ * its entry, or NULL when the SD card couldn't take the file (errno kept) or memory ran out. */
+static const pic_t *picture(conv_t *c, const char *path, const char *cache_dir)
+{
+    if (!grow((void **)&c->pics, &c->cap_pics, c->npics + 1, sizeof(pic_t))) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    pic_t *p = &c->pics[c->npics];
+    memset(p, 0, sizeof(*p));
+    p->image = RD_IMG_NONE;
+    p->path = dupstr(path);
+    if (!p->path) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    c->npics++;
+    const int idx = rd_zip_find(&c->zip, path);
+    if (idx < 0) {
+        return p; /* missing from the EPUB: the alt text stays */
+    }
+    char file[300];
+    rd_image_path(file, sizeof(file), cache_dir, c->next_pic);
+    const int r = rd_image_make(&c->zip, idx, file, &p->w, &p->h);
+    if (r == 0) {
+        p->image = c->next_pic++;
+    } else if (r == 1) {
+        p->image = RD_IMG_HIDDEN;
+    } else if (r == -2) {
+        return NULL;
+    }
+    return p;
+}
+
+/* Decodes the pictures of a converted chapter (chapter_path: its path in the zip, for the
+ * relative addresses) and records their ids in the blocks. 0, -1 (SD card or memory), -2
+ * (cancelled). */
+static int convert_images(conv_t *c, const char *chapter_path, rd_chapter_build_t *ch, const char *cache_dir)
+{
+    for (uint32_t i = 0; i < ch->nblocks; i++) {
+        rd_blk_rec_t *r = &ch->blocks[i];
+        if (r->kind != RD_BLK_IMAGE || r->src_off == RD_NO_SRC) {
+            continue;
+        }
+        const char *src = ch->srcs + r->src_off;
+        if (strncmp(src, "data:", 5) == 0 || strstr(src, "://")) {
+            continue; /* inline data or a web address: not in the EPUB */
+        }
+        char path[512];
+        resolve(chapter_path, src, path, sizeof(path), NULL, 0);
+        const pic_t *p = known_picture(c, path);
+        if (!p) {
+            /* decoding takes a while (up to a second on the device): a chance to cancel */
+            if (!keep_converting(c)) {
+                return -2;
+            }
+            p = picture(c, path, cache_dir);
+        }
+        if (!p) {
+            return -1;
+        }
+        r->image = p->image;
+        r->img_w = p->w;
+        r->img_h = p->h;
+    }
+    return 0;
 }
 
 static int convert_spine(conv_t *c, int s, const char *cache_dir)
@@ -626,6 +718,20 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
         }
         for (int i = 0; i < nids; i++) {
             c->toc[toc_of[i]].block = id_blocks[i] < 0 ? 0 : id_blocks[i];
+        }
+        r = convert_images(c, c->items[sp->item].path, &ch, cache_dir);
+        if (r != 0) {
+            const int e = errno;
+            rd_chapter_build_free(&ch);
+            errno = e;
+            if (r == -2) {
+                rd_set_err(c->err, c->err_len, "cancelled");
+            } else if (errno == ENOMEM) {
+                rd_set_err(c->err, c->err_len, "out of memory");
+            } else {
+                write_err(c);
+            }
+            return -1;
         }
     }
     sp->nblocks = ch.nblocks;
@@ -729,6 +835,10 @@ static void conv_free(conv_t *c)
         free(c->toc[i].frag);
     }
     free(c->toc);
+    for (int i = 0; i < c->npics; i++) {
+        free(c->pics[i].path);
+    }
+    free(c->pics);
     free(c);
 }
 

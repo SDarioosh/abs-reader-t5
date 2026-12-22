@@ -103,7 +103,12 @@ typedef struct {
     uint32_t b_text, b_run, b_path;
     uint8_t b_kind, b_flags, b_depth;
     uint32_t b_prefix;  /* bytes of list prefix at the start (not "visible" text) */
+    uint32_t b_src;     /* image block: its src in the srcs pool, or RD_NO_SRC */
     bool last_space;
+    /* <svg> being skipped: its depth on the stack, and the first <image> href inside it
+     * (the usual wrapper for a cover or a full-page illustration) */
+    int svg_depth;
+    char svg_href[512];
     /* ids wanted by the TOC */
     const char *const *ids;
     int nids;
@@ -211,6 +216,7 @@ static void begin_block(ctx_t *x, uint8_t kind, uint8_t flags, uint8_t depth, in
     x->b_flags = flags;
     x->b_depth = depth;
     x->b_prefix = 0;
+    x->b_src = RD_NO_SRC;
     x->last_space = false;
     uint16_t plen = owner >= 1 ? x->st[owner].path_len : 0;
     x->b_path = c->paths_len;
@@ -326,11 +332,31 @@ static void end_block(ctx_t *x)
     r->run_off = x->b_run;
     r->nruns = (uint16_t)(c->nruns - x->b_run);
     r->path_off = x->b_path;
+    r->src_off = x->b_src;
+    r->image = RD_IMG_NONE;
+    r->img_w = r->img_h = 0;
     c->text_bytes += len;
 }
 
-/* A block of its own (HR, image) owned by the element on top of the stack. */
-static void simple_block(ctx_t *x, uint8_t kind, const char *text)
+/* Keeps a picture's address for rd_convert.c; returns its offset in the srcs pool. */
+static uint32_t put_src(ctx_t *x, const char *src)
+{
+    rd_chapter_build_t *c = x->c;
+    if (!src || !src[0]) {
+        return RD_NO_SRC;
+    }
+    const uint32_t n = (uint32_t)strlen(src) + 1u, at = c->srcs_len;
+    if (!grow((void **)&c->srcs, &c->cap_srcs, at + n, 1, &c->oom)) {
+        return RD_NO_SRC;
+    }
+    memcpy(c->srcs + at, src, n);
+    c->srcs_len += n;
+    return at;
+}
+
+/* A block of its own (HR, image) owned by the element on top of the stack; src: a picture's
+ * address (NULL for none). */
+static void simple_block(ctx_t *x, uint8_t kind, const char *text, const char *src)
 {
     end_block(x);
     uint8_t flags = 0, depth = 0;
@@ -343,6 +369,7 @@ static void simple_block(ctx_t *x, uint8_t kind, const char *text)
         }
     }
     begin_block(x, kind, flags, depth, x->depth);
+    x->b_src = put_src(x, src);
     set_run(x, kind == RD_BLK_IMAGE ? RD_STYLE_ITALIC : 0);
     put_bytes(x, text, strlen(text));
     end_block(x);
@@ -505,6 +532,11 @@ static void pop(ctx_t *x)
     if (e->skip && x->skip > 0 && (e->tag == T_SKIP || e->tag == T_SVG)) {
         x->skip--;
     }
+    if (e->tag == T_SVG && x->svg_depth == x->depth) {
+        /* the picture inside, or "[image]" for a drawing */
+        x->svg_depth = 0;
+        simple_block(x, RD_BLK_IMAGE, "[image]", x->svg_href);
+    }
     if (e->tag == T_PRE && x->pre > 0) {
         if (x->open) {
             end_block(x);
@@ -540,6 +572,12 @@ static void push(ctx_t *x, rd_xml_t *t, const char *local, const tag_info_t *inf
     e->path_len = plen;
     x->path[plen] = 0;
 
+    if (x->skip && x->svg_depth && !x->svg_href[0] && strcmp(local, "image") == 0) {
+        /* <svg><image xlink:href="..."/></svg> */
+        if (!rd_xml_attr(t, "xlink:href", x->svg_href, sizeof(x->svg_href))) {
+            rd_xml_attr(t, "href", x->svg_href, sizeof(x->svg_href));
+        }
+    }
     if (x->skip || e->tag == T_SKIP) {
         e->skip = true;
         if (e->tag == T_SKIP || e->tag == T_SVG) {
@@ -628,12 +666,15 @@ static void push(ctx_t *x, rd_xml_t *t, const char *local, const tag_info_t *inf
         x->pre++;
         break;
     case T_SVG:
+        /* the block is made when the svg ends (pop), once its <image> is known */
         e->skip = true;
         x->skip++;
-        simple_block(x, RD_BLK_IMAGE, "[image]");
+        end_block(x);
+        x->svg_depth = x->depth;
+        x->svg_href[0] = 0;
         break;
     case T_HR:
-        simple_block(x, RD_BLK_HR, "");
+        simple_block(x, RD_BLK_HR, "", NULL);
         break;
     case T_BR:
         line_break(x);
@@ -652,13 +693,16 @@ static void push(ctx_t *x, rd_xml_t *t, const char *local, const tag_info_t *inf
             add_text(x, alt, strlen(alt), false);
             break;
         }
-        char txt[220];
+        char txt[220], src[512];
         if (alt[0]) {
             snprintf(txt, sizeof(txt), "[image: %s]", alt);
         } else {
             snprintf(txt, sizeof(txt), "[image]");
         }
-        simple_block(x, RD_BLK_IMAGE, txt);
+        if (!rd_xml_attr(t, "src", src, sizeof(src))) {
+            src[0] = 0;
+        }
+        simple_block(x, RD_BLK_IMAGE, txt, src);
         break;
     }
     default:
@@ -678,6 +722,7 @@ void rd_chapter_build_free(rd_chapter_build_t *c)
     free(c->text);
     free(c->runs);
     free(c->paths);
+    free(c->srcs);
     memset(c, 0, sizeof(*c));
 }
 

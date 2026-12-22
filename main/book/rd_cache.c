@@ -5,7 +5,9 @@
  * chNNNN.blk:
  *   "RDCH" u32 version u32 nblocks u32 text_bytes u32 nruns u32 path_bytes
  *   nblocks x { u8 kind, u8 flags, u8 depth, u8 0, u32 text_off, u32 text_len,
- *               u32 run_off, u32 path_off, u16 nruns, u16 0 }            (24 bytes)
+ *               u32 run_off, u32 path_off, u16 nruns, u16 image,
+ *               u16 img_w, u16 img_h }                                     (28 bytes)
+ *   (image: the picture's id, 0xFFFF none, 0xFFFE hidden; see rd_block_t)
  *   text pool (each block's text NUL-terminated)
  *   nruns x { u16 start, u8 style, u8 0 }
  *   path pool (NUL-terminated element paths) */
@@ -20,7 +22,9 @@
 #include "rd_book_internal.h"
 
 #define CH_HDR 24u
-#define CH_REC 24u
+#define CH_REC 28u
+#define IMG_FILE_NONE 0xFFFFu
+#define IMG_FILE_HIDDEN 0xFFFEu
 
 void rd_buf_put(rd_buf_t *b, const void *data, size_t len)
 {
@@ -219,7 +223,12 @@ int rd_cache_write_chapter(const char *path, const rd_chapter_build_t *c)
         rd_buf_u32(&b, r->run_off);
         rd_buf_u32(&b, r->path_off);
         rd_buf_u16(&b, r->nruns);
-        rd_buf_u16(&b, 0);
+        const bool img = r->kind == RD_BLK_IMAGE && r->image >= 0 && r->image < (int32_t)IMG_FILE_HIDDEN;
+        rd_buf_u16(&b, img ? (uint16_t)r->image
+                           : r->kind == RD_BLK_IMAGE && r->image == RD_IMG_HIDDEN ? IMG_FILE_HIDDEN
+                                                                                    : IMG_FILE_NONE);
+        rd_buf_u16(&b, img ? r->img_w : 0);
+        rd_buf_u16(&b, img ? r->img_h : 0);
     }
     rd_buf_put(&b, c->text, c->text_len);
     for (uint32_t i = 0; i < c->nruns; i++) {
@@ -304,6 +313,15 @@ int rd_chapter_load(const char *cache_dir, int spine, rd_chapter_t *ch)
         b->runs = ch->runs + roff;
         b->nruns = nrun;
         b->cfi_path = paths + poff;
+        const uint16_t img = rd_le16(r + 22);
+        b->image = RD_IMG_NONE;
+        if (b->kind == RD_BLK_IMAGE && img == IMG_FILE_HIDDEN) {
+            b->image = RD_IMG_HIDDEN;
+        } else if (b->kind == RD_BLK_IMAGE && img != IMG_FILE_NONE && rd_le16(r + 24) && rd_le16(r + 26)) {
+            b->image = img;
+            b->img_w = rd_le16(r + 24);
+            b->img_h = rd_le16(r + 26);
+        }
     }
     ch->buf = buf;
     ch->nblocks = (int)nb;

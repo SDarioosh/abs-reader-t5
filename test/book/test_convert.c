@@ -1,8 +1,10 @@
 /* EPUB -> cache conversion: metadata, spine, blocks (kind, text, style runs, flags, epub.js
- * element paths), TOC mapping, broken and DRM books, cache validity. */
+ * element paths), TOC mapping, pictures, broken and DRM books, cache validity. */
+#include <dirent.h>
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "rd_cover.h"
 #include "testutil.h"
 
 /* The style of the byte at `at` in block b. */
@@ -275,7 +277,7 @@ static void test_errors_and_cache(void)
     int calls = 0;
     CHECK_EQ_INT(rd_book_convert(epub, dir, cancel_at_2, &calls, err, sizeof(err)), -1);
     CHECK_EQ_STR(err, "cancelled");
-    CHECK_EQ_INT(calls, 3);
+    CHECK_EQ_INT(calls, 4); /* before each chapter, and before decoding the cover chapter's picture */
     CHECK(!rd_book_cache_ok(dir));
     /* a cancel lands inside one long chapter too, not only between chapters */
     snprintf(epub, sizeof(epub), "%s/big-chapter.epub", t_epubs);
@@ -294,7 +296,7 @@ static void test_errors_and_cache(void)
     int prog[2] = {0, 0};
     CHECK_EQ_INT(rd_book_convert(epub, dir, count_progress, prog, err, sizeof(err)), 0);
     CHECK_EQ_INT(prog[0], 4);
-    CHECK_EQ_INT(prog[1], 5);
+    CHECK_EQ_INT(prog[1], 6); /* 4 chapters, the picture, the end */
     CHECK(rd_book_cache_ok(dir));
     /* and over a complete one */
     CHECK_EQ_INT(rd_book_convert(epub, dir, NULL, NULL, err, sizeof(err)), 0);
@@ -325,11 +327,176 @@ static void test_errors_and_cache(void)
     rd_book_close(b);
 }
 
+/* ---- pictures (images.epub, tools/make_test_epubs.py) ---------------------------------------- */
+
+static const rd_block_t *find_text(const rd_block_t *bl, int n, const char *text)
+{
+    for (int i = 0; i < n; i++) {
+        if (strcmp(bl[i].text, text) == 0) {
+            return &bl[i];
+        }
+    }
+    fprintf(stderr, "no block \"%s\"\n", text);
+    t_failures++;
+    return NULL;
+}
+
+/* A picture block decoded into the cache at the expected stored size; returns its id. */
+static int check_picture(const char *dir, const rd_block_t *b, int w, int h)
+{
+    if (!b) {
+        return -1;
+    }
+    CHECK_EQ_INT(b->kind, RD_BLK_IMAGE);
+    if (b->image < 0) {
+        fprintf(stderr, "\"%s\": no picture (%d)\n", b->text, (int)b->image);
+        t_failures++;
+        return -1;
+    }
+    CHECK_EQ_INT(b->img_w, w);
+    CHECK_EQ_INT(b->img_h, h);
+    char path[700];
+    snprintf(path, sizeof(path), "%s/img%04d.rdc", dir, (int)b->image);
+    rd_cover_img_t img;
+    CHECK_EQ_INT(rd_cover_load(path, &img), 0);
+    CHECK_EQ_INT(img.w, w);
+    CHECK_EQ_INT(img.h, h);
+    rd_cover_free(&img);
+    return (int)b->image;
+}
+
+static void check_text_only(const rd_block_t *b)
+{
+    if (b) {
+        CHECK_EQ_INT(b->kind, RD_BLK_IMAGE);
+        CHECK_EQ_INT(b->image, RD_IMG_NONE);
+    }
+}
+
+/* Mean grey (0..15) of a rectangle of a stored picture. */
+static double mean_grey(const char *dir, int id, int x0, int y0, int w, int h)
+{
+    char path[700];
+    snprintf(path, sizeof(path), "%s/img%04d.rdc", dir, id);
+    rd_cover_img_t img;
+    if (rd_cover_load(path, &img) != 0) {
+        return -1;
+    }
+    long sum = 0;
+    for (int y = y0; y < y0 + h; y++) {
+        for (int x = x0; x < x0 + w; x++) {
+            sum += rd_cover_get(&img, x, y);
+        }
+    }
+    rd_cover_free(&img);
+    return (double)sum / (w * h);
+}
+
+static int count_rdc(const char *dir)
+{
+    int n = 0;
+    DIR *d = opendir(dir);
+    for (struct dirent *de; d && (de = readdir(d)) != NULL;) {
+        size_t l = strlen(de->d_name);
+        n += strncmp(de->d_name, "img", 3) == 0 && l > 4 && strcmp(de->d_name + l - 4, ".rdc") == 0;
+    }
+    if (d) {
+        closedir(d);
+    }
+    return n;
+}
+
+static void test_images(void)
+{
+    char dir[512], err[160] = "x";
+    double t0 = t_now();
+    CHECK_EQ_INT(t_convert("images.epub", dir, sizeof(dir), err, sizeof(err)), 0);
+    printf("images.epub: converted in %.0f ms (host, ASan)\n", (t_now() - t0) * 1000);
+    CHECK_EQ_STR(err, ""); /* pictures that can't be shown are no damage to report */
+    rd_book_t *b = rd_book_open(dir);
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    const rd_block_t *bl;
+    /* a cover in an <svg><image xlink:href> wrapper; the box is 508 x 904, at most twice the
+     * picture's own size */
+    int n = rd_book_load_chapter(b, 0, &bl);
+    CHECK_EQ_INT(n, 1);
+    check_block(bl, n, 0, RD_BLK_IMAGE, "[image]", "/4/2/2");
+    check_picture(dir, &bl[0], 508, 762);
+
+    n = rd_book_load_chapter(b, 1, &bl);
+    const int photo = check_picture(dir, find_text(bl, n, "[image: Harbour at dusk]"), 508, 381);
+    check_picture(dir, find_text(bl, n, "[image: A small sketch]"), 240, 180);       /* grey JPEG, 2x */
+    const int pal = check_picture(dir, find_text(bl, n, "[image: Palette squares]"), 400, 300);
+    const int alpha = check_picture(dir, find_text(bl, n, "[image: A soft disc]"), 320, 320);
+    check_picture(dir, find_text(bl, n, "[image: Sixteen-bit grey]"), 200, 600);
+    check_picture(dir, find_text(bl, n, "[image: RGB 16]"), 180, 120);
+    check_picture(dir, find_text(bl, n, "[image: An oval]"), 480, 240);
+    check_picture(dir, find_text(bl, n, "[image: Four-bit palette]"), 128, 128);
+    /* the grey + alpha picture has no alt text; the spacer pixel takes no room */
+    int ga = 0, hidden = 0;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(bl[i].text, "[image]") == 0) {
+            if (bl[i].image == RD_IMG_HIDDEN) {
+                hidden++;
+            } else {
+                check_picture(dir, &bl[i], 240, 160);
+                ga++;
+            }
+        }
+    }
+    CHECK_EQ_INT(ga, 1);
+    CHECK_EQ_INT(hidden, 1);
+    /* text around an inline picture goes on in blocks of its own */
+    CHECK(find_text(bl, n, "A sketch inline") != NULL);
+    CHECK(find_text(bl, n, "in the middle of a sentence.") != NULL);
+    /* transparency is white: the palette's last colour and the disc's corners */
+    if (pal >= 0 && alpha >= 0) {
+        CHECK(mean_grey(dir, alpha, 0, 0, 20, 20) > 14.9);
+        CHECK(mean_grey(dir, alpha, 140, 140, 20, 20) < 14);
+        /* palette index 15 (transparent) is at square (x/20 + y/15) % 16 == 15: x 0..19, y 225 */
+        CHECK(mean_grey(dir, pal, 0, 0, 40, 30) < 12);
+    }
+
+    n = rd_book_load_chapter(b, 2, &bl); /* a chapter that is one plate */
+    CHECK_EQ_INT(n, 1);
+    check_picture(dir, &bl[0], 480, 720);
+
+    n = rd_book_load_chapter(b, 3, &bl); /* ../../Images/ from Text/part/ */
+    check_picture(dir, find_text(bl, n, "[image: Interlaced rings]"), 260, 194);
+    const int big = check_picture(dir, find_text(bl, n, "[image: A big chequerboard]"), 508, 677);
+    check_picture(dir, find_text(bl, n, "[image: A very tall strip]"), 45, 904);
+    check_text_only(find_text(bl, n, "[image: Cut short]"));
+    check_text_only(find_text(bl, n, "[image: Cut short too]"));
+    check_text_only(find_text(bl, n, "[image: Too many pixels]"));
+    check_text_only(find_text(bl, n, "[image: Too wide]"));
+    check_text_only(find_text(bl, n, "[image: Not in the book]"));
+    check_text_only(find_text(bl, n, "[image: A GIF]"));
+    check_text_only(find_text(bl, n, "[image: On the web]"));
+    check_text_only(find_text(bl, n, "[image]")); /* an SVG drawing */
+    /* the same picture twice is decoded and stored once */
+    const rd_block_t *again = find_text(bl, n, "[image: Harbour again]");
+    CHECK(again && again->image == photo && photo >= 0);
+    if (big >= 0) {
+        /* reduced, not lost: the chequerboard's 100 px squares are still dark and light */
+        const double sq = 508.0 / 24;
+        CHECK(mean_grey(dir, big, 2, 2, (int)sq - 4, (int)sq - 4) < 3);
+        CHECK(mean_grey(dir, big, (int)sq + 2, 2, (int)sq - 4, (int)sq - 4) > 12);
+    }
+    /* 14 pictures: the cover, 9 in chapter 1, the plate, 3 in chapter 2 (the photo again is
+     * chapter 1's) */
+    CHECK_EQ_INT(count_rdc(dir), 14);
+    rd_book_close(b);
+}
+
 int main(int argc, char **argv)
 {
     t_setup(argc, argv);
     test_basic();
     test_ncx();
+    test_images();
     test_errors_and_cache();
     T_DONE();
 }

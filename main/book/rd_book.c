@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "rd_book_internal.h"
+#include "rd_cover.h"
 
 typedef struct {
     bool linear;
@@ -23,6 +24,13 @@ struct rd_book {
     uint32_t total;
     rd_chapter_t cur;   /* rd_book_load_chapter's chapter (the caller's) */
     rd_chapter_t aux;   /* internal users' chapter */
+    /* the last two pictures drawn (a page turn back and forth reads none again) */
+    struct {
+        int id;
+        unsigned used;
+        rd_cover_img_t img;
+    } pics[2];
+    unsigned pic_tick;
 };
 
 typedef struct {
@@ -112,7 +120,42 @@ void rd_book_close(rd_book_t *b)
     free(b->toc);
     rd_chapter_free(&b->cur);
     rd_chapter_free(&b->aux);
+    for (int i = 0; i < 2; i++) {
+        rd_cover_free(&b->pics[i].img);
+    }
     free(b);
+}
+
+const rd_cover_img_t *rd_book_image(rd_book_t *b, int id)
+{
+    if (!b || id < 0) {
+        return NULL;
+    }
+    int slot = 0;
+    for (int i = 0; i < 2; i++) {
+        if (b->pics[i].img.px && b->pics[i].id == id) {
+            b->pics[i].used = ++b->pic_tick;
+            return &b->pics[i].img;
+        }
+        if (!b->pics[i].img.px || b->pics[i].used < b->pics[slot].used) {
+            slot = i;
+        }
+    }
+    /* an empty slot, else the least recently used one */
+    if (!b->pics[0].img.px) {
+        slot = 0;
+    } else if (!b->pics[1].img.px) {
+        slot = 1;
+    }
+    rd_cover_free(&b->pics[slot].img);
+    char path[300];
+    rd_image_path(path, sizeof(path), b->dir, id);
+    if (rd_image_load(path, &b->pics[slot].img) != 0) {
+        return NULL;
+    }
+    b->pics[slot].id = id;
+    b->pics[slot].used = ++b->pic_tick;
+    return &b->pics[slot].img;
 }
 
 rd_book_t *rd_book_open(const char *cache_dir)
