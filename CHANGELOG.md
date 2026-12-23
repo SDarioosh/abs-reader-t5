@@ -6,6 +6,8 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+## 0.3.0 (2026-12-23)
+
 - Ebooks you started on another device show at the top of **All books**, up to three, even
   when they aren't on the reader: tap one to download it. A downloaded book opens at the place
   you reached elsewhere, without asking.
