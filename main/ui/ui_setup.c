@@ -1,8 +1,9 @@
 /* Setup / status screen for what keeps the T5 from the library: no card, a card that isn't
  * FAT, config.json missing or invalid (saying exactly what to put on the card), signing in,
  * a failed sign-in (abs_err_str + the server's detail). Retry runs the start-up flow again.
- * Without a key, or with one the server turned down, "Set up from your phone" opens the phone
- * setup (ui_phone_setup.c); the USB console's "apikey" stays the fallback. */
+ * Without a key, with one the server turned down, or when the server address was typed on the
+ * phone (no config.json) and may be wrong, "Set up from your phone" opens the phone setup
+ * (ui_phone_setup.c); the USB console's "apikey" stays the fallback. */
 #include <stdio.h>
 #include <string.h>
 
@@ -131,6 +132,9 @@ static void setup_draw(void)
             y = phone_button(y + 20);
         } else if (S.err == ABS_ERR_BAD_LOGIN || S.err == ABS_ERR_UNAUTHORIZED) {
             y = ui_paragraph(TEXT, y + 16, "To use a new key, set it from your phone.", 2);
+            y = phone_button(y + 14);
+        } else if (S.err && !rd_fs_exists(RD_SD_CONFIG)) {
+            y = ui_paragraph(TEXT, y + 16, "If the server address above is wrong, set it again from your phone.", 2);
             y = phone_button(y + 14);
         }
         (void)y;

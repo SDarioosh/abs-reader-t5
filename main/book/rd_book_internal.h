@@ -22,6 +22,14 @@ extern "C" {
 
 void rd_set_err(char *err, size_t len, const char *fmt, ...);
 
+/* The book engine's heap: PSRAM on the device (the normal heap if that is full), free() as
+ * usual. A plain malloc of <= 16 KB goes to internal RAM (SPIRAM_MALLOC_ALWAYSINTERNAL), and a
+ * book's many small tables used up what the SD card driver, the radio and fopen's lock need:
+ * late writes failed, and opening a book with many chapters failed or crashed. */
+void *rd_mem_realloc(void *p, size_t n);
+void *rd_mem_alloc(size_t n);
+void *rd_mem_calloc(size_t n, size_t size);
+
 /* ---- zip ---------------------------------------------------------------------------------- */
 
 typedef struct {

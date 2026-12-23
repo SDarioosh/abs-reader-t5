@@ -83,7 +83,12 @@ void t5_backlight_set(int percent);
  * sleeps. Doesn't return: waking is a reset, and app_main starts again. */
 void t5_board_deep_sleep(uint64_t timer_us);
 
-/* First thing at boot: a timer wake that t5_board_deep_sleep() set because BOOT was still down
+/* Before anything else at boot: switches off the button and touch interrupts. A crash restarts
+ * the chip without resetting the pins, so a level interrupt armed before it was still on: it
+ * fired without end as soon as the interrupt service started, and every start-up froze. */
+void t5_board_quiet_pins(void);
+
+/* Early at boot: a timer wake that t5_board_deep_sleep() set because BOOT was still down
  * goes straight back to sleep (on the timer while BOOT is down, until a press once it is up).
  * Returns at once for any other boot. */
 void t5_board_sleep_if_button_stuck(void);

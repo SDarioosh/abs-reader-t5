@@ -6,6 +6,15 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- Ebooks you started on another device show at the top of **All books**, up to three, even
+  when they aren't on the reader: tap one to download it. A downloaded book opens at the place
+  you reached elsewhere, without asking.
+- The phone setup page is no longer cut off when no server is set yet, a wrong server address
+  can be set again from the phone, and the reader closes the page before it signs in.
+- Books with many chapters open again: opening one could run out of internal memory, which
+  showed "This book's prepared pages can't be read" or restarted the reader.
+- After a crash the reader starts again by itself. A button or touch interrupt left on from
+  before the crash froze every start-up until the reader gave up and slept.
 - Much less battery used while asleep. The touch controller was left running in sleep (about
   8 mA, a full battery in a week); it is now put to sleep and held in reset. The memory card's
   select line is held, the switched-off LoRa/GPS rail is no longer fed through two pins, and

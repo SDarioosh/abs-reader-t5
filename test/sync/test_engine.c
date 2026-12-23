@@ -534,6 +534,48 @@ static void sync_all_keeps_a_record_pushed_just_before_the_list(void)
     rm_book("x");
 }
 
+/* Ebooks started on another device that aren't on the card, for the library's first page. */
+static void sync_all_lists_ebooks_started_elsewhere(void)
+{
+    env_t e;
+    env_init(&e, 0);
+    const int64_t t = dev_ms - 1000000;
+    add_book("here");
+    char epub[320];
+    snprintf(epub, sizeof(epub), "%s/here/book.epub", dir);
+    FILE *f = fopen(epub, "w");
+    CHECK(f != NULL);
+    if (f) fclose(f);
+    add_book("failed"); /* a folder, but the download never finished */
+    fake_abs_put(&e.srv, "here", "epubcfi(/6/2!/4)", 0.5, false, t + 90);
+    fake_abs_put(&e.srv, "failed", "epubcfi(/6/2!/4)", 0.3, false, t + 20);
+    fake_abs_put(&e.srv, "old", "epubcfi(/6/2!/4)", 0.1, false, t + 10);
+    fake_abs_put(&e.srv, "new", "epubcfi(/6/2!/4)", 0.4, false, t + 80);
+    fake_abs_put(&e.srv, "audio", "", 0, false, t + 95);
+    fake_abs_put(&e.srv, "done", "epubcfi(/6/2!/4)", 1.0, true, t + 96);
+    fake_abs_put(&e.srv, "hidden", "epubcfi(/6/2!/4)", 0.6, false, t + 97)->hidden = true;
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK);
+    CHECK_EQ_INT(e.sync.nstarted, 3);
+    CHECK_EQ_STR(e.sync.started[0].item_id, "new");
+    CHECK_NEAR(e.sync.started[0].progress, 0.4, 0);
+    CHECK_EQ_STR(e.sync.started[1].item_id, "failed");
+    CHECK_EQ_STR(e.sync.started[2].item_id, "old");
+
+    /* More than fit, oldest listed first: the last read ones are kept, in order. */
+    for (int i = 0; i < 8; i++) {
+        char id[16];
+        snprintf(id, sizeof(id), "m%d", i);
+        fake_abs_put(&e.srv, id, "epubcfi(/6/2!/4)", 0.2, false, t + 100 + i);
+    }
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK); /* starts a new list, not after the old one */
+    CHECK_EQ_INT(e.sync.nstarted, RD_STARTED_MAX);
+    CHECK_EQ_STR(e.sync.started[0].item_id, "m7");
+    CHECK_EQ_STR(e.sync.started[RD_STARTED_MAX - 1].item_id, "m2");
+    remove(epub);
+    rm_book("here");
+    rm_book("failed");
+}
+
 int main(void)
 {
     snprintf(dir, sizeof(dir), "/tmp/rd_engine_XXXXXX");
@@ -550,6 +592,7 @@ int main(void)
     RUN(clock_skew_learned_from_date_headers);
     RUN(sync_all_pushes_pulls_and_resets);
     RUN(sync_all_keeps_a_record_pushed_just_before_the_list);
+    RUN(sync_all_lists_ebooks_started_elsewhere);
     rmdir(dir);
     CHECK_DONE();
 }

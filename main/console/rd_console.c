@@ -447,6 +447,7 @@ void rd_console_start(void)
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     cfg.prompt = "abs> ";
+    cfg.task_stack_size = 6144; /* 4096 overflowed (apikey, then fb); 8192 has no free block once signed in */
     cfg.max_cmdline_length = 1100; /* "apikey <server> <key>": a key is a few hundred characters */
 #if CONFIG_ESP_CONSOLE_UART
     /* UART0: the emulator build (sdkconfig.qemu), where QEMU's serial port is the console */

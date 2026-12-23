@@ -163,11 +163,17 @@ class Scenarios(walk.Walk):
         path = re.sub(r"([?&])limit=\d+", r"\1limit=200", path)
         return [i["id"] for i in walk.api("GET", path, self.token)["results"]]
 
-    def lead(self):
-        """Rows the Continue reading panel takes on the first page: the library logs its book
-        at every rescan of the card ("continue reading: <id>" or "none")."""
+    def lead(self, card=False):
+        """Rows taken at the top of a tab's first page: the Continue reading panel and, on All
+        books (not card), the ebooks started elsewhere. The library logs both at every rescan
+        of the card ("continue reading: <id>" or "none", "started elsewhere: <n>")."""
         got = self.log_since(0, r"library: continue reading: ")
-        return PANEL_SLOTS if got and not got[-1].rstrip().endswith(": none") else 0
+        panel = bool(got) and not got[-1].rstrip().endswith(": none")
+        more = self.log_since(0, r"library: started elsewhere: ")
+        n = int(more[-1].rstrip().rsplit(" ", 1)[1]) if more and not card else 0
+        if panel:
+            return PANEL_SLOTS + n
+        return PANEL_SLOTS + n - 1 if n else 0
 
     def open_detail(self, title):
         """From the library's first tab: page to the book's row and open its detail."""
@@ -388,7 +394,7 @@ class Scenarios(walk.Walk):
         self.tap(VIEW, quiet=3)
         self.check(e.wait_for(r"on this reader: grid", 20, since=m), "Grid didn't switch")
         self.shot("grid")
-        cell = (100, 460) if self.lead() else (100, 284)  # the first book's cell
+        cell = (100, 460) if self.lead(card=True) else (100, 284)  # the first book's cell
         self.tap(cell, wait=r"detail: ", timeout=30)
         self.shot("grid-detail")
         self.act("button boot", quiet=3)

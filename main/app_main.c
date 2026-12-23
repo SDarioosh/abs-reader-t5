@@ -106,6 +106,7 @@ static void cannot_start(bool epd_ok, const char *detail)
 
 void app_main(void)
 {
+    t5_board_quiet_pins();
     t5_board_sleep_if_button_stuck();
     if (boot_keeps_crashing()) {
         char d[96];

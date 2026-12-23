@@ -894,6 +894,16 @@ static void __attribute__((noreturn)) sleep_until_released(void)
     esp_deep_sleep_start();
 }
 
+void t5_board_quiet_pins(void)
+{
+    static const gpio_num_t pins[] = {T5_PCA9535_INT, T5_BOOT_BTN, T5_TOUCH_INT};
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        gpio_intr_disable(pins[i]);
+        gpio_wakeup_disable(pins[i]);
+        gpio_set_intr_type(pins[i], GPIO_INTR_DISABLE);
+    }
+}
+
 void t5_board_sleep_if_button_stuck(void)
 {
     const bool ours = s_boot_stuck == BOOT_STUCK_MAGIC;

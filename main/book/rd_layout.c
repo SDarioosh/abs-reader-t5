@@ -71,7 +71,7 @@ static const fmet_t *fmet(const EpdFont *f)
         }
     }
     static fmet_t emergency; /* out of memory: measure anyway, one font at a time */
-    fmet_t *m = malloc(sizeof(fmet_t));
+    fmet_t *m = rd_mem_alloc(sizeof(fmet_t));
     bool keep = m != NULL;
     if (!m) {
         m = &emergency;
@@ -659,7 +659,7 @@ static void push_start(starts_t *s, int spine, int block, uint32_t off)
 {
     if (s->n == s->cap) {
         int nc = s->cap ? s->cap * 2 : 32;
-        rd_pos_t *v = realloc(s->v, (size_t)nc * sizeof(rd_pos_t));
+        rd_pos_t *v = rd_mem_realloc(s->v, (size_t)nc * sizeof(rd_pos_t));
         if (!v) {
             s->oom = true;
             return;
@@ -853,7 +853,7 @@ static bool pg_load(const char *path, uint32_t key, int spine, int nblocks, rd_c
     uint32_t n = ok ? rd_le32(p + 20) : 0;
     ok = ok && n >= 1 && len == 24 + (size_t)n * 8;
     if (ok) {
-        out->starts = malloc(n * sizeof(rd_pos_t));
+        out->starts = rd_mem_alloc(n * sizeof(rd_pos_t));
         ok = out->starts != NULL;
     }
     if (ok) {

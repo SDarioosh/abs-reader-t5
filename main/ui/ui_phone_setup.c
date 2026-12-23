@@ -219,8 +219,10 @@ static void phone_tick(void)
 {
     if (PS.mode == M_READY && rd_setup_http_take_saved()) {
         ui_toast("Key saved. Signing in\xe2\x80\xa6");
-        /* as Retry: reads the key and the server again, signs in, then the library; the
-         * stack is reset, which stops the page */
+        /* Stop the page before the sign-in is queued: its web server takes internal RAM that
+         * the HTTPS connection needs. */
+        stop_page();
+        /* as Retry: reads the key and the server again, signs in, then the library */
         ui_flow_start(false);
     }
 }

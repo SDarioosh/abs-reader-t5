@@ -168,6 +168,10 @@ void t5_board_side_button_input(void)
 /* The Asleep screen was drawn and dumped by the caller's clean update. Dump it once more
  * (marked as the sleep frame), leave the wake marker so a console `reboot` comes back as a
  * BOOT wake (the resume path), and stop the calling task: the console stays up. */
+void t5_board_quiet_pins(void)
+{
+}
+
 void t5_board_sleep_if_button_stuck(void)
 {
 }

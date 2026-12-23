@@ -71,7 +71,7 @@ static char *rstr(rd_t *r)
         r->bad = true;
         return NULL;
     }
-    char *s = malloc((size_t)n + 1);
+    char *s = rd_mem_alloc((size_t)n + 1);
     if (!s) {
         r->bad = true;
         return NULL;
@@ -171,7 +171,7 @@ rd_book_t *rd_book_open(const char *cache_dir)
     if (!buf) {
         return NULL;
     }
-    rd_book_t *b = calloc(1, sizeof(rd_book_t));
+    rd_book_t *b = rd_mem_calloc(1, sizeof(rd_book_t));
     if (!b) {
         free(buf);
         return NULL;
@@ -183,7 +183,7 @@ rd_book_t *rd_book_open(const char *cache_dir)
     b->author = rstr(&r);
     uint32_t n = r32(&r);
     if (!r.bad && n > 0 && n < 100000) {
-        b->spine = calloc(n, sizeof(sp_t));
+        b->spine = rd_mem_calloc(n, sizeof(sp_t));
         if (!b->spine) {
             r.bad = true;
         }
@@ -210,7 +210,7 @@ rd_book_t *rd_book_open(const char *cache_dir)
             r.bad = true;
             break;
         }
-        s->starts = malloc((s->nblocks ? s->nblocks : 1) * sizeof(uint32_t));
+        s->starts = rd_mem_alloc((s->nblocks ? s->nblocks : 1) * sizeof(uint32_t));
         if (!s->starts) {
             r.bad = true;
             break;
@@ -221,7 +221,7 @@ rd_book_t *rd_book_open(const char *cache_dir)
     }
     uint32_t nt = r32(&r);
     if (!r.bad && nt < 100000) {
-        b->toc = calloc(nt ? nt : 1, sizeof(rd_toc_entry_t));
+        b->toc = rd_mem_calloc(nt ? nt : 1, sizeof(rd_toc_entry_t));
         if (!b->toc) {
             r.bad = true;
         }

@@ -61,9 +61,13 @@ static void set_headers(httpd_req_t *req)
                        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
 }
 
+/* An empty chunk is how HTTP ends a chunked response, so an empty string (no server address yet)
+ * must not be sent: it would cut the page off there. */
 static void chunk(httpd_req_t *req, const char *s)
 {
-    httpd_resp_sendstr_chunk(req, s);
+    if (s[0]) {
+        httpd_resp_sendstr_chunk(req, s);
+    }
 }
 
 /* A page with one message (no form). */

@@ -126,7 +126,7 @@ static bool grow(void **p, uint32_t *cap, uint32_t need, size_t elem, bool *oom)
     while (n < need) {
         n *= 2;
     }
-    void *q = realloc(*p, (size_t)n * elem);
+    void *q = rd_mem_realloc(*p, (size_t)n * elem);
     if (!q) {
         *oom = true;
         return false;
@@ -730,8 +730,8 @@ int rd_xhtml_convert(const char *doc, size_t len, rd_chapter_build_t *out, const
                      int *id_blocks, rd_keep_going_fn keep_going, void *arg)
 {
     memset(out, 0, sizeof(*out));
-    ctx_t *x = calloc(1, sizeof(ctx_t));
-    elem_t *st = calloc(MAX_STACK, sizeof(elem_t));
+    ctx_t *x = rd_mem_calloc(1, sizeof(ctx_t));
+    elem_t *st = rd_mem_calloc(MAX_STACK, sizeof(elem_t));
     if (!x || !st) {
         free(x);
         free(st);

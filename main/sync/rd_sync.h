@@ -113,6 +113,14 @@ bool rd_merge_missing_means_deleted(const rd_progress_t *local, int64_t requeste
 
 /* ---- sync engine (uses abs_client + the progress files) ------------------------------- */
 
+/* An ebook the server has a reading position for, but which isn't on this card. */
+#define RD_STARTED_MAX 6
+typedef struct {
+    char item_id[ABS_ID_LEN];
+    double progress;     /* 0..1 */
+    int64_t last_update; /* server ms */
+} rd_started_t;
+
 typedef struct {
     abs_client_t *client;
     rd_clock_t *clock;
@@ -124,6 +132,10 @@ typedef struct {
     rd_progress_t *open_book;
     rd_push_log_t *open_log;
     bool open_changed;
+    /* Filled by rd_sync_all from the list it pulls anyway: ebooks started on another device
+     * (not finished, not hidden from "Continue") without a book.epub here, last read first. */
+    rd_started_t started[RD_STARTED_MAX];
+    int nstarted;
 } rd_sync_t;
 
 /* books_dir/<item_id>/progress.json into out (len bytes). Returns 0, -1 if it doesn't fit. */
