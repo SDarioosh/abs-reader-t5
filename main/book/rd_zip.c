@@ -89,7 +89,7 @@ int rd_zip_open(rd_zip_t *z, const char *path, char *err, size_t err_len)
     }
     /* The end record sits in the last 22 bytes plus a comment of up to 64 KB. */
     long tail = fsize < 65557 ? fsize : 65557;
-    uint8_t *buf = malloc((size_t)tail);
+    uint8_t *buf = rd_mem_alloc((size_t)tail);
     if (!buf) {
         rd_set_err(err, err_len, "out of memory");
         rd_zip_close(z);
@@ -124,9 +124,9 @@ int rd_zip_open(rd_zip_t *z, const char *path, char *err, size_t err_len)
     if (cd_size > MAX_CD_BYTES || (long)cd_off + (long)cd_size > fsize) {
         goto bad;
     }
-    uint8_t *cd = malloc(cd_size ? cd_size : 1);
-    z->entries = calloc(entries ? entries : 1, sizeof(rd_zip_entry_t));
-    z->names = malloc(cd_size + 1);
+    uint8_t *cd = rd_mem_alloc(cd_size ? cd_size : 1);
+    z->entries = rd_mem_calloc(entries ? entries : 1, sizeof(rd_zip_entry_t));
+    z->names = rd_mem_alloc(cd_size + 1);
     if (!cd || !z->entries || !z->names) {
         free(cd);
         rd_set_err(err, err_len, "out of memory");
@@ -237,7 +237,7 @@ static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *l
         rd_set_err(err, err_len, "corrupt EPUB");
         return NULL;
     }
-    char *out = malloc(want + 1);
+    char *out = rd_mem_alloc(want + 1);
     if (!out) {
         rd_set_err(err, err_len, "out of memory");
         return NULL;

@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -115,6 +117,7 @@ void rd_job_result_free(rd_job_result_t *r)
         free(r->libs);
         free(r->items);
         free(r->aps);
+        free(r->started);
         free(r->notes);
         free(r);
     }
@@ -491,6 +494,19 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
         return;
     }
     write_meta(&j->item, dir);
+    /* The place reached on another device comes with the book, so it opens there without
+     * asking. Not vital: without it, the first open asks the server as always. */
+    rd_progress_t *p = calloc(1, sizeof(*p));
+    if (p) {
+        rd_sync_t s = sync_ctx();
+        const rd_push_log_t none = {0};
+        rd_app_files_lock();
+        if (rd_sync_load(&s, j->id, p) == 0) {
+            rd_sync_pull(&s, p, &none, NULL);
+        }
+        rd_app_files_unlock();
+        free(p);
+    }
     /* The covers (book screen, Asleep screen, thumbnail) while Wi-Fi is up: a failure only
      * means the placeholder, and the next open or sync tries again. */
     cover_big(j->id);
@@ -729,6 +745,65 @@ static void job_sync_book(const rd_job_t *j, rd_job_result_t *r)
     }
 }
 
+/* The titles of the ebooks started elsewhere (rd_sync_all found the ids; /api/me has no
+ * titles): the last read RD_STARTED_SHOW that are EPUBs. An item is asked for once and then
+ * remembered, so later syncs cost no request for it. */
+static void find_started(const rd_sync_t *s, rd_job_result_t *r)
+{
+    static abs_item_t *known; /* RD_STARTED_MAX, PSRAM; id "" = free, format "" = not an ebook */
+    if (!known) {
+        known = heap_caps_calloc(RD_STARTED_MAX, sizeof(*known), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    r->started = heap_caps_calloc(RD_STARTED_SHOW, sizeof(*r->started), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!known || !r->started) {
+        free(r->started);
+        r->started = NULL;
+        return;
+    }
+    /* forget the items no longer listed: every listed one then has a place */
+    for (int k = 0; k < RD_STARTED_MAX; k++) {
+        bool listed = false;
+        for (int i = 0; i < s->nstarted; i++) {
+            listed |= strcmp(known[k].id, s->started[i].item_id) == 0;
+        }
+        if (!listed) {
+            known[k].id[0] = '\0';
+        }
+    }
+    for (int i = 0; i < s->nstarted && r->nstarted < RD_STARTED_SHOW; i++) {
+        const char *id = s->started[i].item_id;
+        abs_item_t *it = NULL, *spare = NULL;
+        for (int k = 0; k < RD_STARTED_MAX; k++) {
+            if (strcmp(known[k].id, id) == 0) {
+                it = &known[k];
+            } else if (!known[k].id[0]) {
+                spare = &known[k];
+            }
+        }
+        if (!it && spare) {
+            const abs_err_t e = abs_item(&s_client, id, spare);
+            if (e == ABS_ERR_NOT_FOUND) {
+                memset(spare, 0, sizeof(*spare)); /* deleted on the server: don't ask again */
+            } else if (e != ABS_OK) {
+                spare->id[0] = '\0';
+                if (e == ABS_ERR_NETWORK || e == ABS_ERR_UNAUTHORIZED) {
+                    free(r->started);
+                    r->started = NULL;
+                    r->nstarted = 0;
+                    return;
+                }
+                continue;
+            }
+            snprintf(spare->id, sizeof(spare->id), "%s", id);
+            it = spare;
+        }
+        if (it && strcasecmp(it->ebook_format, "epub") == 0) {
+            r->started[r->nstarted].item = *it;
+            r->started[r->nstarted++].progress = s->started[i].progress;
+        }
+    }
+}
+
 static void job_sync_all(rd_job_result_t *r)
 {
     rd_sync_t s = sync_ctx();
@@ -741,6 +816,7 @@ static void job_sync_all(rd_job_result_t *r)
         return;
     }
     set_last_sync("all downloaded books in sync");
+    find_started(&s, r);
     r->err = ABS_OK;
 }
 

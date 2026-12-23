@@ -27,6 +27,12 @@
  * first page (rows keep their height, and every later page is full). Its details are worked
  * out once per rescan (book.idx is read for the chapter and the words left), not per draw.
  *
+ * Books started elsewhere: ebooks the server has a position for that aren't on the card (from
+ * RD_JOB_SYNC_ALL, kept in memory) come first in All books, whatever library they are in. The
+ * one read last is the panel when no book on the card is in progress; the others are rows under
+ * it, counted as rows of the first page like the panel. A tap opens the book's page, which has
+ * Download. Only with the server: offline they couldn't be fetched.
+ *
  * On this reader can also show its books as a grid of covers, three by three, with the title
  * and "% read" under each (KOReader's mosaic, CrossInk's grid); Grid / List beside Sort
  * switches, and the choice is kept (NVS "dl_grid"). The covers are the book screen's covers at
@@ -41,6 +47,7 @@
 #include <strings.h>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "gfx.h"
@@ -93,7 +100,7 @@ static const char *TAG = "library";
 
 _Static_assert((LIST_BOTTOM - S_LIST_Y) / ITEM_H >= ROWS, "the search list has a page's rows");
 _Static_assert(RD_MEDIUM_H + 16 <= PANEL_SLOTS * ITEM_H - 10, "the panel's cover fits in it");
-_Static_assert(ROWS > PANEL_SLOTS, "the first page has rows under the panel");
+_Static_assert(ROWS > PANEL_SLOTS + RD_STARTED_SHOW, "the first page has rows under the panel");
 _Static_assert(CELL_W >= RD_MEDIUM_W + 8 && CELL_H >= RD_MEDIUM_H + 76, "a grid cell holds its cover and two lines");
 _Static_assert(PANEL_SLOTS * ITEM_H + 2 * CELL_H <= LIST_BOTTOM - LIST_Y, "the panel and two grid rows fit");
 
@@ -154,6 +161,13 @@ static struct {
     char line[96]; /* "47% read · 5 h 10 min left" */
 } C;
 
+/* Ebooks started elsewhere (RD_JOB_SYNC_ALL), last read first; shown: those not on the card. */
+static struct {
+    rd_started_item_t *v; /* RD_STARTED_SHOW, PSRAM */
+    int n;
+    int show[RD_STARTED_SHOW], nshow;
+} E;
+
 /* The search screen. */
 #define SEARCH_MAX 25
 static struct {
@@ -202,6 +216,55 @@ static const dl_t *find_dl(const char *id)
     for (int i = 0; i < L.ndl; i++) {
         if (strcmp(L.dl[i].it.id, id) == 0) {
             return &L.dl[i];
+        }
+    }
+    return NULL;
+}
+
+/* ---- started elsewhere ---- */
+
+static void started_pick(void)
+{
+    E.nshow = 0;
+    for (int i = 0; i < E.n; i++) {
+        if (!find_dl(E.v[i].item.id)) {
+            E.show[E.nshow++] = i;
+        }
+    }
+    ESP_LOGI(TAG, "started elsewhere: %d", E.nshow); /* the emulator pages by it */
+}
+
+static void started_set(const rd_started_item_t *v, int n)
+{
+    if (!E.v) {
+        E.v = heap_caps_calloc(RD_STARTED_SHOW, sizeof(*E.v), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    E.n = !E.v ? 0 : n < RD_STARTED_SHOW ? n : RD_STARTED_SHOW;
+    if (E.n > 0) {
+        memcpy(E.v, v, (size_t)E.n * sizeof(*E.v));
+    }
+}
+
+/* Marked finished or unread here: no longer one to continue. */
+static void started_drop(const char *id)
+{
+    int n = 0;
+    for (int i = 0; i < E.n; i++) {
+        if (strcmp(E.v[i].item.id, id) != 0) {
+            if (n != i) {
+                E.v[n] = E.v[i];
+            }
+            n++;
+        }
+    }
+    E.n = n;
+}
+
+static const rd_started_item_t *find_started(const char *id)
+{
+    for (int i = 0; i < E.nshow; i++) {
+        if (strcmp(E.v[E.show[i]].item.id, id) == 0) {
+            return &E.v[E.show[i]];
         }
     }
     return NULL;
@@ -375,6 +438,7 @@ static void scan_card(void)
 {
     L.dl_stale = false;
     C.valid = false;
+    E.nshow = 0; /* no card, nowhere to download to */
     ui_cover_forget_misses(); /* a download may have brought a book-screen cover */
     if (rd_sd_state() != RD_SD_OK) {
         L.ndl = 0;
@@ -435,6 +499,7 @@ static void scan_card(void)
     L.ndl = n;
     qsort(L.dl, (size_t)L.ndl, sizeof(dl_t), cmp_dl);
     continue_pick();
+    started_pick();
     ESP_LOGI(TAG, "%d book(s) on the card (%d new, %lld ms)", L.ndl, added, (long long)(mono_ms() - t0));
 }
 
@@ -609,6 +674,7 @@ static const char *sort_label(void)
 static bool draw_row(int y, const abs_item_t *it, int idx, const dl_t *dl)
 {
     const bool ok = is_epub(it);
+    const rd_started_item_t *el;
     char right[48];
     if (!ok) {
         char fmt[8];
@@ -623,6 +689,10 @@ static bool draw_row(int y, const abs_item_t *it, int idx, const dl_t *dl)
         char pct[24];
         rd_bookinfo_progress_text(dl->progress, false, 0, pct, sizeof(pct)); /* as the panel says it */
         snprintf(right, sizeof(right), "Downloaded \xc2\xb7 %s", pct);
+    } else if ((el = find_started(it->id)) != NULL) {
+        char pct[24];
+        rd_bookinfo_progress_text(el->progress, false, 0, pct, sizeof(pct));
+        snprintf(right, sizeof(right), "Not here yet \xc2\xb7 %s", pct);
     } else {
         right[0] = '\0';
     }
@@ -689,12 +759,33 @@ static int per_page(void)
     return grid() ? GRID_N : ROWS;
 }
 
-/* Slots the Continue reading panel takes at the top of a tab's first page (0: no panel): two
- * rows, or the grid's first row. The slots count it as items before the first book, so
- * every page but the first is full. */
+/* Books started elsewhere that this tab shows: All books, with the server. */
+static int started_n(void)
+{
+    return L.tab == 0 && online() ? E.nshow : 0;
+}
+
+/* Those shown as rows under the panel: all, or all but the first when that is the panel. */
+static int started_rows(void)
+{
+    const int n = started_n();
+    return n > 0 && !C.valid ? n - 1 : n;
+}
+
+static const rd_started_item_t *started_row(int i)
+{
+    return &E.v[E.show[i + (C.valid ? 0 : 1)]];
+}
+
+/* Slots taken at the top of a tab's first page: the Continue reading panel (two rows, or the
+ * grid's first row; 0: no panel) and the rows of books started elsewhere. The slots count
+ * them as items before the first book, so every page but the first is full. */
 static int lead(void)
 {
-    return C.valid ? (grid() ? GRID_COLS : PANEL_SLOTS) : 0;
+    if (grid()) {
+        return C.valid ? GRID_COLS : 0;
+    }
+    return (C.valid || started_n() > 0 ? PANEL_SLOTS : 0) + started_rows();
 }
 
 static int tab_pages(int n)
@@ -726,41 +817,54 @@ static int list_count(void)
 
 static void draw_message(const char *msg)
 {
-    const int y = LIST_Y + (L.page[L.tab] == 0 && lead() ? PANEL_SLOTS * ITEM_H : 0) + 50; /* under the panel */
+    const int top = L.page[L.tab] != 0 ? 0 : grid() ? (lead() ? PANEL_SLOTS : 0) : lead();
+    const int y = LIST_Y + top * ITEM_H + 50; /* under the panel */
     gfx_wrap(TEXT, MARGIN, y, LIST_W, msg, GFX_INK, 0, 6);
 }
 
 /* The panel: cover, "Continue reading" with a bar of the progress, title (two lines at most),
- * author, chapter (when the title left room), "% read" and the time left. Returns false when
- * its cover isn't on the card. */
+ * author, chapter (when the title left room), "% read" and the time left. For a book started
+ * elsewhere the bottom line says that a tap leads to its download. Returns false when its cover
+ * isn't on the card. */
 static bool draw_panel(void)
 {
     const dl_t *d = panel_book();
-    if (!d) {
+    const rd_started_item_t *el = !C.valid && started_n() > 0 ? &E.v[E.show[0]] : NULL;
+    if (!d && !el) {
         return true;
+    }
+    const abs_item_t *it = d ? &d->it : &el->item;
+    const double progress = d ? d->progress : el->progress;
+    char line[96];
+    if (d) {
+        snprintf(line, sizeof(line), "%s", C.line);
+    } else {
+        char pct[24];
+        rd_bookinfo_progress_text(progress, false, 0, pct, sizeof(pct));
+        snprintf(line, sizeof(line), "%s \xc2\xb7 tap to download", pct);
     }
     const EpdRect box = PANEL_BOX;
     gfx_frame(box, 0x00);
-    const bool cover = ui_cover_draw_medium(d->it.id, PANEL_COVER);
+    const bool cover = ui_cover_draw_medium(it->id, PANEL_COVER);
     const int x = PANEL_TEXT_X, tw = PANEL_TEXT_W;
     const char *label = "Continue reading";
     gfx_text(TEXT_B, x, box.y + 31, label, GFX_INK);
     const int bx = x + gfx_text_width(TEXT_B, label) + 16;
     if (x + tw - bx >= 60) {
-        ui_progress_bar((EpdRect){bx, box.y + 15, x + tw - bx, 18}, (long)(d->progress * 1000), 1000);
+        ui_progress_bar((EpdRect){bx, box.y + 15, x + tw - bx, 18}, (long)(progress * 1000), 1000);
     }
     int y = box.y + 63;
-    const int lines = gfx_wrap(TEXT_B, x, y, tw, d->it.title, GFX_INK, 0, 2);
+    const int lines = gfx_wrap(TEXT_B, x, y, tw, it->title, GFX_INK, 0, 2);
     y += (lines >= 2 ? 2 : 1) * LH;
     const int last = box.y + 153; /* the progress line's baseline: always the bottom one */
-    if (d->it.author[0] && y < last) {
-        gfx_text_fit(TEXT, x, y, tw, d->it.author, GFX_INK);
+    if (it->author[0] && y < last) {
+        gfx_text_fit(TEXT, x, y, tw, it->author, GFX_INK);
         y += LH;
     }
-    if (C.chapter[0] && y < last) {
+    if (d && C.chapter[0] && y < last) {
         gfx_text_fit(TEXT, x, y, tw, C.chapter, GFX_INK);
     }
-    gfx_text_fit(TEXT, x, last, tw, C.line, GFX_INK);
+    gfx_text_fit(TEXT, x, last, tw, line, GFX_INK);
     ui_hit((EpdRect){0, LIST_Y, W, PANEL_SLOTS * ITEM_H}, A_CONTINUE, 0, true);
     return cover;
 }
@@ -774,8 +878,12 @@ static const abs_item_t *page_item(int i)
     }
     const int k = slot_item(L.page[L.tab], i);
     if (k < 0) {
-        const dl_t *d = i == 0 ? panel_book() : NULL; /* the panel's cover counts as row 0's */
-        return d ? &d->it : NULL;
+        if (i == 0) { /* the panel's cover counts as row 0's */
+            const dl_t *d = panel_book();
+            return d ? &d->it : started_n() > 0 ? &E.v[E.show[0]].item : NULL;
+        }
+        const int e = i - PANEL_SLOTS;
+        return e >= 0 && e < started_rows() ? &started_row(e)->item : NULL;
     }
     if (L.tab == 0) {
         return online() && k < L.nitems ? &L.items[k] : NULL;
@@ -880,6 +988,10 @@ static void lib_draw(void)
     draw_tabs();
     if (L.page[L.tab] == 0 && lead()) {
         note_row(0, draw_panel());
+        for (int i = 0; i < started_rows(); i++) {
+            /* a negative index: lib_hit takes it from the started books, not the list */
+            note_row(PANEL_SLOTS + i, draw_row(LIST_Y + (PANEL_SLOTS + i) * ITEM_H, &started_row(i)->item, -1 - i, NULL));
+        }
     }
     int pages = 1;
     if (L.tab == 0) {
@@ -1002,7 +1114,11 @@ static void lib_hit(int id, int arg, bool lng)
     case A_SORT: sort_pressed(); break;
     case A_SEARCH: search_open(); return;
     case A_ROW:
-        if (L.tab == 0 && arg < L.nitems) {
+        if (arg < 0) {
+            if (-1 - arg < started_rows()) {
+                ui_detail_open(&started_row(-1 - arg)->item);
+            }
+        } else if (L.tab == 0 && arg < L.nitems) {
             ui_detail_open(&L.items[arg]);
         } else if (L.tab == 1 && arg < L.ndl) {
             ui_detail_open(&L.dl[arg].it);
@@ -1025,6 +1141,8 @@ static void lib_hit(int id, int arg, bool lng)
     case A_CONTINUE:
         if (C.valid) {
             ui_reader_open(C.id); /* at its place: the reader takes progress.json's position */
+        } else if (started_n() > 0) {
+            ui_detail_open(&E.v[E.show[0]].item); /* Download is there */
         }
         break;
     case A_LIBS: {
@@ -1159,6 +1277,15 @@ static void lib_job(const rd_job_result_t *r)
     case RD_JOB_SYNC_ALL:
         if (r->err == ABS_OK) {
             L.dl_stale = true; /* positions may have moved */
+            if (r->started) {
+                started_set(r->started, r->nstarted);
+            }
+        }
+        break;
+    case RD_JOB_MARK_REMOTE:
+        if (r->err == ABS_OK) {
+            started_drop(r->id);
+            started_pick();
         }
         break;
     case RD_JOB_DOWNLOAD:

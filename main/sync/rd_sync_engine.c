@@ -217,9 +217,31 @@ static rd_progress_t *record_for(all_ctx_t *ctx, const book_ref_t *b, const rd_p
     return rd_sync_load(ctx->s, b->id, ctx->tmp) == 0 ? ctx->tmp : NULL;
 }
 
+/* Keep a book that was started elsewhere and isn't on the card (rd_sync_t.started). */
+static void note_started(rd_sync_t *s, const abs_progress_t *r)
+{
+    if (!rd_merge_remote_relevant(r) || r->is_finished || r->hide_from_continue) return;
+    if (!r->ebook_location[0] && !(r->ebook_progress > 0)) return;
+    int at = s->nstarted;
+    while (at > 0 && s->started[at - 1].last_update < r->last_update) at--;
+    if (at >= RD_STARTED_MAX) return;
+    /* a folder without the book is a failed download: still not on the card */
+    char path[320];
+    struct stat st;
+    if (snprintf(path, sizeof(path), "%s/%s/book.epub", s->books_dir, r->item_id) >= (int)sizeof(path)) return;
+    if (stat(path, &st) == 0) return;
+    if (s->nstarted < RD_STARTED_MAX) s->nstarted++;
+    memmove(&s->started[at + 1], &s->started[at], sizeof(s->started[0]) * (size_t)(s->nstarted - 1 - at));
+    rd_started_t *n = &s->started[at];
+    snprintf(n->item_id, sizeof(n->item_id), "%s", r->item_id);
+    n->progress = r->ebook_progress;
+    n->last_update = r->last_update;
+}
+
 static void on_remote(const abs_progress_t *remote, void *arg)
 {
     all_ctx_t *ctx = arg;
+    note_started(ctx->s, remote);
     for (int i = 0; i < ctx->n; i++) {
         book_ref_t *b = &ctx->books[i];
         if (strcmp(b->id, remote->item_id) != 0) continue;
@@ -272,6 +294,7 @@ static int list_books(const char *dir, book_ref_t **out)
 abs_err_t rd_sync_all(rd_sync_t *s)
 {
     s->open_changed = false;
+    s->nstarted = 0;
     all_ctx_t ctx = {.s = s, .err = ABS_OK};
     ctx.n = list_books(s->books_dir, &ctx.books);
     if (ctx.n < 0) return ABS_ERR_NOMEM;

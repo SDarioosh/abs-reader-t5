@@ -19,12 +19,43 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #include "rd_book_internal.h"
 
 #define CH_HDR 24u
 #define CH_REC 28u
 #define IMG_FILE_NONE 0xFFFFu
 #define IMG_FILE_HIDDEN 0xFFFEu
+
+void *rd_mem_realloc(void *p, size_t n)
+{
+#ifdef ESP_PLATFORM
+    void *q = heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (q) {
+        return q;
+    }
+#endif
+    return realloc(p, n);
+}
+
+void *rd_mem_alloc(size_t n)
+{
+    return rd_mem_realloc(NULL, n);
+}
+
+void *rd_mem_calloc(size_t n, size_t size)
+{
+    if (size && n > SIZE_MAX / size) {
+        return NULL;
+    }
+    void *p = rd_mem_alloc(n * size);
+    if (p) {
+        memset(p, 0, n * size);
+    }
+    return p;
+}
 
 void rd_buf_put(rd_buf_t *b, const void *data, size_t len)
 {
@@ -36,7 +67,7 @@ void rd_buf_put(rd_buf_t *b, const void *data, size_t len)
         while (n < b->len + len) {
             n *= 2;
         }
-        uint8_t *d = realloc(b->data, n);
+        uint8_t *d = rd_mem_realloc(b->data, n);
         if (!d) {
             b->oom = true;
             return;
@@ -187,8 +218,8 @@ char *rd_read_file(const char *path, size_t *len)
         n = ftell(f);
     }
     if (n >= 0 && fseek(f, 0, SEEK_SET) == 0) {
-        buf = malloc((size_t)n + 1);
-        if (buf && fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        buf = rd_mem_alloc((size_t)n + 1);
+        if (buf && rd_io_read(f, buf, (size_t)n) != (size_t)n) {
             free(buf);
             buf = NULL;
         }
@@ -282,8 +313,8 @@ int rd_chapter_load(const char *cache_dir, int spine, rd_chapter_t *ch)
     char *text = buf + CH_HDR + nb * CH_REC;
     const uint8_t *runs = (const uint8_t *)text + tlen;
     char *paths = (char *)runs + nr * 4u;
-    ch->blocks = calloc(nb ? nb : 1, sizeof(rd_block_t));
-    ch->runs = calloc(nr ? nr : 1, sizeof(rd_run_t));
+    ch->blocks = rd_mem_calloc(nb ? nb : 1, sizeof(rd_block_t));
+    ch->runs = rd_mem_calloc(nr ? nr : 1, sizeof(rd_run_t));
     if (!ch->blocks || !ch->runs) {
         free(buf);
         rd_chapter_free(ch);

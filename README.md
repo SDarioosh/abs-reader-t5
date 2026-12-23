@@ -238,6 +238,11 @@ read", the time left in the book at your own reading speed, and a progress bar. 
 the book at your place. It is the book you read last (the one a wake opens), here or, after a
 sync, on another device; a book hidden from "Continue" on the server isn't offered.
 
+Ebooks you started on another device and haven't downloaded here show at the top of *All books*
+too, the last read first (up to three, from any library), after each sync. If no book on the
+card is in progress, the first of them is the panel. Tap one for its page and *Download*; it
+then opens at the place you reached.
+
 **Grid of covers.** On *On this reader*, the square button left of *Sort* shows the books as
 a grid of covers, three by three, with the title and how much is read under each (tap a cover
 for its page); the same button goes back to the list. The choice is remembered.
