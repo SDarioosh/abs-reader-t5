@@ -285,7 +285,10 @@ esp_err_t t5_board_init(void)
     /* The SD card and the LoRa radio share one SPI bus: both chip selects high (deselected)
      * before anything starts the bus, as LilyGO's sd_card example does. The radio's rail is
      * switched off below; its CS is still held high so it can never drive MISO. */
-    gpio_hold_dis(T5_SD_CS); /* held high through deep sleep (park_pins_for_sleep) */
+    /* held through deep sleep (park_pins_for_sleep): CS high, MOSI and SCLK low */
+    gpio_hold_dis(T5_SD_CS);
+    gpio_hold_dis(T5_SPI_MOSI);
+    gpio_hold_dis(T5_SPI_SCLK);
     const gpio_config_t cs = {
         .pin_bit_mask = (1ULL << T5_LORA_CS) | (1ULL << T5_SD_CS),
         .mode = GPIO_MODE_OUTPUT,
@@ -937,9 +940,17 @@ void t5_board_sleep_if_button_stuck(void)
  * - GT911 INT (3) and RST (9) low: without this both float, and the touch chip can sit in
  *   normal mode (8 mA typical) all night. rd_touch_init()'s reset frees them.
  * - SD card CS (12) high: a floating CS can select the card on noise.
- * - LoRa CS (46) and UART0 TX (43, wired to the GPS RX) as inputs: driven high they feed the
- *   switched-off LoRa/GPS rail through the modules' input diodes. t5_board_init() and the
- *   wake-up reset set them up again. */
+ * - SD card MOSI (13) and SCLK (14) low: the card stays powered (it is on the main 3.3 V) and
+ *   neither line has a pull-up (schematic: R13 and R15 not fitted), so in deep sleep they
+ *   floated into the card's inputs. Low, not high: the same lines run to the radio, whose rail
+ *   is off. t5_board_init() frees them before the SPI bus starts.
+ * - LoRa CS (46), UART0 TX (43, wired to the GPS RX) and UART0 RX (44, no pull-up) as plain
+ *   inputs: driven or pulled high they feed the switched-off LoRa/GPS rail through the
+ *   modules' input diodes. t5_board_init() and the wake-up reset set them up again.
+ * - e-paper STV, STH, LEH and CKV low: the panel's logic supply is off in sleep, and STV idles
+ *   high, which fed the panel through its inputs all night. epdiy sets them up again at init
+ *   (t5_board_init() frees the deep-sleep hold first). The data lines and CKH are RTC pads
+ *   that float in sleep, which costs nothing with the panel unpowered. */
 static void park_pins_for_sleep(void)
 {
     const gpio_config_t low = {
@@ -959,11 +970,34 @@ static void park_pins_for_sleep(void)
     gpio_set_level(T5_SD_CS, 1);
     gpio_hold_en(T5_SD_CS);
 
+    const gpio_config_t spi_low = {
+        .pin_bit_mask = (1ULL << T5_SPI_MOSI) | (1ULL << T5_SPI_SCLK),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_set_level(T5_SPI_MOSI, 0);
+    gpio_set_level(T5_SPI_SCLK, 0);
+    gpio_config(&spi_low);
+    gpio_set_level(T5_SPI_MOSI, 0);
+    gpio_set_level(T5_SPI_SCLK, 0);
+    gpio_hold_en(T5_SPI_MOSI);
+    gpio_hold_en(T5_SPI_SCLK);
+
     const gpio_config_t hiz = {
-        .pin_bit_mask = (1ULL << T5_LORA_CS) | (1ULL << T5_UART0_TX),
+        .pin_bit_mask = (1ULL << T5_LORA_CS) | (1ULL << T5_UART0_TX) | (1ULL << T5_UART0_RX),
         .mode = GPIO_MODE_INPUT,
     };
     gpio_config(&hiz);
+
+    const gpio_config_t epd_low = {
+        .pin_bit_mask = (1ULL << T5_EPD_STH) | (1ULL << T5_EPD_LEH) | (1ULL << T5_EPD_STV) |
+                        (1ULL << T5_EPD_CKV),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&epd_low);
+    gpio_set_level(T5_EPD_STH, 0);
+    gpio_set_level(T5_EPD_LEH, 0);
+    gpio_set_level(T5_EPD_STV, 0);
+    gpio_set_level(T5_EPD_CKV, 0);
 }
 
 /* The PCA9535 pulls its INT line (10K pull-up, GPIO38) low after any input change until a

@@ -122,7 +122,43 @@ Bench check, on battery only (USB power keeps parts of the board up):
 
 | State | Before (e046bda) | After |
 |---|---|---|
-| Deep sleep, on battery | ~8.75 mA (16 h average) | |
+| Deep sleep, on battery | ~8.75 mA (16 h average) | ~4.18 mA (54 h average, 223 mAh) |
+
+### Second pass (2026-12-24)
+
+The owner's 54 h run after PR 8 used 223 mAh, about 4.18 mA: half the old draw, but well above
+LilyGo's 0.87 mA. Nothing wakes the reader in this sleep: `sleep_now()` and `cannot_start()`
+both call `t5_board_deep_sleep(0)`, EXT0 on BOOT is the only wake, and the only timer wake is the
+60 s recheck when BOOT is still held down 10 s after the sleep starts. So the 4.18 mA should be
+a steady draw; the bench check below tells the two apart. What was still leaking, from the
+schematic (V1.0 24-12-24) and epdiy's v7 board:
+
+- SD card MOSI (GPIO13) and SCLK (GPIO14) floated. They are RTC pads, so they lose their level
+  in deep sleep unless held, they have no pull-ups (R13 and R15 are not fitted; only MISO has
+  R16 10K), and the card stays powered on the main 3.3 V. A powered card with floating clock and
+  command inputs can draw anywhere from nothing to a few mA, depending on the card. Now held low.
+- e-paper STV (GPIO45) stayed high. epdiy idles STV high, and `gpio_deep_sleep_hold_en()` holds
+  the digital pads (41, 42, 45, 48) at their last level, while the panel's logic supply (EPD_VDD,
+  the TPS65185's V3P3 switch) is off in sleep: the panel was powered through its STV input. Now
+  STV, STH, LEH and CKV are driven low before the hold.
+- UART0 RX (GPIO44, from the GPS TX) kept the ESP32's weak pull-up into the GPS's switched-off
+  rail. Now a plain input.
+
+What firmware still can't change: SPI MISO's 10K pull-up (R16) also feeds the switched-off
+LoRa radio's MISO pin, up to about 0.25 mA; and the SD card's own standby current.
+
+Bench check, steady draw or periodic wakes (battery only, USB unplugged, meter in series with
+the battery lead):
+1. Sleep the reader (hold BOOT 1 s) and wait 30 s for the Asleep screen to finish.
+2. Watch the meter for two minutes, with its min/max mode on if it has one. A steady reading
+   is a steady draw. Jumps to 30 mA or more every so often are wakes; note how often.
+3. Still asleep, push the memory card in to release it and take it out, then read the meter
+   again. The drop is the card's share. Put the card back before waking the reader.
+
+| State | Before (PR 8) | After |
+|---|---|---|
+| Deep sleep, card in | ~4.18 mA (54 h average) | |
+| Deep sleep, card out | | |
 
 ## Idle power audit (2026-12-22)
 

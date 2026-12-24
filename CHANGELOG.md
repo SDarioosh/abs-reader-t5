@@ -6,6 +6,11 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- Less battery used while asleep, again. Two lines to the memory card were left floating in
+  sleep (the card stays powered), and one e-paper control line stayed high into the switched-off
+  panel. Both are now held low, and the GPS serial line no longer pulls up into the GPS's
+  switched-off supply.
+
 ## 0.3.0 (2026-12-23)
 
 - Ebooks you started on another device show at the top of **All books**, up to three, even
