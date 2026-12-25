@@ -716,7 +716,8 @@ static void reading_build(void)
 {
     R.n = 0;
     if (!R.v) {
-        R.v = calloc(MAX_DL + RD_STARTED_SHOW, sizeof(*R.v));
+        /* ~4 KB: PSRAM, as plain calloc would take it from internal RAM */
+        R.v = heap_caps_calloc(MAX_DL + RD_STARTED_SHOW, sizeof(*R.v), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!R.v) {
             return;
         }

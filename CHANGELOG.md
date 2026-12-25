@@ -6,6 +6,13 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- The home screen no longer loads the whole library. Its first tab, **Reading**, lists the
+  books you are in the middle of, here and on other devices (up to ten), the last read first.
+  **Search** finds any other book, and now looks in every book library on the server. The
+  library list could hold up to 2,000 books in memory (about 400 bytes each); the Reading list
+  needs about 8 KB. Sorting the server's list and picking a library are gone with it; Sort
+  still works on **On this reader**.
+
 ## 0.3.0 (2026-12-23)
 
 - Ebooks you started on another device show at the top of **All books**, up to three, even

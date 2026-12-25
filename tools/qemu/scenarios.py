@@ -51,7 +51,7 @@ SEARCH = walk.SEARCH                       # the header's Search button (both ta
 NEW_SEARCH = (106, 914)
 # A word that finds each book the scenarios open (the keyboard types letters and spaces).
 WORDS = {"Lantern Test Book": "lantern", "Harbour Ledger": "harbour", "Quiet Orchard": "orchard",
-         EDGE: "edge", "Locked Test Book": "locked", LONG: "extraordinarily"}
+         EDGE: "edge", "Locked Test Book": "locked", LONG: "winding"}
 REFRESH = (468, 914)
 RETRY = (97, 914)
 STAY = (385, 560)
@@ -285,7 +285,9 @@ class Scenarios(walk.Walk):
                    "the first row under the panel isn't the book read next to last")
         self.act("button boot", quiet=2)
         for t in books:                          # back as it was for the scenarios after
-            walk.api("DELETE", f"/api/me/progress/{self.ids[t]}", self.token)
+            p = self.server_progress(self.ids[t])  # deleted by the progress entry's own id
+            if p.get("id"):
+                walk.api("DELETE", f"/api/me/progress/{p['id']}", self.token)
         self.tap(REFRESH, wait=r"library: home: synced", timeout=90)
         return "panel: Zz Filler 12, then Zz Filler 11 (last read first)"
 
@@ -491,12 +493,14 @@ class Scenarios(walk.Walk):
         self.open_detail("Harbour Ledger")
         # long enough that the download is still running when the book screen is back, also
         # when the emulator is slow to draw it
-        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=25, count=1)
+        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=40, count=1)
         m = e.mark()
         self.tap(walk.BOTTOM, quiet=1)
         time.sleep(2)
-        self.act("button boot", quiet=2)               # back to the library
-        state = self.open_detail("Harbour Ledger")       # the same book again
+        self.act("button boot", quiet=2)               # back to the search results
+        m2 = e.mark()
+        self.tap(walk.search_row(0), wait=r"detail: ")  # the same book again
+        state = e.wait_for(rf"detail: {item}: ", 10, since=m2).string.split(": ")[-1]
         e.settle(2)
         self.shot("reopened-mid-download")
         self.tap(walk.BOTTOM, quiet=2)                   # Download again (or Cancel)
@@ -754,7 +758,11 @@ class Scenarios(walk.Walk):
         refresh, and checks the key again. The key stays in flash, so once the server accepts
         it again a restart signs in with no one typing anything."""
         e = self.e
-        self.home()                                      # the scenario before may leave a book open
+        # The scenario before may leave a book open under the home screen, and Refresh syncs
+        # only with the reader closed (as BOOT closes it on the T5): open it and close it.
+        self.reader()
+        self.close_reader()
+        self.home()
         self.proxy.add(".*", r"/api/", "unauth")
         m0 = self.proxy.mark()
         m = e.mark()

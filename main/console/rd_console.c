@@ -264,8 +264,6 @@ static int cmd_settings(int argc, char **argv)
     if (rd_settings_load_account(s, sizeof(s), u, sizeof(u), id, sizeof(id))) {
         printf("key accepted by: %s as %s\n", s, u);
     }
-    rd_settings_get_str("lib_id", id, sizeof(id));
-    printf("library id: %s\n", id[0] ? id : "-");
     rd_settings_get_str("last_book", id, sizeof(id));
     printf("last book: %s\n", id[0] ? id : "-");
     const rd_prefs_t *p = &a->prefs;

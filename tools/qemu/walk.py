@@ -221,7 +221,8 @@ class Walk:
         for c in text:
             xy = key_xy(c)
             e.cmd(f"tap {xy[0]} {xy[1]}")
-            time.sleep(0.5)
+            time.sleep(0.6)
+        time.sleep(1)                           # let the last keys drain before Done
         e.cmd(f"tap {KB_DONE[0]} {KB_DONE[1]}")
 
     def step(self, name, fn):
