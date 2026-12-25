@@ -114,7 +114,7 @@ bool rd_merge_missing_means_deleted(const rd_progress_t *local, int64_t requeste
 /* ---- sync engine (uses abs_client + the progress files) ------------------------------- */
 
 /* An ebook the server has a reading position for, but which isn't on this card. */
-#define RD_STARTED_MAX 6
+#define RD_STARTED_MAX 10
 typedef struct {
     char item_id[ABS_ID_LEN];
     double progress;     /* 0..1 */

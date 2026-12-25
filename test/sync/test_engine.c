@@ -534,7 +534,7 @@ static void sync_all_keeps_a_record_pushed_just_before_the_list(void)
     rm_book("x");
 }
 
-/* Ebooks started on another device that aren't on the card, for the library's first page. */
+/* Ebooks started on another device that aren't on the card, for the Reading tab. */
 static void sync_all_lists_ebooks_started_elsewhere(void)
 {
     env_t e;
@@ -562,14 +562,16 @@ static void sync_all_lists_ebooks_started_elsewhere(void)
     CHECK_EQ_STR(e.sync.started[2].item_id, "old");
 
     /* More than fit, oldest listed first: the last read ones are kept, in order. */
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < RD_STARTED_MAX + 2; i++) {
         char id[16];
         snprintf(id, sizeof(id), "m%d", i);
         fake_abs_put(&e.srv, id, "epubcfi(/6/2!/4)", 0.2, false, t + 100 + i);
     }
     CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK); /* starts a new list, not after the old one */
     CHECK_EQ_INT(e.sync.nstarted, RD_STARTED_MAX);
-    CHECK_EQ_STR(e.sync.started[0].item_id, "m7");
+    char want[16];
+    snprintf(want, sizeof(want), "m%d", RD_STARTED_MAX + 1);
+    CHECK_EQ_STR(e.sync.started[0].item_id, want);
     CHECK_EQ_STR(e.sync.started[RD_STARTED_MAX - 1].item_id, "m2");
     remove(epub);
     rm_book("here");

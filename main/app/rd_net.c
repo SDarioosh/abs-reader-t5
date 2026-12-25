@@ -33,7 +33,6 @@ static const char *TAG = "net";
 /* TLS handshakes, cJSON trees and the EPUB converter's tokenizer all run on this stack. */
 #define TASK_STACK 16384
 #define DEFAULT_WIFI_MS 20000
-#define MAX_LIBS 16
 #define PROGRESS_EVERY_MS 600
 /* Covers are a nicety: a short wait for Wi-Fi, and no retry of a known miss. */
 #define COVER_WIFI_MS 8000
@@ -72,7 +71,7 @@ static abs_err_t cover_big(const char *id);
 const char *rd_job_name(rd_job_kind_t k)
 {
     static const char *const names[RD_JOB_COUNT] = {
-        "sign-in", "libraries", "items", "sync all", "download", "convert", "push", "pull",
+        "sign-in", "sync all", "download", "convert", "push", "pull",
         "sync book", "mark", "covers", "cover", "update check", "update", "wifi scan", "wifi test",
         "setup start", "setup stop", "search",
     };
@@ -114,7 +113,6 @@ void rd_net_covers_abandon(void)
 void rd_job_result_free(rd_job_result_t *r)
 {
     if (r) {
-        free(r->libs);
         free(r->items);
         free(r->aps);
         free(r->started);
@@ -232,8 +230,7 @@ static void job_sign_in(rd_job_result_t *r)
         return;
     }
     /* The key was put in NVS over the console (client_prepare loaded it); the server checks it
-     * and names the user. The library list opens the first book library, or the one
-     * config.json names ("library"). */
+     * and names the user. */
     char key[ABS_TOKEN_LEN];
     snprintf(key, sizeof(key), "%s", s_client.tokens.access);
     if (!key[0]) {
@@ -323,43 +320,6 @@ static void job_setup_start(const rd_job_t *j, rd_job_result_t *r)
     r->err = ABS_OK;
 }
 
-static void job_libraries(rd_job_result_t *r)
-{
-    r->libs = calloc(MAX_LIBS, sizeof(abs_library_t));
-    if (!r->libs) {
-        r->err = ABS_ERR_NOMEM;
-        return;
-    }
-    const int n = abs_libraries(&s_client, r->libs, MAX_LIBS);
-    if (n < 0) {
-        fail(r, n, NULL);
-        return;
-    }
-    r->count = n;
-    r->err = ABS_OK;
-}
-
-static void job_items(const rd_job_t *j, rd_job_result_t *r)
-{
-    const int limit = j->limit > 0 ? j->limit : 20;
-    r->items = calloc((size_t)limit, sizeof(abs_item_t));
-    if (!r->items) {
-        r->err = ABS_ERR_NOMEM;
-        return;
-    }
-    int total = 0;
-    const int n = abs_library_items(&s_client, j->id, j->page, limit, (abs_sort_t)j->sort, j->desc,
-                                    r->items, limit, &total);
-    if (n < 0) {
-        fail(r, n, NULL);
-        return;
-    }
-    r->count = n;
-    r->total = total;
-    r->page = j->page;
-    r->err = ABS_OK;
-}
-
 static void job_search(const rd_job_t *j, rd_job_result_t *r)
 {
     r->items = calloc(SEARCH_LIMIT, sizeof(abs_item_t));
@@ -367,7 +327,7 @@ static void job_search(const rd_job_t *j, rd_job_result_t *r)
         r->err = ABS_ERR_NOMEM;
         return;
     }
-    const int n = abs_search(&s_client, j->id, j->text, SEARCH_LIMIT, r->items, SEARCH_LIMIT);
+    const int n = abs_search_all(&s_client, j->text, SEARCH_LIMIT, r->items, SEARCH_LIMIT);
     if (n < 0) {
         fail(r, n, NULL);
         return;
@@ -799,6 +759,7 @@ static void find_started(const rd_sync_t *s, rd_job_result_t *r)
         }
         if (it && strcasecmp(it->ebook_format, "epub") == 0) {
             r->started[r->nstarted].item = *it;
+            r->started[r->nstarted].read_at = s->started[i].last_update;
             r->started[r->nstarted++].progress = s->started[i].progress;
         }
     }
@@ -1044,8 +1005,6 @@ static void run(const rd_job_t *j)
     }
     switch (j->kind) {
     case RD_JOB_SIGN_IN: job_sign_in(r); break;
-    case RD_JOB_LIBRARIES: job_libraries(r); break;
-    case RD_JOB_ITEMS: job_items(j, r); break;
     case RD_JOB_SYNC_ALL: job_sync_all(r); break;
     case RD_JOB_DOWNLOAD: job_download(j, r, &held); break;
     case RD_JOB_CONVERT: convert(RD_JOB_CONVERT, j->id, r); break;

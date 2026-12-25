@@ -1,8 +1,8 @@
 # abs-reader-t5
 
 An e-reader for the **LilyGO T5 E-Paper Pro** that reads the ebooks of an
-[Audiobookshelf](https://www.audiobookshelf.org/) server. It lists a library's ebooks,
-downloads EPUBs to the microSD card, shows them with adjustable text formatting, and keeps
+[Audiobookshelf](https://www.audiobookshelf.org/) server. It shows the ebooks you are reading,
+finds any other with a search, downloads EPUBs to the microSD card, shows them with adjustable text formatting, and keeps
 the reading position in sync with the server both ways, so the ABS web reader, the ABS apps
 and this device pick up where the others left off. Reading works offline; positions are
 pushed when Wi-Fi is there.
@@ -32,7 +32,8 @@ Once someone has set the reader up (below), this is all there is to it:
   minutes and shows the cover of your book with how far you are.
 - **Charge:** plug in the USB cable **without** holding BOOT. (Holding BOOT while plugging in
   makes the reader look dead; unplug and plug in again.)
-- **A new book:** in the library, tap a book, then **Download**, then **Open**.
+- **A new book:** tap **Search**, type a word from the title, tap the book, then **Download**,
+  then **Open**.
 - **Giving it away:** Settings > About this reader > **Reset this reader**.
 
 ## Hardware
@@ -59,8 +60,7 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
   ],
   "server": "https://<your-audiobookshelf-server>",
   "headers": {"<Header-Name>": "<value>"},
-  "timezone": "EST5EDT,M3.2.0,M11.1.0",
-  "library": "<library name>"
+  "timezone": "EST5EDT,M3.2.0,M11.1.0"
 }
 ```
 
@@ -70,7 +70,7 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
 | `server` | the ABS address as you open it in a browser (a sub-path like `https://host/audiobookshelf` works) |
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
-| `library` | optional name of the library to open first (else the first book library). If it is gone, the reader says which library it shows instead. |
+| `library` | no longer used: Search looks in every book library. Older cards that have it still work. |
 | `update_url` | optional https address of a firmware image (`build/abs_reader_t5.bin`) for **Settings > Update the reader**, in place of the latest GitHub release. See [Updates](#updates). |
 | `console` | optional, default `false`: `true` starts the USB serial console (`abs>`), whose commands can drive the whole reader and read the card. Turn it on for testing; leave it off on a reader you give away. The emulator always has it. |
 
@@ -133,7 +133,7 @@ The card holds everything else under `/abs-reader/`:
 - `books/<item id>/`: the EPUB, `meta.json`, the converted `cache/`, `progress.json` (the
   local position and sync state) and `sleep.rdc` (the book's cover, ready for the sleep
   screen).
-- `covers/`: the cover thumbnails of the library list (`<item id>-t.rdc`) and the larger
+- `covers/`: the cover thumbnails of the lists (`<item id>-t.rdc`) and the larger
   cover of the book screen (`<item id>-d.rdc`). Safe to delete; they are fetched again.
 
 ## Build
@@ -220,17 +220,23 @@ slots. Settings, the session and the card are kept.
 
 ## Using it
 
-**Library.** Two tabs: *All books* (the server's ebooks, needs Wi-Fi) and *On this reader*
-(what is on the card, works offline). Swipe up/down or use the arrows to page, swipe left/right to
-switch tabs; after a book is closed the list comes back on the tab it was opened from. Each book shows its cover, title, author and format; covers are fetched in the
-background while a page is shown and cached on the card (a plain frame stands in until one
-arrives, or when the book has none); books on the card are marked
-"On card" with their progress; non-EPUB books say "PDF: not supported" (or their format).
-*Sort* cycles title, author, date added on *All books*; on *On this reader* it cycles
-*Recent* (the book read last first, from the positions on the card, so it works offline; the
-first choice), title, author and newest download, and is remembered. Tap the library name at
-the top to pick another library. *Refresh* reloads the list and syncs the positions of all
-downloaded books.
+**Home.** Two tabs: *Reading* (the books you are in the middle of) and *On this reader*
+(everything on the card, works offline). The whole server library is not listed: *Search*
+finds any other book. Swipe up/down or use the arrows to page, swipe left/right to switch
+tabs; after a book is closed the home screen comes back on the tab it was opened from. Each
+book shows its cover, title and author; covers are fetched in the background while a page is
+shown and cached on the card (a plain frame stands in until one arrives, or when the book has
+none).
+
+*Reading* lists the books on the card that have a saved position and aren't finished, and the
+ebooks you started on another device (up to ten, from any library, after each sync), the last
+read first. A book on the card opens at your place; one that isn't here yet opens its page,
+with *Download*. A downloaded book you haven't started is under *On this reader*. *Refresh*
+syncs the positions of all downloaded books and looks for books started elsewhere.
+
+On *On this reader*, *Sort* cycles *Recent* (the book read last first, from the positions on
+the card, so it works offline; the first choice), title, author and newest download, and is
+remembered.
 
 **Continue reading.** When a book on the card has a saved position (and isn't finished), the
 first page of both tabs starts with a panel for it: the cover, title, author, chapter, "47%
@@ -238,18 +244,16 @@ read", the time left in the book at your own reading speed, and a progress bar. 
 the book at your place. It is the book you read last (the one a wake opens), here or, after a
 sync, on another device; a book hidden from "Continue" on the server isn't offered.
 
-Ebooks you started on another device and haven't downloaded here show at the top of *All books*
-too, the last read first (up to three, from any library), after each sync. If no book on the
-card is in progress, the first of them is the panel. Tap one for its page and *Download*; it
-then opens at the place you reached.
+If no book on the card is in progress, the book you read last elsewhere is the panel. Tap it for
+its page and *Download*; it then opens at the place you reached.
 
 **Grid of covers.** On *On this reader*, the square button left of *Sort* shows the books as
 a grid of covers, three by three, with the title and how much is read under each (tap a cover
 for its page); the same button goes back to the list. The choice is remembered.
 
-**Search.** *Search* at the top of *All books* (when online) opens the keyboard: type a word
-from the title and *Done*. The library's ebooks that match are listed like the
-library, with covers and "On card" marks; tap one for its page, *Back* returns to the results,
+**Search.** *Search* at the top of the home screen (when online) opens the keyboard: type a word
+from the title and *Done*. The ebooks that match, from every book library on the server, are
+listed with covers and "On card" marks; tap one for its page, *Back* returns to the results,
 *New search* types another. Up to 25 matches are listed; type more of the title to narrow
 it. Offline, or when the server doesn't answer, it says so in plain words, with *Retry*.
 
@@ -266,7 +270,7 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 | tap the bottom edge (the footer strip, 48 px) | the next footer choice; while it says "‹ Back to 34%", back there |
 | tap the top strip or the centre, long press, swipe down | menu |
 | swipe left / right | next / previous page |
-| BOOT short | back to the library (position saved and pushed) |
+| BOOT short | back to the home screen (position saved and pushed) |
 | BOOT held 1 s | deep sleep (the screen shows the book's cover) |
 | side button short | next page (*Side button: Light*: front light on / off) |
 | side button held 1 s | previous page (*Side button: Light*: clean refresh) |
@@ -301,7 +305,7 @@ my place*, *Mark as finished*, *Screen and sleep* (how often the screen does a c
 fast black-and-white page turns, the sleep timeout, and what the side button does on a page:
 *Turn pages* or *Light*), *Clear ghosting* (one clean refresh of the page), and after a jump
 *Back to where I was*. *Back* (or BOOT) in the menu closes
-the book and goes to the library; *Back to the book* (or a swipe up) returns to the page.
+the book and goes to the home screen; *Back to the book* (or a swipe up) returns to the page.
 Changing the text settings re-paginates when you leave the page and keeps the first word of
 the page on screen.
 
@@ -327,10 +331,10 @@ the same page.
 whatever it showed last and nothing responds, so the reader looks dead. Unplug the cable and
 plug it in again without touching BOOT and it starts normally.
 
-**Settings** (button at the bottom of the library): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
+**Settings** (button at the bottom of the home screen): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
 the screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
 account, battery, card, version, last sync, how it last started and the last problem, and
-*Reset this reader*). Every screen above the library has a **Back** button at the top left.
+*Reset this reader*). Every screen above the home screen has a **Back** button at the top left.
 
 **Crash notes and the log.** The reader keeps a small log on the card,
 `/abs-reader/log.txt` (at most 128 KB, then it moves to `log.old.txt` and starts again):
@@ -371,7 +375,7 @@ not on the card.
 
 Away from every saved network, the reader stops looking for a while (5 minutes, then longer,
 up to an hour) before its own background syncs try again; reading is not affected, positions
-are kept and sent later, and anything you ask for (the library, *Sync now*) always tries.
+are kept and sent later, and anything you ask for (*Refresh*, *Sync now*) always tries.
 
 **Light** (Settings, or the reader's menu): brightness by tapping a bar, Dimmer/Brighter or
 quick levels, and how long the light stays on after the last touch (1, 3, 10 minutes or
@@ -392,7 +396,7 @@ close/sleep) and marked as not yet sent. The position is pushed to ABS when you 
 book, every 5 minutes while reading if it changed, with *Sync now*, and before deep sleep.
 Opening a book asks the server for its position (Wi-Fi gets 5 seconds; reading starts at
 once either way); if another device is further on, the reader asks "Jump to ... from another
-device?" (*Jump* or *Stay*; Stay makes this page the newest). Refreshing the library syncs
+device?" (*Jump* or *Stay*; Stay makes this page the newest). *Refresh* on the home screen syncs
 every downloaded book. Positions are exchanged as EPUB CFIs in ABS's own format, so the ABS
 web reader opens at the same place. The device's clock is corrected from the server's
 `Date` header so "newer" means the same thing on both sides. *Mark unread* deletes the

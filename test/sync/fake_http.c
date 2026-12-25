@@ -154,7 +154,7 @@ void fake_abs_init(fake_abs_t *s, int64_t (*now)(void), const char *token)
 
 fake_rec_t *fake_abs_find(fake_abs_t *s, const char *item)
 {
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < (int)(sizeof(s->recs) / sizeof(s->recs[0])); i++) {
         if (s->recs[i].used && strcmp(s->recs[i].item, item) == 0) return &s->recs[i];
     }
     return NULL;
@@ -164,7 +164,7 @@ static fake_rec_t *find_or_add(fake_abs_t *s, const char *item)
 {
     fake_rec_t *r = fake_abs_find(s, item);
     if (r) return r;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < (int)(sizeof(s->recs) / sizeof(s->recs[0])); i++) {
         if (!s->recs[i].used) {
             r = &s->recs[i];
             memset(r, 0, sizeof(*r));
@@ -257,7 +257,7 @@ void fake_abs_handler(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *
             fake_respond(resp, 200, "OK");
         } else if (strcmp(req->method, "DELETE") == 0) {
             s->ndelete++;
-            for (int i = 0; i < 16; i++) {
+            for (int i = 0; i < (int)(sizeof(s->recs) / sizeof(s->recs[0])); i++) {
                 if (s->recs[i].used && strcmp(s->recs[i].id, id) == 0) {
                     s->recs[i].used = false;
                     fake_respond(resp, 200, "OK");
@@ -275,7 +275,7 @@ void fake_abs_handler(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *
         cJSON_AddStringToObject(o, "id", "u1");
         cJSON_AddStringToObject(o, "username", "reader");
         cJSON *list = cJSON_AddArrayToObject(o, "mediaProgress");
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < (int)(sizeof(s->recs) / sizeof(s->recs[0])); i++) {
             if (s->recs[i].used) cJSON_AddItemToArray(list, rec_json(&s->recs[i]));
         }
         respond_json(resp, o);

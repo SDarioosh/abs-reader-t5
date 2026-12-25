@@ -18,8 +18,6 @@ extern "C" {
 
 typedef enum {
     RD_JOB_SIGN_IN,     /* /status + /login; stores tokens, strips the password from config.json */
-    RD_JOB_LIBRARIES,   /* GET /api/libraries */
-    RD_JOB_ITEMS,       /* one page of a library's ebook items */
     RD_JOB_SYNC_ALL,    /* push dirty books, GET /api/me, merge into every downloaded book;
                            result.started = the ebooks started elsewhere that aren't here */
     RD_JOB_DOWNLOAD,    /* download item.id to the card, write meta.json, convert */
@@ -41,16 +39,14 @@ typedef enum {
     RD_JOB_SETUP_START, /* start the phone setup page (rd_setup_http.h) and hold Wi-Fi up until
                            SETUP_STOP; detail = the page's address, or why it didn't start */
     RD_JOB_SETUP_STOP,  /* stop the page and let Wi-Fi go */
-    RD_JOB_SEARCH,      /* search library id for job.text: result.items (count), ebooks only */
+    RD_JOB_SEARCH,      /* search every book library for job.text: result.items (count),
+                           ebooks only (abs_search_all) */
     RD_JOB_COUNT
 } rd_job_kind_t;
 
 typedef struct {
     rd_job_kind_t kind;
-    char id[ABS_ID_LEN];  /* library id (ITEMS) or item id */
-    int page, limit;      /* ITEMS: 0-based page of `limit` items */
-    uint8_t sort;         /* ITEMS: abs_sort_t */
-    bool desc;
+    char id[ABS_ID_LEN];  /* item id */
     bool flag;            /* MARK_REMOTE: true = finished, false = unread */
     int wifi_ms;          /* how long to wait for Wi-Fi; 0 = 20 s */
     abs_item_t item;      /* DOWNLOAD: what the library listed (title, author, format, size) */
@@ -64,11 +60,13 @@ typedef struct {
     uint32_t tag;         /* the caller's, copied to the result (which request it answers) */
 } rd_job_t;
 
-/* An EPUB with a reading position on the server that isn't on this card. */
-#define RD_STARTED_SHOW 3
+/* An EPUB with a reading position on the server that isn't on this card: the Reading tab's
+ * books from elsewhere (as many as rd_sync_all keeps). */
+#define RD_STARTED_SHOW RD_STARTED_MAX
 typedef struct {
     abs_item_t item;
     double progress; /* 0..1 */
+    int64_t read_at; /* the server's lastUpdate, ms: Reading's order */
 } rd_started_item_t;
 
 typedef struct {
@@ -76,10 +74,9 @@ typedef struct {
     int err;              /* abs_err_t; ABS_ERR_NETWORK also when Wi-Fi didn't come up */
     char detail[160];     /* one line for the screen when err != ABS_OK (a convert may leave a note on success) */
     char id[ABS_ID_LEN];
-    int count, total, page;
+    int count, total;
     uint32_t tag;         /* the job's tag */
-    abs_library_t *libs;  /* LIBRARIES (count) */
-    abs_item_t *items;    /* ITEMS (count of total) */
+    abs_item_t *items;    /* SEARCH (count; count == total: there may be more) */
     rd_wifi_ap_t *aps;    /* WIFI_SCAN (count) */
     rd_started_item_t *started; /* SYNC_ALL: nstarted (<= RD_STARTED_SHOW), last read first;
                                  * NULL when it couldn't be worked out (keep the last list) */
