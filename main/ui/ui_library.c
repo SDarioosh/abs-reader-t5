@@ -1,13 +1,23 @@
-/* Library: the server's ebook items of one library (paged, sorted, "On card" marks,
- * unsupported formats marked), and a Downloaded tab read from the card that works offline.
- * Swipe up/down pages, left/right switches the tab. Refreshing from the server also runs
- * rd_sync_all (positions of every downloaded book). Each tab has its own Sort: the server's
- * list by title, author or date added; the Downloaded tab also "Recent" (its default: the
- * book read last, here or on another device, or downloaded last, comes first), which needs
- * no server. Closing a book comes back to the tab it was opened from.
+/* Library: two tabs. Reading, the home tab: the books in progress, last read first, and Search
+ * for anything else. On this reader: the books on the card, which works offline.
  *
- * Search (All books tab, top right) opens the on-screen keyboard and lists the library's
- * matching ebooks in the same rows (RD_JOB_SEARCH), on a screen of its own with Back.
+ * Reading lists the books that have a position and aren't finished: those on the card (read
+ * here, or synced from another device) and, with the server, the ebooks started elsewhere that
+ * aren't downloaded yet (RD_JOB_SYNC_ALL, kept in memory, RD_STARTED_SHOW at most, whatever
+ * library they are in). It never loads the server's whole library: a book that isn't in
+ * progress is found with Search, or under On this reader once it is downloaded. Offline the tab
+ * still lists the books on the card that are in progress. A tap on a book that is here opens it
+ * at its place; one that isn't here opens its page, which has Download. Refresh syncs every
+ * downloaded book's position and asks the server again for the books started elsewhere.
+ *
+ * Search (top right, with the server) opens the on-screen keyboard and lists the matching
+ * ebooks of every book library (RD_JOB_SEARCH) in the same rows, on a screen of its own with
+ * Back.
+ *
+ * On this reader's Sort is the card's own order: "Recent" (its default: the book read last,
+ * here or on another device, or downloaded last, comes first), title, author or date added. It
+ * needs no server. Swipe up/down pages, left/right switches the tab. Closing a book comes back
+ * to the tab it was opened from.
  *
  * Each row has a cover thumbnail from the card. The page draws at once with placeholders for
  * the missing ones; one RD_JOB_COVERS job fetches them, and when it ends with new ones only
@@ -20,18 +30,14 @@
  * a delete, a closed book, a sync. A rescan keeps the meta.json of books it already knows and
  * reads only their progress.json again.
  *
- * Continue reading (as on Kindle and Kobo home screens): when a book on the card has a saved
- * position, the first page of both tabs starts with a panel the height of two rows: its cover,
- * title, author, the chapter, "% read" and the time left at the reader's own pace. One tap opens
- * it at its place. The list runs on under it, so paging counts the panel as two rows of the
- * first page (rows keep their height, and every later page is full). Its details are worked
- * out once per rescan (book.idx is read for the chapter and the words left), not per draw.
- *
- * Books started elsewhere: ebooks the server has a position for that aren't on the card (from
- * RD_JOB_SYNC_ALL, kept in memory) come first in All books, whatever library they are in. The
- * one read last is the panel when no book on the card is in progress; the others are rows under
- * it, counted as rows of the first page like the panel. A tap opens the book's page, which has
- * Download. Only with the server: offline they couldn't be fetched.
+ * Continue reading (as on Kindle and Kobo home screens): the first page of both tabs starts
+ * with a panel the height of two rows for the book read last: its cover, title, author, the
+ * chapter, "% read" and the time left at the reader's own pace. One tap opens it at its place.
+ * On Reading, when no book on the card is in progress, the book started elsewhere that was read
+ * last is the panel, and a tap opens its page. The list runs on under it, so paging counts the
+ * panel as two rows of the first page (rows keep their height, and every later page is full).
+ * Its details are worked out once per rescan (book.idx is read for the chapter and the words
+ * left), not per draw.
  *
  * On this reader can also show its books as a grid of covers, three by three, with the title
  * and "% read" under each (KOReader's mosaic, CrossInk's grid); Grid / List beside Sort
@@ -64,10 +70,7 @@
 
 static const char *TAG = "library";
 
-#define CHUNK 40         /* items per server request: five screens */
-#define MAX_ITEMS 2000   /* PSRAM: ~0.9 MB at most */
 #define MAX_DL 1000      /* books on the card the Downloaded tab lists: ~0.5 MB of PSRAM */
-#define MAX_LIBS 16
 #define TAB_Y TOP
 #define TAB_H 56
 #define LIST_Y (TAB_Y + TAB_H + 6)
@@ -100,12 +103,12 @@ static const char *TAG = "library";
 
 _Static_assert((LIST_BOTTOM - S_LIST_Y) / ITEM_H >= ROWS, "the search list has a page's rows");
 _Static_assert(RD_MEDIUM_H + 16 <= PANEL_SLOTS * ITEM_H - 10, "the panel's cover fits in it");
-_Static_assert(ROWS > PANEL_SLOTS + RD_STARTED_SHOW, "the first page has rows under the panel");
+_Static_assert(ROWS > PANEL_SLOTS, "the first page has rows under the panel");
 _Static_assert(CELL_W >= RD_MEDIUM_W + 8 && CELL_H >= RD_MEDIUM_H + 76, "a grid cell holds its cover and two lines");
 _Static_assert(PANEL_SLOTS * ITEM_H + 2 * CELL_H <= LIST_BOTTOM - LIST_Y, "the panel and two grid rows fit");
 
 enum {
-    A_TAB = 1, A_SORT, A_ROW, A_PREV, A_NEXT, A_STATUS, A_REFRESH, A_LIBS, A_PICK,
+    A_TAB = 1, A_SORT, A_ROW, A_PREV, A_NEXT, A_STATUS, A_REFRESH,
     A_SEARCH, A_SEARCH_AGAIN, A_SEARCH_RETRY, A_CONTINUE, A_VIEW,
 };
 
@@ -124,20 +127,11 @@ typedef struct {
 
 static struct {
     bool offline;
-    int tab; /* 0 server, 1 downloaded */
+    int tab; /* 0 Reading, 1 On this reader */
     int page[2];
-    /* server */
-    abs_library_t libs[MAX_LIBS];
-    int nlibs;
-    bool libs_loaded, loading, want_sync;
-    /* The list's generation: a new sort, library or refresh starts a new one, and answers to
-     * requests of an older one are dropped without holding up the new request. */
-    uint32_t gen, loading_gen;
-    rd_job_kind_t loading_kind;
-    char lib_id[ABS_ID_LEN], lib_name[96];
-    abs_item_t *items;
-    int nitems, total, cap;
-    bool capped; /* the list stopped short of total: MAX_ITEMS, or no memory for more */
+    /* Reading: the last Refresh (RD_JOB_SYNC_ALL with tag gen) */
+    uint32_t gen;
+    bool syncing, synced;
     char err[240];
     /* downloaded */
     dl_t *dl;
@@ -167,6 +161,14 @@ static struct {
     int n;
     int show[RD_STARTED_SHOW], nshow;
 } E;
+
+/* The Reading tab's rows (the panel's book not among them), last read first: >= 0 a book on
+ * the card (L.dl index), < 0 a book started elsewhere (-1 - E.show index). Built at each draw
+ * from L.dl and E, so a sort of the card or a new sync never leaves it stale. */
+static struct {
+    int *v; /* MAX_DL + RD_STARTED_SHOW */
+    int n;
+} R;
 
 /* The search screen. */
 #define SEARCH_MAX 25
@@ -549,95 +551,17 @@ static bool online(void)
     return !L.offline && rd_app()->signed_in;
 }
 
-static void request_chunk(int chunk)
-{
-    if ((L.loading && L.loading_gen == L.gen) || !online() || !L.lib_id[0]) {
-        return;
-    }
-    rd_job_t j = {.kind = RD_JOB_ITEMS, .page = chunk, .limit = CHUNK, .sort = rd_app()->prefs.sort,
-                  .desc = rd_app()->prefs.sort == ABS_SORT_ADDED, .tag = L.gen};
-    snprintf(j.id, sizeof(j.id), "%s", L.lib_id);
-    if (rd_net_submit(&j)) {
-        L.loading = true;
-        L.loading_gen = L.gen;
-        L.loading_kind = RD_JOB_ITEMS;
-    }
-}
-
-/* The answer to the request that `loading` stands for has come. */
-static void loading_done(const rd_job_result_t *r)
-{
-    if (L.loading && L.loading_gen == r->tag && L.loading_kind == r->kind) {
-        L.loading = false;
-    }
-}
-
-/* The list starts again (sort, library, refresh): what is on its way is for the old one. */
-static void new_list(void)
-{
-    L.gen++;
-    L.nitems = 0;
-    L.total = 0;
-    L.capped = false;
-    L.page[0] = 0;
-}
-
+/* Refresh: every downloaded book's position, and the books started elsewhere (Reading's rows),
+ * unless a book is open (its record lives in RAM). */
 static void refresh_server(void)
 {
-    if (!online()) {
+    if (!online() || ui_reader_is_open()) {
         return;
     }
     L.err[0] = '\0';
-    new_list();
-    covers_page_changed();
-    if (!L.libs_loaded) {
-        const rd_job_t j = {.kind = RD_JOB_LIBRARIES, .tag = L.gen};
-        if (rd_net_submit(&j)) {
-            L.loading = true;
-            L.loading_gen = L.gen;
-            L.loading_kind = RD_JOB_LIBRARIES;
-        }
-    } else {
-        request_chunk(0);
-    }
-    /* positions of every downloaded book, unless one is open (its record lives in RAM) */
-    if (!ui_reader_is_open()) {
-        const rd_job_t s = {.kind = RD_JOB_SYNC_ALL};
-        rd_net_submit(&s);
-    }
-}
-
-static void choose_library(void)
-{
-    const rd_app_state_t *a = rd_app();
-    char want[ABS_ID_LEN];
-    rd_settings_get_str("lib_id", want, sizeof(want));
-    int pick = -1;
-    for (int i = 0; i < L.nlibs && pick < 0; i++) {
-        if (strcmp(L.libs[i].id, want) == 0) {
-            pick = i;
-        }
-    }
-    for (int i = 0; i < L.nlibs && pick < 0 && a->cfg.library[0]; i++) {
-        if (strcasecmp(L.libs[i].name, a->cfg.library) == 0) {
-            pick = i;
-        }
-    }
-    if (pick < 0 && L.nlibs > 0) {
-        pick = 0;
-        /* the library this reader showed (or config.json names) is gone: say which one this is,
-         * once (it is saved below, so the next time it is found) */
-        if (want[0] || a->cfg.library[0]) {
-            ui_toast("Showing the library \"%.60s\"", L.libs[0].name);
-        }
-    }
-    if (pick >= 0) {
-        snprintf(L.lib_id, sizeof(L.lib_id), "%s", L.libs[pick].id);
-        snprintf(L.lib_name, sizeof(L.lib_name), "%s", L.libs[pick].name);
-        rd_settings_set_str("lib_id", L.lib_id);
-    } else {
-        L.lib_id[0] = '\0';
-        snprintf(L.err, sizeof(L.err), "No book library on this server");
+    const rd_job_t s = {.kind = RD_JOB_SYNC_ALL, .tag = ++L.gen};
+    if (rd_net_submit(&s)) {
+        L.syncing = true;
     }
 }
 
@@ -653,19 +577,13 @@ static void draw_cell_text(const EpdFont *f, int x0, int y, const char *s)
     }
 }
 
+/* On this reader's order. */
 static const char *sort_label(void)
 {
-    if (L.tab == 1) {
-        switch (dl_sort()) {
-        case DL_RECENT: return "Recent";
-        case DL_AUTHOR: return "By author";
-        case DL_ADDED: return "Newest";
-        default: return "By title";
-        }
-    }
-    switch (rd_app()->prefs.sort) {
-    case ABS_SORT_AUTHOR: return "By author";
-    case ABS_SORT_ADDED: return "Newest";
+    switch (dl_sort()) {
+    case DL_RECENT: return "Recent";
+    case DL_AUTHOR: return "By author";
+    case DL_ADDED: return "Newest";
     default: return "By title";
     }
 }
@@ -727,7 +645,7 @@ static void draw_view_button(EpdRect r)
 
 static void draw_tabs(void)
 {
-    const char *names[2] = {"All books", "On this reader"};
+    const char *names[2] = {"Reading", "On this reader"};
     int x = MARGIN;
     for (int t = 0; t < 2; t++) {
         const EpdFont *f = t == L.tab ? TEXT_B : TEXT;
@@ -739,10 +657,10 @@ static void draw_tabs(void)
         ui_hit((EpdRect){x - 10, TAB_Y, tw + 20, TAB_H}, A_TAB, t, false);
         x += tw + 34;
     }
-    const char *sl = sort_label();
-    const int sw = gfx_text_width(TEXT, sl) + 24;
-    ui_button((EpdRect){W - MARGIN - sw, TAB_Y + 6, sw, 44}, sl, A_SORT, 0, false);
     if (L.tab == 1) {
+        const char *sl = sort_label();
+        const int sw = gfx_text_width(TEXT, sl) + 24;
+        ui_button((EpdRect){W - MARGIN - sw, TAB_Y + 6, sw, 44}, sl, A_SORT, 0, false);
         draw_view_button((EpdRect){W - MARGIN - sw - 8 - 44, TAB_Y + 6, 44, 44});
     }
     gfx_hline(0, TAB_Y + TAB_H, W, 0x00);
@@ -759,33 +677,77 @@ static int per_page(void)
     return grid() ? GRID_N : ROWS;
 }
 
-/* Books started elsewhere that this tab shows: All books, with the server. */
+/* Books started elsewhere that this tab shows: Reading, with the server. */
 static int started_n(void)
 {
     return L.tab == 0 && online() ? E.nshow : 0;
 }
 
-/* Those shown as rows under the panel: all, or all but the first when that is the panel. */
-static int started_rows(void)
+/* The panel shows a book started elsewhere (Reading, no book on the card in progress). */
+static bool panel_elsewhere(void)
 {
-    const int n = started_n();
-    return n > 0 && !C.valid ? n - 1 : n;
+    return !C.valid && started_n() > 0;
 }
 
-static const rd_started_item_t *started_row(int i)
+static bool panel_shown(void)
 {
-    return &E.v[E.show[i + (C.valid ? 0 : 1)]];
+    return C.valid || panel_elsewhere();
+}
+
+static int64_t entry_read_at(int e)
+{
+    return e >= 0 ? L.dl[e].read_at : E.v[E.show[-1 - e]].read_at;
+}
+
+static const abs_item_t *entry_item(int e)
+{
+    return e >= 0 ? &L.dl[e].it : &E.v[E.show[-1 - e]].item;
+}
+
+static int cmp_entry(const void *a, const void *b)
+{
+    const int x = *(const int *)a, y = *(const int *)b;
+    return rd_progress_cmp_recent(entry_read_at(x), entry_item(x)->title, entry_read_at(y), entry_item(y)->title);
+}
+
+/* Reading's rows: the books in progress on the card and the ones started elsewhere (with the
+ * server), less the panel's book, last read first. */
+static void reading_build(void)
+{
+    R.n = 0;
+    if (!R.v) {
+        R.v = calloc(MAX_DL + RD_STARTED_SHOW, sizeof(*R.v));
+        if (!R.v) {
+            return;
+        }
+    }
+    for (int i = 0; i < L.ndl; i++) {
+        const dl_t *d = &L.dl[i];
+        if (d->has_pos && !d->finished && is_epub(&d->it) && !(C.valid && strcmp(d->it.id, C.id) == 0)) {
+            R.v[R.n++] = i;
+        }
+    }
+    for (int i = panel_elsewhere() ? 1 : 0; i < started_n(); i++) {
+        R.v[R.n++] = -1 - i;
+    }
+    qsort(R.v, (size_t)R.n, sizeof(*R.v), cmp_entry);
 }
 
 /* Slots taken at the top of a tab's first page: the Continue reading panel (two rows, or the
- * grid's first row; 0: no panel) and the rows of books started elsewhere. The slots count
- * them as items before the first book, so every page but the first is full. */
+ * grid's first row; 0: no panel). The slots count it as items before the first book, so every
+ * page but the first is full. */
 static int lead(void)
 {
-    if (grid()) {
-        return C.valid ? GRID_COLS : 0;
+    if (!panel_shown()) {
+        return 0;
     }
-    return (C.valid || started_n() > 0 ? PANEL_SLOTS : 0) + started_rows();
+    return grid() ? GRID_COLS : PANEL_SLOTS;
+}
+
+/* Books listed under the panel by the tab shown. */
+static int tab_count(void)
+{
+    return L.tab == 0 ? R.n : L.ndl;
 }
 
 static int tab_pages(int n)
@@ -805,19 +767,14 @@ static const dl_t *panel_book(void)
     return C.valid ? find_dl(C.id) : NULL;
 }
 
-/* Server books the list can show: total, but no more than this reader keeps in memory. */
-static int list_count(void)
+static const rd_started_item_t *panel_started(void)
 {
-    if (L.capped) {
-        return L.nitems;
-    }
-    const int n = L.total > L.nitems ? L.total : L.nitems;
-    return n > MAX_ITEMS ? MAX_ITEMS : n;
+    return panel_elsewhere() ? &E.v[E.show[0]] : NULL;
 }
 
 static void draw_message(const char *msg)
 {
-    const int top = L.page[L.tab] != 0 ? 0 : grid() ? (lead() ? PANEL_SLOTS : 0) : lead();
+    const int top = L.page[L.tab] == 0 && lead() ? PANEL_SLOTS : 0;
     const int y = LIST_Y + top * ITEM_H + 50; /* under the panel */
     gfx_wrap(TEXT, MARGIN, y, LIST_W, msg, GFX_INK, 0, 6);
 }
@@ -829,7 +786,7 @@ static void draw_message(const char *msg)
 static bool draw_panel(void)
 {
     const dl_t *d = panel_book();
-    const rd_started_item_t *el = !C.valid && started_n() > 0 ? &E.v[E.show[0]] : NULL;
+    const rd_started_item_t *el = panel_started();
     if (!d && !el) {
         return true;
     }
@@ -880,13 +837,13 @@ static const abs_item_t *page_item(int i)
     if (k < 0) {
         if (i == 0) { /* the panel's cover counts as row 0's */
             const dl_t *d = panel_book();
-            return d ? &d->it : started_n() > 0 ? &E.v[E.show[0]].item : NULL;
+            const rd_started_item_t *el = panel_started();
+            return d ? &d->it : el ? &el->item : NULL;
         }
-        const int e = i - PANEL_SLOTS;
-        return e >= 0 && e < started_rows() ? &started_row(e)->item : NULL;
+        return NULL;
     }
     if (L.tab == 0) {
-        return online() && k < L.nitems ? &L.items[k] : NULL;
+        return k < R.n ? entry_item(R.v[k]) : NULL;
     }
     return k < L.ndl ? &L.dl[k].it : NULL;
 }
@@ -966,62 +923,58 @@ static void lib_draw(void)
     if (L.dl_stale) {
         scan_card();
     }
+    reading_build();
     char sub[160];
     if (L.tab == 0) {
-        const char *name = L.lib_name[0] ? L.lib_name : "Audiobookshelf";
-        if (L.total > 0) {
-            snprintf(sub, sizeof(sub), "%.100s \xc2\xb7 %d ebooks", name, L.total);
+        const int n = R.n + (panel_shown() ? 1 : 0);
+        if (n > 0) {
+            snprintf(sub, sizeof(sub), "%d in progress", n);
         } else {
-            snprintf(sub, sizeof(sub), "%.100s", name);
+            snprintf(sub, sizeof(sub), "Nothing in progress");
         }
     } else {
         snprintf(sub, sizeof(sub), "%d downloaded", L.ndl);
     }
     ui_header("Books", sub);
-    if (L.tab == 0 && L.nlibs > 1) {
-        ui_hit((EpdRect){0, 60, W / 2, HEADER_H - 60}, A_LIBS, 0, true); /* the library's name */
-    }
-    if (L.tab == 0 && online() && L.lib_id[0]) {
+    if (online()) {
         ui_button(SEARCH_BTN, "Search", A_SEARCH, 0, false);
     }
     memset(L.row_missing, 0, sizeof(L.row_missing));
     draw_tabs();
     if (L.page[L.tab] == 0 && lead()) {
         note_row(0, draw_panel());
-        for (int i = 0; i < started_rows(); i++) {
-            /* a negative index: lib_hit takes it from the started books, not the list */
-            note_row(PANEL_SLOTS + i, draw_row(LIST_Y + (PANEL_SLOTS + i) * ITEM_H, &started_row(i)->item, -1 - i, NULL));
-        }
     }
     int pages = 1;
     if (L.tab == 0) {
-        if (!online()) {
-            draw_message(L.offline ? "Offline: the server's list needs Wi-Fi. Your downloaded books "
-                                     "are under On this reader."
-                                   : "Not signed in.");
-        } else if (L.err[0] && L.nitems == 0) {
-            draw_message(L.err);
-        } else if (L.nitems == 0) {
-            draw_message(L.loading ? "Loading\xe2\x80\xa6" : "No ebooks in this library.");
+        if (R.n == 0 && !panel_shown()) {
+            if (!online()) {
+                draw_message(L.offline ? "Nothing in progress on this reader. Your downloaded books are under "
+                                         "On this reader; Search needs Wi-Fi."
+                                       : "Not signed in.");
+            } else if (L.syncing) {
+                draw_message("Looking for the books you're reading\xe2\x80\xa6");
+            } else if (L.err[0]) {
+                draw_message(L.err);
+            } else {
+                draw_message("Nothing in progress. Tap Search to find a book, or open one under On this reader.");
+            }
         } else {
-            pages = tab_pages(list_count());
+            pages = tab_pages(R.n);
             for (int i = 0; i < ROWS; i++) {
                 const int k = slot_item(L.page[0], i);
-                if (k >= L.nitems) {
+                if (k >= R.n) {
                     break;
                 }
                 if (k >= 0) {
-                    note_row(i, draw_row(LIST_Y + i * ITEM_H, &L.items[k], k, find_dl(L.items[k].id)));
+                    const int e = R.v[k];
+                    note_row(i, draw_row(LIST_Y + i * ITEM_H, entry_item(e), k, e >= 0 ? &L.dl[e] : NULL));
                 }
-            }
-            if (slot_item(L.page[0], 0) >= L.nitems) {
-                draw_message(L.loading ? "Loading\xe2\x80\xa6" : L.err[0] ? L.err : "");
             }
         }
     } else {
         if (L.ndl == 0) {
             draw_message(rd_sd_state() == RD_SD_OK
-                             ? "Nothing downloaded yet. Open a book under All books and tap Download."
+                             ? "Nothing downloaded yet. Search for a book and tap Download on its page."
                              : rd_sd_state_text(rd_sd_state()));
         } else {
             pages = tab_pages(L.ndl);
@@ -1053,20 +1006,13 @@ static void lib_draw(void)
 
 static void go_page(int delta)
 {
-    const int n = L.tab == 0 ? list_count() : L.ndl;
-    const int pages = tab_pages(n);
+    const int pages = tab_pages(tab_count()); /* as drawn last: R is built at each draw */
     const int p = L.page[L.tab] + delta;
     if (p < 0 || p >= pages) {
         return;
     }
     L.page[L.tab] = p;
     covers_page_changed();
-    if (L.tab == 0 && slot_item(p + 1, 0) > L.nitems && L.nitems < list_count()) {
-        request_chunk(L.nitems / CHUNK); /* the next chunk, in order */
-    }
-    if (L.tab == 0 && p == pages - 1 && L.total > list_count()) {
-        ui_toast("This reader lists the first %d books in this order. Change Sort for the rest.", list_count());
-    }
     ui_invalidate();
 }
 
@@ -1080,29 +1026,25 @@ static void set_tab(int tab)
     }
 }
 
+/* On this reader's order: the card's own, no server request, works offline. */
 static void sort_pressed(void)
 {
-    if (L.tab == 1) {
-        /* the card's own order: no server request, works offline */
-        L.dl_sort = (dl_sort() + 1) % DL_SORTS;
-        rd_settings_set_int("dl_sort", L.dl_sort);
-        qsort(L.dl, (size_t)L.ndl, sizeof(dl_t), cmp_dl);
-        L.page[1] = 0;
-        covers_page_changed();
-        ESP_LOGI(TAG, "on this reader: sort %d (%s)", L.dl_sort, sort_label());
+    if (L.tab != 1) {
         return;
     }
-    rd_app_state_t *a = rd_app();
-    a->prefs.sort = (uint8_t)((a->prefs.sort + 1) % 3);
-    rd_settings_save_prefs(&a->prefs);
-    refresh_server();
+    L.dl_sort = (dl_sort() + 1) % DL_SORTS;
+    rd_settings_set_int("dl_sort", L.dl_sort);
+    qsort(L.dl, (size_t)L.ndl, sizeof(dl_t), cmp_dl);
+    L.page[1] = 0;
+    covers_page_changed();
+    ESP_LOGI(TAG, "on this reader: sort %d (%s)", L.dl_sort, sort_label());
 }
 
 static void search_typed(const char *text, void *ctx);
 
 static void search_open(void)
 {
-    ui_text_input("Search", "A word from the title. The library's ebooks that match are listed.",
+    ui_text_input("Search", "A word from the title. The server's ebooks that match are listed.",
                   S.q, false, (int)sizeof(S.q) - 1, false, search_typed, NULL);
 }
 
@@ -1114,13 +1056,14 @@ static void lib_hit(int id, int arg, bool lng)
     case A_SORT: sort_pressed(); break;
     case A_SEARCH: search_open(); return;
     case A_ROW:
-        if (arg < 0) {
-            if (-1 - arg < started_rows()) {
-                ui_detail_open(&started_row(-1 - arg)->item);
+        if (L.tab == 0 && arg >= 0 && arg < R.n) {
+            const int e = R.v[arg];
+            if (e >= 0) {
+                ui_reader_open(L.dl[e].it.id); /* in progress: at its place */
+            } else {
+                ui_detail_open(entry_item(e)); /* not here yet: Download is there */
             }
-        } else if (L.tab == 0 && arg < L.nitems) {
-            ui_detail_open(&L.items[arg]);
-        } else if (L.tab == 1 && arg < L.ndl) {
+        } else if (L.tab == 1 && arg >= 0 && arg < L.ndl) {
             ui_detail_open(&L.dl[arg].it);
         }
         break;
@@ -1128,7 +1071,6 @@ static void lib_hit(int id, int arg, bool lng)
     case A_NEXT: go_page(1); break;
     case A_STATUS: ui_status_open(); break;
     case A_REFRESH:
-        L.libs_loaded = false;
         refresh_server();
         break;
     case A_VIEW:
@@ -1141,15 +1083,10 @@ static void lib_hit(int id, int arg, bool lng)
     case A_CONTINUE:
         if (C.valid) {
             ui_reader_open(C.id); /* at its place: the reader takes progress.json's position */
-        } else if (started_n() > 0) {
-            ui_detail_open(&E.v[E.show[0]].item); /* Download is there */
+        } else if (panel_started()) {
+            ui_detail_open(&panel_started()->item); /* Download is there */
         }
         break;
-    case A_LIBS: {
-        extern const ui_screen_t ui_libpick_screen;
-        ui_push(&ui_libpick_screen);
-        break;
-    }
     default:
         break;
     }
@@ -1207,80 +1144,27 @@ static void lib_job(const rd_job_result_t *r)
         covers_done(r);
         return;
     }
-    if ((r->kind == RD_JOB_LIBRARIES || r->kind == RD_JOB_ITEMS) && r->tag != L.gen) {
-        /* for a list that was replaced meanwhile: its own request may still be wanted */
-        loading_done(r);
-        if (r->kind == RD_JOB_ITEMS || r->err != ABS_OK) {
-            if (L.libs_loaded && L.nitems == 0) {
-                request_chunk(0);
-            }
-            if (ui_top() == &ui_library_screen) {
-                ui_invalidate();
-            }
-            return;
-        }
-    }
     switch (r->kind) {
-    case RD_JOB_LIBRARIES:
-        loading_done(r);
-        if (r->err != ABS_OK) {
-            snprintf(L.err, sizeof(L.err), "%s: %s", abs_err_str((abs_err_t)r->err), r->detail);
-            break;
-        }
-        L.nlibs = 0;
-        for (int i = 0; i < r->count && L.nlibs < MAX_LIBS; i++) {
-            if (r->libs[i].is_book) {
-                L.libs[L.nlibs++] = r->libs[i];
-            }
-        }
-        L.libs_loaded = true;
-        choose_library();
-        if (L.nitems == 0) {
-            request_chunk(0);
-        }
-        break;
-    case RD_JOB_ITEMS:
-        loading_done(r);
-        if (r->err != ABS_OK) {
-            snprintf(L.err, sizeof(L.err), "%s: %s", abs_err_str((abs_err_t)r->err), r->detail);
-            break;
-        }
-        if (strcmp(r->id, L.lib_id) != 0 || r->page * CHUNK != L.nitems) {
-            break; /* an old answer (library or sort changed) */
-        }
-        if (!L.items) {
-            L.items = calloc(CHUNK, sizeof(abs_item_t));
-            L.cap = L.items ? CHUNK : 0;
-        }
-        if (L.nitems + r->count > L.cap && L.cap < MAX_ITEMS) {
-            int ncap = L.cap * 2 < MAX_ITEMS ? L.cap * 2 : MAX_ITEMS;
-            while (ncap < L.nitems + r->count && ncap < MAX_ITEMS) {
-                ncap *= 2;
-            }
-            abs_item_t *n = realloc(L.items, (size_t)ncap * sizeof(abs_item_t));
-            if (n) {
-                L.items = n;
-                L.cap = ncap;
-            }
-        }
-        for (int i = 0; i < r->count && L.nitems < L.cap; i++) {
-            L.items[L.nitems++] = r->items[i];
-        }
-        if (L.nitems < r->page * CHUNK + r->count) {
-            L.capped = true; /* full: ask for no more, the pager ends here */
-        }
-        L.total = r->total;
-        L.err[0] = '\0';
-        L.covers_off_until = 0; /* the server answers: covers may come again */
-        ESP_LOGI(TAG, "items %d of %d (sort %d)", L.nitems, L.total, rd_app()->prefs.sort);
-        break;
     case RD_JOB_SYNC_ALL:
+        if (L.syncing && r->tag == L.gen) {
+            L.syncing = false; /* the answer to Refresh (or to the first show) */
+            if (r->err != ABS_OK) {
+                snprintf(L.err, sizeof(L.err), "%s: %s", abs_err_str((abs_err_t)r->err), r->detail);
+                if (ui_top() == &ui_library_screen && (R.n > 0 || panel_shown())) {
+                    ui_toast("%s", L.err); /* the list stays as it was */
+                }
+            }
+        }
         if (r->err == ABS_OK) {
-            L.dl_stale = true; /* positions may have moved */
+            L.synced = true;
+            L.err[0] = '\0';
+            L.covers_off_until = 0; /* the server answers: covers may come again */
+            L.dl_stale = true;      /* positions may have moved */
             if (r->started) {
                 started_set(r->started, r->nstarted);
             }
         }
+        ESP_LOGI(TAG, "home: %s", r->err == ABS_OK ? "synced" : "sync failed"); /* the emulator waits for it */
         break;
     case RD_JOB_MARK_REMOTE:
         if (r->err == ABS_OK) {
@@ -1295,7 +1179,6 @@ static void lib_job(const rd_job_result_t *r)
         /* a background sign-in (woke offline into a book, or the server signed us out) */
         if (r->err == ABS_OK && rd_app()->signed_in && L.offline) {
             L.offline = false;
-            L.libs_loaded = false;
             refresh_server();
         }
         break;
@@ -1344,8 +1227,8 @@ void ui_library_show(bool offline)
     L.shown = true;
     L.dl_stale = true;
     ui_reset(&ui_library_screen);
-    if (!L.offline && L.nitems == 0) {
-        refresh_server();
+    if (!L.offline && !L.synced && !L.syncing) {
+        refresh_server(); /* the books started elsewhere: once, then Refresh */
     }
     if (rd_log_take_restart_note()) {
         ui_toast("The reader restarted after a problem"); /* once; About says which */
@@ -1371,7 +1254,6 @@ static void search_start(void)
         return;
     }
     rd_job_t j = {.kind = RD_JOB_SEARCH, .tag = S.gen};
-    snprintf(j.id, sizeof(j.id), "%s", L.lib_id);
     snprintf(j.text, sizeof(j.text), "%s", S.q);
     if (rd_net_submit(&j)) {
         S.busy = true;
@@ -1552,43 +1434,4 @@ const ui_screen_t ui_search_screen = {
     .on_hit = search_hit,
     .on_gesture = search_gesture,
     .on_job = search_job,
-};
-
-/* ---- the library picker ---- */
-
-static void pick_draw(void)
-{
-    ui_header("Choose library", NULL);
-    int y = TOP + 10;
-    for (int i = 0; i < L.nlibs; i++) {
-        const bool cur = strcmp(L.libs[i].id, L.lib_id) == 0;
-        gfx_text_fit(cur ? TEXT_B : TEXT, MARGIN, y + 44, LIST_W - 40, L.libs[i].name, GFX_INK);
-        if (cur) {
-            gfx_check(W - MARGIN - 16, y + 36, 14, true);
-        }
-        gfx_hline(MARGIN, y + 71, LIST_W, 0x00);
-        ui_hit((EpdRect){0, y, W, 72}, A_PICK, i, true);
-        y += 72;
-    }
-}
-
-static void pick_hit(int id, int arg, bool lng)
-{
-    (void)lng;
-    if (id != A_PICK || arg >= L.nlibs) {
-        return;
-    }
-    snprintf(L.lib_id, sizeof(L.lib_id), "%s", L.libs[arg].id);
-    snprintf(L.lib_name, sizeof(L.lib_name), "%s", L.libs[arg].name);
-    rd_settings_set_str("lib_id", L.lib_id);
-    new_list();
-    covers_page_changed();
-    request_chunk(0);
-    ui_pop();
-}
-
-const ui_screen_t ui_libpick_screen = {
-    .name = "libraries",
-    .draw = pick_draw,
-    .on_hit = pick_hit,
 };

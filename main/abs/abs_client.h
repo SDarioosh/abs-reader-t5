@@ -129,6 +129,13 @@ int abs_library_items(abs_client_t *c, const char *library_id, int page, int lim
 int abs_search(abs_client_t *c, const char *library_id, const char *query, int limit, abs_item_t *out,
                int max);
 
+/* abs_search in every book library (GET /api/libraries first, displayOrder), results in that
+ * order until max are kept: the reader's Search, which finds a book whatever library it is in.
+ * At most ABS_SEARCH_LIBS libraries are looked at (book libraries kept first, as abs_libraries
+ * does). Returns count or the first error. */
+#define ABS_SEARCH_LIBS 16
+int abs_search_all(abs_client_t *c, const char *query, int limit, abs_item_t *out, int max);
+
 /* GET /api/items/:id?expanded=1 : title, author, ebook format/size. */
 abs_err_t abs_item(abs_client_t *c, const char *item_id, abs_item_t *out);
 

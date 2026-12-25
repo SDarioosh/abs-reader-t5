@@ -536,6 +536,62 @@ static void expanded_item_and_search(void)
     CHECK_EQ_STR(found[0].id, "i1");
 }
 
+/* Search everywhere: a podcast library (never searched) and two book libraries. */
+static int search_calls_b, search_calls_s, search_fail_s;
+
+static void h_search_all(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
+{
+    (void)f;
+    const char *path = fake_path(req);
+    if (strcmp(path, "/api/libraries") == 0) {
+        fake_respond(resp, 200,
+                     "{\"libraries\":[{\"id\":\"s\",\"name\":\"Second\",\"displayOrder\":3,\"mediaType\":\"book\"},"
+                     "{\"id\":\"p\",\"name\":\"Pods\",\"displayOrder\":1,\"mediaType\":\"podcast\"},"
+                     "{\"id\":\"b\",\"name\":\"Books\",\"displayOrder\":2,\"mediaType\":\"book\"}]}");
+    } else if (strcmp(path, "/api/libraries/b/search?q=sea&limit=25") == 0) {
+        search_calls_b++;
+        fake_respond(resp, 200,
+                     "{\"book\":[{\"libraryItem\":{\"id\":\"b1\",\"media\":{\"metadata\":{\"title\":\"Sea One\"},"
+                     "\"ebookFile\":{\"ebookFormat\":\"epub\"}}}},"
+                     "{\"libraryItem\":{\"id\":\"b2\",\"media\":{\"metadata\":{\"title\":\"Sea Two\"},"
+                     "\"ebookFile\":{\"ebookFormat\":\"epub\"}}}}]}");
+    } else if (strcmp(path, "/api/libraries/s/search?q=sea&limit=25") == 0) {
+        search_calls_s++;
+        if (search_fail_s) {
+            fake_respond(resp, 500, "boom");
+        } else {
+            fake_respond(resp, 200,
+                         "{\"book\":[{\"libraryItem\":{\"id\":\"s1\",\"media\":{\"metadata\":{\"title\":\"Sea Three\"},"
+                         "\"ebookFile\":{\"ebookFormat\":\"epub\"}}}}]}");
+        }
+    } else {
+        CHECK(!"unexpected path (a podcast library searched?)");
+        fake_respond(resp, 500, "unexpected");
+    }
+}
+
+static void search_all_looks_in_every_book_library(void)
+{
+    abs_client_t c;
+    fake_http_t f;
+    setup(&c, &f, h_search_all, "t", "");
+    abs_item_t found[5];
+    search_calls_b = search_calls_s = search_fail_s = 0;
+    /* both book libraries, in display order; the podcast library isn't asked */
+    CHECK_EQ_INT(abs_search_all(&c, "sea", 25, found, 5), 3);
+    CHECK_EQ_STR(found[0].id, "b1");
+    CHECK_EQ_STR(found[1].id, "b2");
+    CHECK_EQ_STR(found[2].id, "s1");
+    CHECK_EQ_INT(search_calls_b, 1);
+    CHECK_EQ_INT(search_calls_s, 1);
+    /* full after the first library: the second isn't asked */
+    CHECK_EQ_INT(abs_search_all(&c, "sea", 25, found, 2), 2);
+    CHECK_EQ_INT(search_calls_s, 1);
+    /* an error in any library is the answer (no half list shown as complete) */
+    search_fail_s = 1;
+    CHECK(abs_search_all(&c, "sea", 25, found, 5) < 0);
+}
+
 /* ---- progress ---- */
 
 static void h_progress(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
@@ -839,6 +895,7 @@ int main(void)
     RUN(reports_the_servers_date_header_for_clock_skew);
     RUN(items_request_filters_to_ebooks);
     RUN(expanded_item_and_search);
+    RUN(search_all_looks_in_every_book_library);
     RUN(progress_get_update_delete);
     RUN(me_progress_streams_records);
     RUN(unexpected_bodies_are_parse_errors);
