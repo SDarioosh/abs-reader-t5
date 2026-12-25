@@ -30,13 +30,15 @@ typedef struct ui_screen {
     /* Network results and progress reach every screen on the stack, top first. */
     void (*on_job)(const rd_job_result_t *r);
     void (*on_progress)(int kind, int phase, int done, int total);
-    void (*on_tick)(void);  /* once a second, top screen only */
+    void (*on_tick)(void);  /* top screen only, at the UI tick (ui_tick.h): every second, or every 5 s on the reader */
     /* BOOT short. false: the default (pop, or nothing at the bottom of the stack). */
     bool (*on_back)(void);
     bool overlay;
 } ui_screen_t;
 
 void ui_start(void);
+/* The UI tick's period now (ms), as ui_tick.h picks it. */
+int ui_tick_period_ms(void);
 
 /* The on-screen Back button (drawn by ui_header on every screen above the first) uses this
  * hit id; ui_main handles it like BOOT short. */

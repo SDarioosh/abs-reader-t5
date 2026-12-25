@@ -21,6 +21,11 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 - Pages and menus draw faster and with less work for the processor: each letter's shape is
   unpacked once and kept, instead of being unpacked again for every letter of every page. What
   is drawn is pixel for pixel the same.
+- The reader wakes less often while a page sits on screen. The UI's tick, which used to
+  wake the chip every second, runs every 5 s on the reader and the library (Status, setup
+  and a message on screen keep the 1 s tick). Once the touch interrupt has proved itself,
+  its safety-net check runs every 3 s instead of every second, and that trust now lasts
+  through sleep instead of being earned again (with 250 ms checks) after every wake.
 
 ## 0.3.0 (2026-12-23)
 
