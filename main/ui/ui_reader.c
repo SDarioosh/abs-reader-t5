@@ -755,7 +755,7 @@ static void rd_tick(void)
         return;
     }
     rd_app_book_save(false);
-    if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy()) {
+    if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy_but_dict()) {
         push_now();
     }
 }

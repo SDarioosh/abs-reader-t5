@@ -50,6 +50,8 @@ static const char *TAG = "net";
 
 static QueueHandle_t s_q;
 static volatile bool s_running, s_long, s_cancel;
+static volatile bool s_running_dict; /* the running job is RD_JOB_DICT */
+static volatile bool s_dict_yield;   /* it stopped to let a queued job run: queued again */
 static abs_client_t s_client;
 static rd_push_log_t s_log;
 static char s_log_item[ABS_ID_LEN];
@@ -830,6 +832,10 @@ static bool dict_progress(int64_t done, int64_t total, void *arg)
     (void)arg;
     s_dict_done = done;
     post_progress(RD_JOB_DICT, 1, (int)(done / 1024), total > 0 ? (int)(total / 1024) : -1, false);
+    if (s_q && uxQueueMessagesWaiting(s_q) > 0) {
+        s_dict_yield = true; /* another job waits: it goes first, the download goes on after it */
+        return false;
+    }
     return !s_cancel;
 }
 
@@ -880,6 +886,12 @@ static void job_dict(rd_job_result_t *r)
 {
     if (rd_dict_present(RD_DICT_DIR)) {
         ESP_LOGI(TAG, "dictionary: already on the card");
+        return;
+    }
+    if (s_q && uxQueueMessagesWaiting(s_q) > 0) {
+        s_dict_yield = true;
+        r->err = ABS_ERR_CANCELLED;
+        snprintf(r->detail, sizeof(r->detail), "stepped aside");
         return;
     }
     post_progress(RD_JOB_DICT, 1, 0, -1, true);
@@ -1145,7 +1157,14 @@ done:
     if (j->kind == RD_JOB_DICT) {
         /* before the job leaves the list, so the state never reads idle while it ends */
         const bool failed = r->err != ABS_OK && r->err != ABS_ERR_CANCELLED;
-        dict_finished(failed ? RD_DICT_FAILED : RD_DICT_IDLE, failed ? r->detail : NULL);
+        const rd_job_t again = {.kind = RD_JOB_DICT};
+        if (s_dict_yield && r->err == ABS_ERR_CANCELLED && rd_net_submit(&again)) {
+            /* queued behind the job that came in: still busy, the .part goes on from where it is */
+            ESP_LOGI(TAG, "dictionary: after the next job");
+        } else {
+            dict_finished(failed ? RD_DICT_FAILED : RD_DICT_IDLE, failed ? r->detail : NULL);
+        }
+        s_dict_yield = false;
         const time_t now = time(NULL);
         if (failed && rd_time_is_plausible((int64_t)now)) {
             rd_settings_set_int("dict_try", (int)(now / 3600) + DICT_RETRY_H);
@@ -1193,9 +1212,11 @@ static void net_task(void *arg)
         /* Wake only when the radio's linger ends (or a job comes), not every second: with
          * Wi-Fi off this task sleeps through whole pages of reading. */
         if (xQueueReceive(s_q, &j, pdMS_TO_TICKS(rd_wifi_idle_wait_ms())) == pdTRUE) {
+            s_running_dict = j.kind == RD_JOB_DICT;
             s_running = true;
             run(&j);
             s_running = false;
+            s_running_dict = false;
             memset(j.wifi_pw, 0, sizeof(j.wifi_pw)); /* a Wi-Fi password doesn't linger on the stack */
         } else {
             rd_wifi_poll_idle();
@@ -1298,6 +1319,15 @@ void rd_net_drop_queued(void)
 bool rd_net_busy(void)
 {
     return s_running || (s_q && uxQueueMessagesWaiting(s_q) > 0);
+}
+
+bool rd_net_busy_but_dict(void)
+{
+    int waiting = s_q ? (int)uxQueueMessagesWaiting(s_q) : 0;
+    if (!s_running_dict && rd_net_has_job("", RD_JOB_DICT)) {
+        waiting--; /* the dictionary queued, not started: it steps aside too */
+    }
+    return (s_running && !s_running_dict) || waiting > 0;
 }
 
 bool rd_net_long_job(void)

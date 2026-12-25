@@ -21,6 +21,7 @@
 #include "sdkconfig.h"
 
 #include <errno.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const char *TAG = "ota";
@@ -357,11 +358,34 @@ static int file_sha(const char *path, uint8_t out[32])
     return rc == 0 ? 0 : -1;
 }
 
-/* GET url into part, hashing on the way. 0, -1 (err set), -2 cancelled. *done grows by the
- * bytes written; part is left behind only on success. */
-static int dict_get(const char *url, const char *ca, const char *part, uint8_t sha[32], int64_t *done,
-                    rd_ota_progress_fn progress, void *arg, char *err, size_t n)
+/* Hash the first `have` bytes of part into ctx (a download stopped partway, to continue). */
+static int hash_part(const char *part, int64_t have, mbedtls_sha256_context *ctx, uint8_t *buf)
 {
+    FILE *f = fopen(part, "rb");
+    if (!f) {
+        return -1;
+    }
+    int64_t left = have;
+    while (left > 0) {
+        const size_t want = left > DICT_BUF ? DICT_BUF : (size_t)left;
+        if (fread(buf, 1, want, f) != want) {
+            break;
+        }
+        mbedtls_sha256_update(ctx, buf, want);
+        left -= (int64_t)want;
+    }
+    fclose(f);
+    return left == 0 ? 0 : -1;
+}
+
+/* GET url into part, hashing on the way. 0, -1 (err set), -2 cancelled. *done grows by the
+ * bytes of the file. A part left by an earlier try is continued with a Range request (it is
+ * kept when a try is cancelled or the connection drops); *resumed says so, for the caller to
+ * fetch the file whole once if the result doesn't match. */
+static int dict_get(const char *url, const char *ca, const char *part, uint8_t sha[32], int64_t *done,
+                    bool *resumed, rd_ota_progress_fn progress, void *arg, char *err, size_t n)
+{
+    *resumed = false;
     esp_http_client_config_t http = {
         .url = url,
         .timeout_ms = OTA_TIMEOUT_MS,
@@ -380,49 +404,76 @@ static int dict_get(const char *url, const char *ca, const char *part, uint8_t s
         return fail(err, n, "out of memory");
     }
     int rc = -1, status = 0;
+    bool keep = false; /* the part is a good start of the file: kept for the next try */
     FILE *f = NULL;
     mbedtls_sha256_context ctx;
     mbedtls_sha256_init(&ctx);
+    struct stat st;
+    int64_t have = stat(part, &st) == 0 ? (int64_t)st.st_size : 0;
+    char range[40];
+    if (have > 0) {
+        snprintf(range, sizeof(range), "bytes=%lld-", (long long)have);
+        esp_http_client_set_header(c, "Range", range);
+    }
     for (int hops = 0;; hops++) {
         const esp_err_t e = esp_http_client_open(c, 0);
         if (e != ESP_OK || esp_http_client_fetch_headers(c) < 0) {
+            keep = have > 0;
             fail(err, n, "couldn't reach the update server (%s)", esp_err_to_name(e));
             goto out;
         }
         status = esp_http_client_get_status_code(c);
         const bool redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
-        if (!redirect || hops >= DICT_REDIRECTS) {
+        const bool unsatisfiable = status == 416 && have > 0; /* the part is longer than the file */
+        if ((!redirect && !unsatisfiable) || hops >= DICT_REDIRECTS) {
             break;
         }
         while (esp_http_client_read(c, (char *)buf, DICT_BUF) > 0) {
-            /* the redirect's body, read away before the next request */
+            /* the answer's body, read away before the next request */
         }
-        if (esp_http_client_set_redirection(c) != ESP_OK) {
+        if (unsatisfiable) {
+            unlink(part);
+            have = 0;
+            esp_http_client_delete_header(c, "Range");
+        } else if (esp_http_client_set_redirection(c) != ESP_OK) {
+            keep = have > 0;
             fail(err, n, "the update server's redirect couldn't be followed");
             goto out;
         }
     }
-    if (status != 200) {
+    if (status != 200 && !(status == 206 && have > 0)) {
+        keep = have > 0;
         fail(err, n, "the update server answered HTTP %d", status);
-        goto out;
-    }
-    f = fopen(part, "wb");
-    if (!f) {
-        fail(err, n, "couldn't write to the card (%s)", strerror(errno));
         goto out;
     }
     if (mbedtls_sha256_starts(&ctx, 0) != 0) {
         fail(err, n, "couldn't check the download");
         goto out;
     }
+    if (status == 206) {
+        if (hash_part(part, have, &ctx, buf) != 0) {
+            fail(err, n, "couldn't read the card");
+            goto out;
+        }
+        ESP_LOGI(TAG, "dictionary: going on after %lld bytes", (long long)have);
+        *resumed = true;
+        *done += have;
+    }
+    f = fopen(part, status == 206 ? "ab" : "wb"); /* a 200 is the whole file: from the start */
+    if (!f) {
+        fail(err, n, "couldn't write to the card (%s)", strerror(errno));
+        goto out;
+    }
     for (;;) {
         const int got = esp_http_client_read(c, (char *)buf, DICT_BUF);
         if (got < 0) {
+            keep = true;
             fail(err, n, "download interrupted");
             goto out;
         }
         if (got == 0) {
             if (!esp_http_client_is_complete_data_received(c)) {
+                keep = true;
                 fail(err, n, "the download ended early");
                 goto out;
             }
@@ -435,6 +486,7 @@ static int dict_get(const char *url, const char *ca, const char *part, uint8_t s
         mbedtls_sha256_update(&ctx, buf, (size_t)got);
         *done += got;
         if (progress && !progress(*done, -1, arg)) {
+            keep = true;
             rc = -2;
             goto out;
         }
@@ -448,10 +500,10 @@ static int dict_get(const char *url, const char *ca, const char *part, uint8_t s
     rc = mbedtls_sha256_finish(&ctx, sha) == 0 ? 0 : fail(err, n, "couldn't check the download");
 out:
     mbedtls_sha256_free(&ctx);
-    if (f) {
-        fclose(f);
+    if (f && fclose(f) != 0) {
+        keep = false;
     }
-    if (rc != 0) {
+    if (rc != 0 && !keep) {
         unlink(part);
     }
     free(buf);
@@ -509,10 +561,20 @@ int rd_ota_dict_install(const char *url, const char *dir, rd_ota_progress_fn pro
             goto out;
         }
         ESP_LOGI(TAG, "dictionary: getting %s", files[i].name);
-        rc = dict_get(addr, ca, part, got, &done, progress, arg, err, err_len);
+        bool resumed = false;
+        for (int whole = 0;; whole++) {
+            rc = dict_get(addr, ca, part, got, &done, &resumed, progress, arg, err, err_len);
+            if (rc != 0 || rd_ota_sha_equal(got, files[i].sha) || !resumed || whole) {
+                break;
+            }
+            /* continued from an earlier try's part that wasn't this file's start (a new
+             * release meanwhile): once more from the beginning */
+            ESP_LOGW(TAG, "dictionary: %s continued doesn't match, getting it whole", files[i].name);
+            unlink(part);
+        }
         if (rc != 0) {
             if (rc == -2) {
-                ESP_LOGI(TAG, "dictionary: cancelled (%lld bytes so far)", (long long)done);
+                ESP_LOGI(TAG, "dictionary: stopped (%lld bytes so far, kept)", (long long)done);
             }
             goto out;
         }

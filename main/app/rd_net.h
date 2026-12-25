@@ -110,6 +110,10 @@ bool rd_net_downloading(const char *item_id);
 bool rd_net_has_job(const char *item_id, rd_job_kind_t kind);
 /* A job is running or queued. */
 bool rd_net_busy(void);
+/* The same, but not counting the dictionary download (RD_JOB_DICT): it steps aside for any
+ * job submitted meanwhile, so it holds nothing up. For "wait for the download" checks; the
+ * ones that care what is being written to the card (sleep, a card put back) use rd_net_busy. */
+bool rd_net_busy_but_dict(void);
 /* Empties the queue (jobs not started yet are dropped without a result). For deep sleep. */
 void rd_net_drop_queued(void);
 /* A download or conversion is running (the sleep timer waits for it). */

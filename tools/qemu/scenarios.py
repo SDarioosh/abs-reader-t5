@@ -93,6 +93,8 @@ class Scenarios(walk.Walk):
         self.updates = None  # the update server's folder (update_url's file)
         self.update_srv = None
         self.update_slow = 0
+        self.update_piece = 32768
+        self.update_ranges = []                          # (path, first byte) of each Range asked
 
     # ---- set-up ----
 
@@ -783,14 +785,25 @@ class Scenarios(walk.Walk):
         for _, n in lines:
             if not n.endswith(".syn"):
                 self.act(f"rm {dict_dir}/{n}", frame=False, quiet=0.5)
-        self.update_slow = 4
+        self.update_slow, self.update_piece = 1, 512     # the .idx (9 KB) takes some 18 s
+        self.update_ranges.clear()
         m = e.mark()
         self.long_press((200, 300), quiet=1)
         e.wait_for(r"define: \S+ -> getting the dictionary", 30, since=m)
-        e.wait_for(r"dictionary: getting ", 60, since=m)
+        e.wait_for(r"dictionary: getting scenario\.idx", 90, since=m)
         e.settle(1.5, 20)
         self.shot("downloading")
-        self.update_slow = 0
+        # another job meanwhile (a sync): the download steps aside for it, then goes on from
+        # the bytes it has with a Range request
+        time.sleep(4)
+        m2 = e.mark()
+        e.cmd("sync")
+        e.wait_for(r"dictionary: after the next job", 60, since=m2)
+        e.wait_for(r"sync (all|book) \S*: ", 90, since=m2)  # its job ran (whatever came of it)
+        e.wait_for(r"dictionary: going on after \d+ bytes", 90, since=m2)
+        self.update_slow, self.update_piece = 0, 32768
+        self.check(any(p.endswith("scenario.idx") and b > 0 for p, b in self.update_ranges),
+                   f"the .idx wasn't continued with a Range request: {self.update_ranges}")
         e.wait_for(r"dictionary download ended \(on the card\)", 240, since=m)
         e.wait_for(r"define: \S+ -> (?!getting)", 30, since=m)
         e.settle(2, 30)
@@ -799,10 +812,11 @@ class Scenarios(walk.Walk):
         # the word is looked up in the dictionary that arrived ("only" isn't in it: not found)
         self.check(self.log_since(m, r'dictionary "Scenario Dictionary", 600 words') and
                    (head in DICT_HEADS or head == "not found"), f"after the download: {word} -> {head}")
-        inst = self.log_since(m, r"dictionary installed: ")
-        self.check(inst and re.search(r"\((\d+) fetched", inst[-1]) and
-                   int(re.search(r"\((\d+) fetched", inst[-1]).group(1)) == len(lines) - 1,
-                   f"not every missing file fetched, or the .syn fetched again: {inst}")
+        self.check(self.log_since(m, r"dictionary installed: "), "no install logged")
+        got_files = {re.sub(r"\x1b\[[0-9;]*m", "", g).rstrip().rsplit(" ", 1)[1] for g in self.log_since(m, r"dictionary: getting \S+")}
+        want = {n for _, n in lines if not n.endswith(".syn")}
+        self.check(want <= got_files and not any(n.endswith(".syn") for n in got_files),
+                   f"not every missing file fetched, or the .syn fetched again: {sorted(got_files)}")
         self.shot("downloaded")
         self.close_definition()
         return (f"{found} defined, {missing} not in the dictionary: {', '.join(seen)}; downloaded, "
@@ -1144,15 +1158,36 @@ class Scenarios(walk.Walk):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                # "Range: bytes=N-", as GitHub's release files take it (a dictionary download
+                # going on where it stopped): 206 with the rest, 416 past the end
+                rng = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", ""))
+                path = self.translate_path(self.path)
+                if rng and os.path.isfile(path):
+                    start, size = int(rng.group(1)), os.path.getsize(path)
+                    srv.update_ranges.append((self.path, start))
+                    if start >= size:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{size - 1}/{size}")
+                    self.send_header("Content-Length", str(size - start))
+                    self.end_headers()
+                    with open(path, "rb") as f:
+                        f.seek(start)
+                        self.copyfile(f, self.wfile)
+                    return
                 super().do_GET()
 
             def copyfile(self, src, dst):
-                # self.update_slow: seconds before each 32 KB piece (time to press Stop, or to see a
-                # small file's download on the screen)
+                # self.update_slow: seconds before each self.update_piece bytes (time to press
+                # Stop, or to see a small file's download on the screen)
                 while True:
                     if srv.update_slow:
                         time.sleep(srv.update_slow)
-                    buf = src.read(32768)
+                    buf = src.read(srv.update_piece)
                     if not buf:
                         break
                     dst.write(buf)

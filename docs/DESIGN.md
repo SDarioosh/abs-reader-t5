@@ -356,8 +356,12 @@ paragraphs, the footer strip) does it open the menu as before.
   list from `update_url`'s folder with the image's rules (https, the certificate bundle for the
   default), streams each file to `<name>.part` while hashing it, keeps it only when the
   SHA-256 matches and writes the `.ifo` last, so `rd_dict_open` never sees half a dictionary;
-  a file already there with the right hash is skipped, which makes a cut-off install go on
-  where it stopped. It runs as the network task's `RD_JOB_DICT` (a long job: sleep cancels it),
+  a file already there with the right hash is skipped, and a `.part` left by a stopped try
+  is continued with a `Range` request (hashed first; a 200 starts it over, and a continued
+  file that doesn't match is fetched whole once). It runs as the network task's
+  `RD_JOB_DICT`, a long job (sleep stops it, and the `.part` stays) that steps aside for any other job: its progress callback stops it when the queue isn't
+  empty, it is queued again behind that job, and `rd_net_busy_but_dict()` (what Open, Delete
+  and the reader's position push check) doesn't count it, so it never holds a book up. It is
   queued after a sync that had Wi-Fi up while the card has no `.ifo` (NVS `dict_try` holds a
   failed try off for 12 hours), or by the panel when a word is held; the panel polls
   `rd_net_dict_state()` each second and looks the word up when the job ends.

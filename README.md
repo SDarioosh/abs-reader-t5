@@ -423,8 +423,9 @@ reader **puts it on the card by itself**: every release publishes it next to the
 dictionary the reader downloads it after a sync with Wi-Fi up, so after an update or a fresh
 flash it is there without a step of yours. Holding a word before then starts the download
 and shows the definition once it has arrived (a minute or two). Each file is checked against
-its SHA-256 before it is kept; after a download cut short, the files that
-arrived aren't fetched again, and after a failed try the reader tries again 12 hours later
+its SHA-256 before it is kept; it steps aside whenever the reader needs the
+network for something else (opening or downloading a book, a sync) and goes on afterwards
+from the byte where it stopped, and after a failed try the reader tries again 12 hours later
 (or when you hold a word). It comes
 from the same place as updates (`update_url` in config.json, by default the latest GitHub
 release), and no ABS account is needed for it.
