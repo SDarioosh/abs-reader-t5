@@ -34,6 +34,8 @@ void rd_dict_close(rd_dict_t *d);
 /* True when the dictionary in dir has no .rdx yet, so rd_dict_open will read its whole .idx
  * (seconds on the card). A stale .rdx isn't seen here (open rebuilds it). */
 bool rd_dict_needs_index(const char *dir);
+/* dir holds a dictionary (an .ifo): rd_dict_open would try it. */
+bool rd_dict_present(const char *dir);
 
 const char *rd_dict_name(const rd_dict_t *d); /* the .ifo's bookname (or its file name) */
 uint32_t rd_dict_word_count(const rd_dict_t *d);

@@ -350,6 +350,17 @@ paragraphs, the footer strip) does it open the menu as before.
 - **Screen.** `ui_define.c` is an overlay (like the dialog): the page below is redrawn, the
   word framed, the panel put in the half without the word and sized to its text (at most
   half the screen). Its partial refresh leaves the page untouched apart from the panel.
+- **Getting it onto the card.** The dictionary doesn't fit in the firmware (10 MB against a
+  7 MB app slot), so `release.yml` publishes it next to the image: `abs_reader_t5.bin.dict`
+  (sha256sum lines) and the files. `rd_ota_dict_install()` (`main/net/rd_ota.c`) reads that
+  list from `update_url`'s folder with the image's rules (https, the certificate bundle for the
+  default), streams each file to `<name>.part` while hashing it, keeps it only when the
+  SHA-256 matches and writes the `.ifo` last, so `rd_dict_open` never sees half a dictionary;
+  a file already there with the right hash is skipped, which makes a cut-off install go on
+  where it stopped. It runs as the network task's `RD_JOB_DICT` (a long job: sleep cancels it),
+  queued after a sync that had Wi-Fi up while the card has no `.ifo` (NVS `dict_try` holds a
+  failed try off for 12 hours), or by the panel when a word is held; the panel polls
+  `rd_net_dict_state()` each second and looks the word up when the job ends.
 - **Making a dictionary.** `tools/make_dict.py` turns WordNet's WNDB files (Open English
   WordNet, Princeton WordNet 3.0) into StarDict with a `.syn` from the exception lists and the
   `.rdx` precomputed, so the reader never has to index it on the card. With only an output

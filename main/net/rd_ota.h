@@ -48,6 +48,17 @@ int rd_ota_notes(const char *url, char *out, size_t len);
 int rd_ota_install(const char *url, const char *want_version, rd_ota_progress_fn progress,
                    void *arg, char *err, size_t err_len);
 
+/* The dictionary the release publishes next to the image (README "Dictionary"): the list
+ * abs_reader_t5.bin.dict (rd_ota_util.h) and the files it names, from the same folder and
+ * checked the same way as the image (url as above). Each file is written as <name>.part,
+ * checked against its SHA-256 and only then renamed into dir, the .ifo last, so the reader
+ * never opens half a dictionary; a file already in dir with the right SHA-256 isn't fetched
+ * again (an install stopped halfway goes on where it stopped). progress gets the bytes so far
+ * (total -1). 0 = installed, 1 = the release publishes none, -1 = failed (err says why),
+ * -2 = cancelled. */
+int rd_ota_dict_install(const char *url, const char *dir, rd_ota_progress_fn progress, void *arg,
+                        char *err, size_t err_len);
+
 /* Start-up got through: keep the running image (cancels the bootloader's rollback). */
 void rd_ota_confirm(void);
 

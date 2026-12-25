@@ -5,6 +5,10 @@
 #   abs_reader_t5.bin.sha256  its SHA-256 (sha256sum format): checked after the download,
 #                             before the new image may start (main/net/rd_ota.c)
 #   abs_reader_t5.bin.notes   what's new, shown shortened in the Install dialog
+#   abs_reader_t5.bin.dict    the dictionary's files and their SHA-256 (sha256sum format); the
+#                             files (wordnet.ifo, .idx, .dict.dz, .syn, .rdx and wordnet-LICENSE.txt) sit
+#                             next to it, and a reader whose card has no dictionary gets them
+#                             (main/net/rd_ota.c rd_ota_dict_install, README "Dictionary")
 name: release
 
 on:
@@ -59,6 +63,13 @@ jobs:
           cat abs_reader_t5.bin.sha256
           # An empty notes file would only show an empty "New in" line: then there is none.
           if [ -s notes.md ]; then cp notes.md abs_reader_t5.bin.notes; fi
+      - name: The dictionary (Open English WordNet 2024, made by tools/make_dict.py)
+        run: |
+          # make_dict.py downloads the WordNet release and refuses it unless its SHA-256 matches
+          python3 -I tools/make_dict.py out/dict
+          cd out/dict
+          sha256sum wordnet* > ../abs_reader_t5.bin.dict
+          cat ../abs_reader_t5.bin.dict
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,5 +77,6 @@ jobs:
           if [ -s out/notes.md ]; then notes=(--notes-file out/notes.md); else notes=(--generate-notes); fi
           files=(out/abs_reader_t5.bin out/abs_reader_t5.bin.sha256 out/abs-reader-t5-usb.zip)
           if [ -f out/abs_reader_t5.bin.notes ]; then files+=(out/abs_reader_t5.bin.notes); fi
+          files+=(out/abs_reader_t5.bin.dict out/dict/wordnet*)
           gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "$GITHUB_REF_NAME" "${notes[@]}"

@@ -539,6 +539,12 @@ static int first_ifo(const char *dir, char *out, size_t cap)
     return out[0] ? 0 : -1;
 }
 
+bool rd_dict_present(const char *dir)
+{
+    char ifo[96];
+    return first_ifo(dir, ifo, sizeof ifo) == 0;
+}
+
 bool rd_dict_needs_index(const char *dir)
 {
     char ifo[96], path[PATH_MAX_LEN + 8];

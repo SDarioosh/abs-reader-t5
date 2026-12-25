@@ -650,6 +650,20 @@ class Scenarios(walk.Walk):
         w, head = re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
         return w, head
 
+    def define_fetch(self, xy):
+        """Holds a word while the card has no dictionary: waits for the download the panel
+        starts to end, and returns (word, the panel's last verdict)."""
+        e = self.e
+        m = e.mark()
+        self.long_press(xy, quiet=1)
+        e.wait_for(r"define: \S+ -> ", 30, since=m)
+        if self.log_since(m, r"define: \S+ -> getting the dictionary"):
+            e.wait_for(r"dictionary download ended", 240, since=m)
+            e.wait_for(r"define: \S+ -> (?!getting)", 30, since=m)
+        e.settle(2, 30)
+        line = re.sub(r"\x1b\[[0-9;]*m", "", self.log_since(m, r"define: \S+ -> ")[-1]).rstrip()
+        return re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
+
     def close_definition(self):
         m = self.e.mark()
         line = self.log_since(0, r"define: panel at y ")[-1]
@@ -733,14 +747,66 @@ class Scenarios(walk.Walk):
         self.check(self.log_since(m, r"dictionary \".*\", \d+ words \(index built\)"),
                    "the index wasn't built again")
         self.tap((270, 100), quiet=2)                    # outside the panel (at the bottom)
-        # after a wake with no dictionary on the card: the panel says how to add one
+        # after a wake with no dictionary on the card, the panel gets the release's from the
+        # update server (update_url's folder: abs-reader.bin.dict and the files it lists)
         self.act(f"rm {dict_dir}/scenario.ifo", frame=False, quiet=1)
+        self.update_server()
+        for f in os.listdir(self.updates):
+            os.remove(os.path.join(self.updates, f))
         self.wake()
-        got = self.define_at((200, 300))
-        self.check(got and got[1] == "no dictionary", f"with no dictionary: {got}")
+        # none published: the panel says how to add one
+        got = self.define_fetch((200, 300))
+        self.check(got and got[1] == "no dictionary", f"with none published: {got}")
         self.shot("no-dictionary")
         self.close_definition()
-        return f"{found} defined, {missing} not in the dictionary: {', '.join(seen)}"
+        # published, one file damaged on the way: refused, nothing half-installed
+        pub = os.path.join(self.work, "dict-published")
+        self.put_dictionary(pub)
+        lines = []
+        for name in sorted(os.listdir(pub)):
+            shutil.copyfile(os.path.join(pub, name), os.path.join(self.updates, name))
+            with open(os.path.join(pub, name), "rb") as f:
+                lines.append((hashlib.sha256(f.read()).hexdigest(), name))
+        manifest = os.path.join(self.updates, "abs-reader.bin.dict")
+        with open(manifest, "w") as f:
+            f.writelines(f"{'0' * 64 if n.endswith('.dict.dz') else h}  {n}\n" for h, n in lines)
+        got = self.define_fetch((200, 300))
+        self.check(got and got[1].startswith("no dictionary (download failed: scenario.dict.dz doesn't match"),
+                   f"damaged download: {got}")
+        self.shot("download-failed")
+        self.close_definition()
+        # published as release.yml does: the definition shows once it is on the card (slowly,
+        # to see the panel while it downloads); files already there aren't fetched again
+        with open(manifest, "w") as f:
+            f.writelines(f"{h}  {n}\n" for h, n in lines)
+        # as after an update: nothing of it on the card but the .syn (kept: not fetched again)
+        for _, n in lines:
+            if not n.endswith(".syn"):
+                self.act(f"rm {dict_dir}/{n}", frame=False, quiet=0.5)
+        self.update_slow = 4
+        m = e.mark()
+        self.long_press((200, 300), quiet=1)
+        e.wait_for(r"define: \S+ -> getting the dictionary", 30, since=m)
+        e.wait_for(r"dictionary: getting ", 60, since=m)
+        e.settle(1.5, 20)
+        self.shot("downloading")
+        self.update_slow = 0
+        e.wait_for(r"dictionary download ended \(on the card\)", 240, since=m)
+        e.wait_for(r"define: \S+ -> (?!getting)", 30, since=m)
+        e.settle(2, 30)
+        line = re.sub(r"\x1b\[[0-9;]*m", "", self.log_since(m, r"define: \S+ -> ")[-1]).rstrip()
+        word, head = re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
+        # the word is looked up in the dictionary that arrived ("only" isn't in it: not found)
+        self.check(self.log_since(m, r'dictionary "Scenario Dictionary", 600 words') and
+                   (head in DICT_HEADS or head == "not found"), f"after the download: {word} -> {head}")
+        inst = self.log_since(m, r"dictionary installed: ")
+        self.check(inst and re.search(r"\((\d+) fetched", inst[-1]) and
+                   int(re.search(r"\((\d+) fetched", inst[-1]).group(1)) == len(lines) - 1,
+                   f"not every missing file fetched, or the .syn fetched again: {inst}")
+        self.shot("downloaded")
+        self.close_definition()
+        return (f"{found} defined, {missing} not in the dictionary: {', '.join(seen)}; downloaded, "
+                f"then {word} -> {head}")
 
     def sc_offline_then_sync(self):
         """Read offline (server gone), then reconnect: the queued position lands."""
@@ -1081,14 +1147,15 @@ class Scenarios(walk.Walk):
                 super().do_GET()
 
             def copyfile(self, src, dst):
-                # self.update_slow: seconds between 32 KB pieces (time to press Stop)
+                # self.update_slow: seconds before each 32 KB piece (time to press Stop, or to see a
+                # small file's download on the screen)
                 while True:
+                    if srv.update_slow:
+                        time.sleep(srv.update_slow)
                     buf = src.read(32768)
                     if not buf:
                         break
                     dst.write(buf)
-                    if srv.update_slow:
-                        time.sleep(srv.update_slow)
 
         handler = functools.partial(Quiet, directory=self.updates)
         self.update_srv = ThreadingHTTPServer(("0.0.0.0", UPDATE_PORT), handler)

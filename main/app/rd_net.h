@@ -41,6 +41,9 @@ typedef enum {
     RD_JOB_SETUP_STOP,  /* stop the page and let Wi-Fi go */
     RD_JOB_SEARCH,      /* search every book library for job.text: result.items (count),
                            ebooks only (abs_search_all) */
+    RD_JOB_DICT,        /* put the release's dictionary on the card when it has none
+                           (rd_ota_dict_install); count = 1 when installed, 0 when the release
+                           has none or the card already has one; no account needed */
     RD_JOB_COUNT
 } rd_job_kind_t;
 
@@ -111,6 +114,15 @@ bool rd_net_busy(void);
 void rd_net_drop_queued(void);
 /* A download or conversion is running (the sleep timer waits for it). */
 bool rd_net_long_job(void);
+/* The dictionary on the card (README "Dictionary"). Queues RD_JOB_DICT unless one is queued
+ * or running; false when the queue is full. The reader also queues it by itself after a sync
+ * with Wi-Fi up, while the card has no dictionary (at most twice a day after a failure). */
+bool rd_net_dict_fetch(void);
+typedef enum { RD_DICT_IDLE, RD_DICT_BUSY, RD_DICT_FAILED } rd_dict_fetch_t;
+/* Where getting it stands: queued or running (bytes so far in *done, may be NULL), or the
+ * last try failed (why in err, may be NULL), or neither. */
+rd_dict_fetch_t rd_net_dict_state(int64_t *done, char *err, size_t err_len);
+
 /* The server has no cover for this item (asked this session): don't ask again. */
 bool rd_net_no_cover(const char *item_id);
 /* The list moved on: queued and running RD_JOB_COVERS jobs stop before their next cover. */

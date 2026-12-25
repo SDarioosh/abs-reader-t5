@@ -4,14 +4,19 @@
  * BOOT) goes back to the page; More pages through a long entry.
  *
  * The dictionary is a StarDict one in RD_DICT_DIR on the card (rd_dict.c), opened on the first
- * held word and kept open (its sparse index is a few KB in PSRAM). */
+ * held word and kept open (its sparse index is a few KB in PSRAM). When the card has none, the
+ * panel gets the release's over Wi-Fi (rd_net_dict_fetch) and looks the word up once it is
+ * there. */
 #include <stdio.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "gfx.h"
+#include "rd_app.h"
 #include "rd_dict.h"
+#include "rd_net.h"
+#include "rd_ota.h"
 #include "rd_sd.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
@@ -31,7 +36,7 @@ static const char *TAG = "define";
 
 enum { D_CLOSE = 1, D_MORE, D_PREV };
 
-typedef enum { ST_LOADING, ST_FOUND, ST_NOT_FOUND, ST_NO_DICT, ST_ERROR } state_t;
+typedef enum { ST_LOADING, ST_FETCHING, ST_FOUND, ST_NOT_FOUND, ST_NO_DICT, ST_ERROR } state_t;
 
 static struct {
     rd_dict_t *dict;
@@ -45,6 +50,8 @@ static struct {
     int lines;            /* text lines in all */
     int per_page;         /* text lines the panel shows */
     EpdRect panel;
+    bool fetch_ended;     /* this word waited for a download that ended: don't start another */
+    int fetch_mb;         /* megabytes shown so far while fetching */
 } D;
 
 static void close_overlay(void)
@@ -76,7 +83,28 @@ static void look_up(void)
     D.head[0] = '\0';
     D.msg[0] = '\0';
     if (!open_dict()) {
-        if (strcmp(D.open_err, "no dictionary") == 0) {
+        char why[96] = "";
+        const rd_dict_fetch_t fetch = rd_net_dict_state(NULL, why, sizeof(why));
+        const bool none = strcmp(D.open_err, "no dictionary") == 0;
+        if (none && (fetch == RD_DICT_BUSY ||
+                     (!D.fetch_ended && rd_ota_has_source(rd_app()->cfg.update_url) && rd_net_dict_fetch()))) {
+            D.state = ST_FETCHING;
+            D.fetch_mb = 0;
+            snprintf(D.msg, sizeof(D.msg),
+                     "Getting the dictionary over Wi-Fi (about 10 MB, a minute or two). The definition "
+                     "shows here when it's ready.");
+            ESP_LOGI(TAG, "%s -> getting the dictionary", D.hit.word);
+            return;
+        }
+        if (none && fetch == RD_DICT_FAILED && D.fetch_ended) {
+            D.state = ST_NO_DICT;
+            snprintf(D.msg, sizeof(D.msg),
+                     "The dictionary couldn't be downloaded: %s. It's tried again later, or copy it "
+                     "into abs-reader/dict on the card (see the README).", why);
+            ESP_LOGI(TAG, "%s -> no dictionary (download failed: %s)", D.hit.word, why);
+            return;
+        }
+        if (none) {
             D.state = ST_NO_DICT;
             snprintf(D.msg, sizeof(D.msg),
                      "There's no dictionary on the card yet. Copy Open English WordNet (made by "
@@ -254,6 +282,25 @@ static void def_tick(void)
     if (D.state == ST_LOADING) {
         look_up();
         ui_invalidate();
+    } else if (D.state == ST_FETCHING) {
+        int64_t done = 0;
+        if (rd_net_dict_state(&done, NULL, 0) != RD_DICT_BUSY) {
+            /* ended: the word is looked up in what arrived, or the panel says why not */
+            D.fetch_ended = true;
+            ESP_LOGI(TAG, "dictionary download ended (%s)", rd_dict_present(RD_DICT_DIR) ? "on the card" : "none");
+            look_up();
+            ui_invalidate();
+            return;
+        }
+        /* every 2 MB a new count (a partial refresh of the panel) */
+        const int mb = (int)(done >> 20) / 2 * 2;
+        if (mb > D.fetch_mb) {
+            D.fetch_mb = mb;
+            snprintf(D.msg, sizeof(D.msg),
+                     "Getting the dictionary over Wi-Fi: %d of about 10 MB. The definition shows here "
+                     "when it's ready.", mb);
+            ui_invalidate();
+        }
     }
 }
 
@@ -270,6 +317,7 @@ static const ui_screen_t s_define = {
 void ui_define_open(const rd_word_hit_t *hit)
 {
     D.hit = *hit;
+    D.fetch_ended = false;
     if (!D.dict && rd_dict_needs_index(RD_DICT_DIR)) {
         D.state = ST_LOADING;
         ESP_LOGI(TAG, "%s -> preparing the dictionary", D.hit.word);

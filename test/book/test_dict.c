@@ -263,6 +263,8 @@ static void test_rdx(void)
     CHECK(access(to, F_OK) == 0);
     CHECK(!rd_dict_needs_index(work));
     CHECK(!rd_dict_needs_index("/nonexistent/dict"));
+    CHECK(rd_dict_present(work));
+    CHECK(!rd_dict_present("/nonexistent/dict"));
     d = rd_dict_open(work, err, sizeof err);
     CHECK(d && !rd_dict_index_built(d));
     rd_dict_result_t r;

@@ -75,6 +75,111 @@ void rd_ota_sha_hex(const uint8_t h[32], char out[65])
     out[64] = '\0';
 }
 
+/* ---- the dictionary next to the image ---- */
+
+static bool dict_name_ok(const char *n, size_t len)
+{
+    if (len == 0 || len >= RD_OTA_DICT_NAME_MAX || n[0] == '.') {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        const char c = n[i];
+        if (!(isalnum((unsigned char)c) || c == '.' || c == '_' || c == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool is_ifo(const char *n)
+{
+    const size_t l = strlen(n);
+    return l > 4 && strcmp(n + l - 4, ".ifo") == 0;
+}
+
+int rd_ota_dict_parse(const char *text, size_t len, rd_ota_dict_file_t *out, int max)
+{
+    if (!text || !out || max <= 0) {
+        return -1;
+    }
+    int n = 0, ifo = -1;
+    size_t i = 0;
+    while (i < len && text[i] != '\0') {
+        size_t e = i;
+        while (e < len && text[e] != '\n' && text[e] != '\0') {
+            e++;
+        }
+        size_t a = i, b = e;
+        while (a < b && isspace((unsigned char)text[a])) a++;
+        while (b > a && isspace((unsigned char)text[b - 1])) b--;
+        i = e < len && text[e] == '\n' ? e + 1 : e;
+        if (a == b) {
+            continue;
+        }
+        if (n >= max || b - a < 66) {
+            return -1;
+        }
+        rd_ota_dict_file_t f;
+        if (rd_ota_parse_sha256(text + a, 64, f.sha) != 0 || !isspace((unsigned char)text[a + 64])) {
+            return -1;
+        }
+        size_t s = a + 64;
+        while (s < b && isspace((unsigned char)text[s])) s++;
+        if (s < b && text[s] == '*') {
+            s++; /* sha256sum's binary-mode mark */
+        }
+        if (!dict_name_ok(text + s, b - s)) {
+            return -1;
+        }
+        memcpy(f.name, text + s, b - s);
+        f.name[b - s] = '\0';
+        for (int k = 0; k < n; k++) {
+            if (strcmp(out[k].name, f.name) == 0) {
+                return -1;
+            }
+        }
+        if (is_ifo(f.name)) {
+            if (ifo >= 0) {
+                return -1;
+            }
+            ifo = n;
+        }
+        out[n++] = f;
+    }
+    if (ifo < 0) {
+        return -1;
+    }
+    const rd_ota_dict_file_t f = out[ifo];
+    memmove(&out[ifo], &out[ifo + 1], (size_t)(n - ifo - 1) * sizeof(out[0]));
+    out[n - 1] = f;
+    return n;
+}
+
+int rd_ota_neighbour_url(const char *url, const char *name, char *out, size_t len)
+{
+    if (!url || !name || !out || len == 0) {
+        return -1;
+    }
+    const char *q = strpbrk(url, "?#");
+    const size_t path = q ? (size_t)(q - url) : strlen(url);
+    const char *scheme = strstr(url, "://");
+    const char *host = scheme && (size_t)(scheme - url) < path ? scheme + 3 : url;
+    size_t slash = path;
+    while (slash > (size_t)(host - url) && url[slash - 1] != '/') {
+        slash--;
+    }
+    if (slash <= (size_t)(host - url)) {
+        out[0] = '\0';
+        return -1; /* no path: nowhere to put the name */
+    }
+    const int n = snprintf(out, len, "%.*s%s", (int)slash, url, name);
+    if (n < 0 || (size_t)n >= len) {
+        out[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
+
 /* ---- release notes ---- */
 
 /* One item's text without Markdown: **, __, ` dropped, [text](link) -> text, a bare link
