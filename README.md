@@ -268,7 +268,8 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 | tap the right two thirds | next page |
 | tap the left third | previous page |
 | tap the bottom edge (the footer strip, 48 px) | the next footer choice; while it says "‹ Back to 34%", back there |
-| tap the top strip or the centre, long press, swipe down | menu |
+| long press on a word | its definition (see [Dictionary](#dictionary)) |
+| tap the top strip or the centre, long press off the text, swipe down | menu |
 | swipe left / right | next / previous page |
 | BOOT short | back to the home screen (position saved and pushed) |
 | BOOT held 1 s | deep sleep (the screen shows the book's cover) |
@@ -404,6 +405,39 @@ server's record, so the book is unread everywhere.
 
 Wi-Fi is only on while something needs the server and goes off 15 s later.
 
+## Dictionary
+
+Hold a word on the page for a moment (about 0.7 s) to see its definition. The word gets a
+frame and the definition shows in a panel in the other half of the screen, so the word stays
+in sight; *More* pages through a long entry (or swipe left / right), and *Close*, a tap
+outside the panel or BOOT goes back to the page. "boats", "counted", "wrote" and "John's" are
+looked up as "boat", "count", "write" and "John"; a hyphenated word ("well-known") is tried
+whole first, then the part under your finger. Holding the page away from the text (a
+margin, a picture) still opens the menu.
+
+The dictionary is a file set on the memory card, so it works offline. Put one
+[StarDict](https://github.com/huzheng001/stardict-3/blob/master/dict/doc/StarDictFileFormat)
+dictionary (its `.ifo`, `.idx`, `.dict.dz` or `.dict`, and `.syn` if it has one) in the
+folder `abs-reader/dict` on the card; the first `.ifo` by name is used. Without one, holding
+a word says how to add it.
+
+The recommended one is **Open English WordNet** (about 150,000 English words, 10 MB on the
+card, free under CC BY 4.0). Make it on a computer with Python 3:
+
+```sh
+# the WordNet database ("WNDB") zip of Open English WordNet 2024 or newer, from
+# https://github.com/globalwordnet/english-wordnet/releases (saved here as oewn-wndb.zip)
+python3 tools/make_dict.py oewn-wndb.zip dict --title "Open English WordNet 2024"
+# then copy everything in dict/ to abs-reader/dict on the card
+```
+
+`make_dict.py` also takes Princeton WordNet 3.0's `dict` folder. It writes `wordnet.ifo`,
+`.idx`, `.dict.dz`, `.syn` (forms like "geese" and "ran" pointing to "goose" and "run"), a
+`.rdx` index for the reader, and the dictionary's licence. Other StarDict dictionaries work
+too (plain text, HTML or "XDXF"-style markup is shown as text); unzip a `.idx.gz` first. A
+dictionary without a `.rdx` is indexed the first time a word is held, which takes a few
+seconds once ("Preparing the dictionary…"); the `.rdx` is then saved next to it.
+
 ## Formats
 
 **EPUB only.** Text formatting needs reflowable text: EPUB (XHTML) can be re-laid out for
@@ -432,3 +466,4 @@ The API key is never printed or logged.
 
 Bundled components: epdiy is LGPL-3.0, cJSON and miniz are MIT. The fonts are
 Fira Sans and Literata under the SIL Open Font License (`main/fonts/OFL-*.txt`).
+No dictionary is bundled: the one on the card keeps its own licence (`make_dict.py` copies it next to the files).

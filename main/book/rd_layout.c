@@ -970,6 +970,9 @@ int rd_layout_page_of(const rd_chapter_pages_t *p, const rd_pos_t *pos)
 typedef struct {
     uint8_t *fb;
     EpdFontProperties props;
+    rd_word_hit_t *hit; /* rd_layout_word_at: the word at (hx, hy), found = hit->len > 0 */
+    int hx, hy;
+    bool found;
 } draw_t;
 
 static void draw_text(draw_t *d, const EpdFont *f, const char *s, int x, int y)
@@ -1126,6 +1129,181 @@ static void draw_picture(rd_book_t *b, const lctx_t *c, const bstyle_t *bs, cons
     rd_image_draw(img, x, y, bs->img_w, bs->img_h, fb);
 }
 
+/* ---- the word under a finger ------------------------------------------------------------------ */
+
+/* A letter or digit of a word (Latin, Greek, Cyrillic; ligatures). */
+static bool word_letter(uint32_t cp)
+{
+    return wordish(cp) ? cp != 0xD7 && cp != 0xF7 : (cp >= 0x370 && cp < 0x530) || (cp >= 0xFB00 && cp <= 0xFB06);
+}
+
+/* Inside a word when letters are on both sides: apostrophes, soft hyphens, joiners. */
+static bool word_inner(uint32_t cp)
+{
+    return cp == '\'' || cp == 0x2019 || cp == 0x02BC || cp == 0xAD || cp == 0x200C || cp == 0x200D;
+}
+
+static bool compound_joiner(uint32_t cp)
+{
+    return cp == '-' || cp == 0x2010 || cp == 0x2011;
+}
+
+/* The code point that ends just before byte i, and where it starts. */
+static uint32_t utf8_before(const char *s, uint32_t i, uint32_t len, uint32_t *at)
+{
+    uint32_t k = i - 1;
+    while (k > 0 && ((uint8_t)s[k] & 0xC0) == 0x80 && i - k < 4) {
+        k--;
+    }
+    uint32_t n;
+    *at = k;
+    return utf8_at(s, k, len, &n);
+}
+
+/* From a letter at [i, i+n), the run of letters (and inner marks between letters) around it.
+ * joiners: also across compound joiners (well-known). */
+static void word_span(const rd_block_t *b, uint32_t i, bool joiners, uint32_t *ws, uint32_t *we)
+{
+    const char *t = b->text;
+    const uint32_t len = b->text_len;
+    uint32_t s0 = i, e0 = i, n;
+    utf8_at(t, i, len, &n);
+    e0 = i + n;
+    for (;;) { /* back */
+        if (!s0) {
+            break;
+        }
+        uint32_t at, at2;
+        uint32_t cp = utf8_before(t, s0, len, &at);
+        if (word_letter(cp)) {
+            s0 = at;
+            continue;
+        }
+        if ((word_inner(cp) || (joiners && compound_joiner(cp))) && at > 0 &&
+            word_letter(utf8_before(t, at, len, &at2))) {
+            s0 = at2;
+            continue;
+        }
+        break;
+    }
+    for (;;) { /* forward */
+        if (e0 >= len) {
+            break;
+        }
+        uint32_t cp = utf8_at(t, e0, len, &n), n2;
+        if (word_letter(cp)) {
+            e0 += n;
+            continue;
+        }
+        if ((word_inner(cp) || (joiners && compound_joiner(cp))) && e0 + n < len &&
+            word_letter(utf8_at(t, e0 + n, len, &n2))) {
+            e0 += n + n2;
+            continue;
+        }
+        break;
+    }
+    *ws = s0;
+    *we = e0;
+}
+
+static void copy_text(const rd_block_t *b, uint32_t s0, uint32_t e0, char *out, size_t cap)
+{
+    size_t n = e0 - s0;
+    if (n >= cap) {
+        n = cap - 1;
+        while (n && ((uint8_t)b->text[s0 + n] & 0xC0) == 0x80) {
+            n--;
+        }
+    }
+    memcpy(out, b->text + s0, n);
+    out[n] = 0;
+}
+
+#define HIT_SLOP 12 /* px beside a word that still count as the word: fingers are wide */
+
+/* The x of each character of a line as draw_line places it; the word under d->hx, or the
+ * nearest one within HIT_SLOP. */
+static void hit_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, int block, const line_t *ln, int x, int ly,
+                     int extra)
+{
+    int sp_i = 0, best = HIT_SLOP + 1;
+    uint32_t best_i = 0, n;
+    uint16_t ri = 0;
+    const int x0 = x;
+    for (uint32_t i = ln->start; i < ln->end; i += n) {
+        uint32_t cp = utf8_at(b->text, i, b->text_len, &n);
+        const uint32_t orig = cp;
+        uint8_t st = style_at(b, &ri, i);
+        const fmet_t *m = met(bs, st);
+        int w;
+        if (cp == ' ' || space_like(cp) || cp == 0xAD || cp == 0x200B) {
+            w = adv(m, cp);
+            if (cp == ' ' && !bs->pre && ln->nspaces > 0) {
+                w += extra / ln->nspaces + (sp_i < extra % ln->nspaces ? 1 : 0);
+                sp_i++;
+            }
+        } else {
+            if (!epd_get_glyph(font_of(bs, st), cp)) {
+                cp = '?';
+            }
+            w = adv(m, cp);
+        }
+        if (word_letter(orig)) {
+            const int dist = d->hx < x ? x - d->hx : d->hx >= x + w ? d->hx - (x + w) + 1 : 0;
+            if (dist < best) {
+                best = dist;
+                best_i = i;
+            }
+        }
+        x += w;
+    }
+    if (best > HIT_SLOP) {
+        return;
+    }
+    rd_word_hit_t *h = d->hit;
+    memset(h, 0, sizeof(*h));
+    h->block = block;
+    word_span(b, best_i, false, &h->start, &h->end);
+    word_span(b, best_i, true, &h->cstart, &h->cend);
+    copy_text(b, h->start, h->end, h->word, sizeof h->word);
+    copy_text(b, h->cstart, h->cend, h->compound, sizeof h->compound);
+    /* the box of the word's part on this line (a hyphen drawn at the line's end included) */
+    x = x0;
+    sp_i = 0;
+    ri = 0;
+    int bx0 = -1, bx1 = -1;
+    for (uint32_t i = ln->start; i < ln->end; i += n) {
+        uint32_t cp = utf8_at(b->text, i, b->text_len, &n);
+        uint8_t st = style_at(b, &ri, i);
+        const fmet_t *m = met(bs, st);
+        int w;
+        if (cp == ' ' || space_like(cp) || cp == 0xAD || cp == 0x200B) {
+            w = adv(m, cp);
+            if (cp == ' ' && !bs->pre && ln->nspaces > 0) {
+                w += extra / ln->nspaces + (sp_i < extra % ln->nspaces ? 1 : 0);
+                sp_i++;
+            }
+        } else {
+            w = adv(m, epd_get_glyph(font_of(bs, st), cp) ? cp : '?');
+        }
+        if (i >= h->start && i < h->end) {
+            if (bx0 < 0) {
+                bx0 = x;
+            }
+            bx1 = x + w;
+        }
+        x += w;
+    }
+    if (ln->hyphen && h->end > ln->end && bx1 >= 0) {
+        bx1 = x + met(bs, 0)->hyphen;
+    }
+    h->x = bx0;
+    h->w = bx1 - bx0;
+    h->y = ly;
+    h->h = bs->lh;
+    d->found = true;
+}
+
 /* Walks the lines from `from` up to `to` (NULL: to the end), reporting them to cb and drawing
  * them when d->fb is set. clip: stop quietly where the text area is full (a preview); else a
  * line that doesn't fit is an error (-2), since a matching page table never asks for it. */
@@ -1161,13 +1339,19 @@ static int walk_blocks(rd_book_t *bk, const lctx_t *c, const rd_block_t *blocks,
             if (cb) {
                 cb(i, ln.start, ln.end, ln.next, ly, arg);
             }
-            if (!d->fb || lh == 0) {
+            if (d->found && !d->fb && !cb) {
+                return 0; /* the word is found: no need to walk the rest */
+            }
+            const bool hit_here = d->hit && !d->found && d->hy >= ly && d->hy < ly + lh;
+            if ((!d->fb && !hit_here) || lh == 0) {
                 /* lines only, or a blank paragraph that takes no room */
             } else if (blk->kind == RD_BLK_HR) {
-                int w = bs.width / 3;
-                epd_draw_hline(bs.x0 + (bs.width - w) / 2, ly + bs.lh / 2, w, 0x40, d->fb);
+                if (d->fb) {
+                    int w = bs.width / 3;
+                    epd_draw_hline(bs.x0 + (bs.width - w) / 2, ly + bs.lh / 2, w, 0x40, d->fb);
+                }
             } else if (bs.unit) {
-                if (bk) {
+                if (bk && d->fb) {
                     draw_picture(bk, c, &bs, blk, nblocks == 1, ly, d->fb);
                 }
             } else {
@@ -1179,7 +1363,12 @@ static int walk_blocks(rd_book_t *bk, const lctx_t *c, const rd_block_t *blocks,
                 } else if (bs.justify && !ln.last && ln.nspaces > 0 && ln.width < avail) {
                     extra = avail - ln.width;
                 }
-                draw_line(d, &bs, blk, &ln, x, ly + bs.base, extra);
+                if (d->fb) {
+                    draw_line(d, &bs, blk, &ln, x, ly + bs.base, extra);
+                }
+                if (hit_here) {
+                    hit_line(d, &bs, blk, i, &ln, x, ly, extra);
+                }
             }
             y += lh;
             top = top && lh == 0;
@@ -1208,7 +1397,7 @@ int rd_layout_walk(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int
     }
     lctx_t c;
     ctx_init(&c, s, g, rd_book_language(b));
-    draw_t d = {fb, epd_font_properties_default()};
+    draw_t d = {fb, epd_font_properties_default(), NULL, 0, 0, false};
     d.props.fallback_glyph = '?';
     const rd_pos_t *to = page + 1 < pages->npages ? &pages->starts[page + 1] : NULL;
     int rc = walk_blocks(b, &c, ch->blocks, ch->nblocks, &pages->starts[page], to, &d, false, cb, arg);
@@ -1250,10 +1439,49 @@ int rd_layout_walk_blocks(const rd_block_t *blocks, int nblocks, const rd_chapte
     }
     lctx_t c;
     ctx_init(&c, s, g, lang);
-    draw_t d = {fb, epd_font_properties_default()};
+    draw_t d = {fb, epd_font_properties_default(), NULL, 0, 0, false};
     d.props.fallback_glyph = '?';
     const rd_pos_t *to = page + 1 < pages->npages ? &pages->starts[page + 1] : NULL;
     return walk_blocks(NULL, &c, blocks, nblocks, &pages->starts[page], to, &d, false, cb, arg);
+}
+
+int rd_layout_word_at(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int page,
+                      const rd_layout_settings_t *s, const rd_page_geom_t *g, int x, int y, rd_word_hit_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!pages || page < 0 || page >= pages->npages) {
+        return -1;
+    }
+    const rd_chapter_t *ch = rd_book_chapter(b, spine);
+    if (!ch) {
+        return -1;
+    }
+    lctx_t c;
+    ctx_init(&c, s, g, rd_book_language(b));
+    draw_t d = {NULL, epd_font_properties_default(), out, x, y, false};
+    const rd_pos_t *to = page + 1 < pages->npages ? &pages->starts[page + 1] : NULL;
+    if (walk_blocks(b, &c, ch->blocks, ch->nblocks, &pages->starts[page], to, &d, false, NULL, NULL) == -1) {
+        return -1;
+    }
+    return d.found ? 1 : 0;
+}
+
+int rd_layout_word_at_blocks(const rd_block_t *blocks, int nblocks, const rd_chapter_pages_t *pages, int page,
+                             const rd_layout_settings_t *s, const rd_page_geom_t *g, const char *lang, int x, int y,
+                             rd_word_hit_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!pages || page < 0 || page >= pages->npages) {
+        return -1;
+    }
+    lctx_t c;
+    ctx_init(&c, s, g, lang);
+    draw_t d = {NULL, epd_font_properties_default(), out, x, y, false};
+    const rd_pos_t *to = page + 1 < pages->npages ? &pages->starts[page + 1] : NULL;
+    if (walk_blocks(NULL, &c, blocks, nblocks, &pages->starts[page], to, &d, false, NULL, NULL) == -1) {
+        return -1;
+    }
+    return d.found ? 1 : 0;
 }
 
 /* ---- preview, footer bar, positions ----------------------------------------------------------- */
@@ -1268,7 +1496,7 @@ int rd_layout_preview(const rd_layout_settings_t *s, const rd_page_geom_t *g, co
     if (c.height < c.lh) {
         return -1;
     }
-    draw_t d = {fb, epd_font_properties_default()};
+    draw_t d = {fb, epd_font_properties_default(), NULL, 0, 0, false};
     d.props.fallback_glyph = '?';
     const rd_pos_t from = {0, 0, 0};
     return walk_blocks(NULL, &c, blocks, nblocks, &from, NULL, &d, true, NULL, NULL);
@@ -1288,7 +1516,7 @@ void rd_layout_footer_bar(const rd_layout_settings_t *s, const rd_page_geom_t *g
         /* the right-hand text (a low battery) is drawn as with a text footer */
         char buf[64];
         snprintf(buf, sizeof(buf), "\t%s", right);
-        draw_t d = {fb, epd_font_properties_default()};
+        draw_t d = {fb, epd_font_properties_default(), NULL, 0, 0, false};
         draw_footer(&d, &c, buf);
         const fmet_t *m = fmet(rd_reader_fonts(c.s.family, 0)->regular);
         uint32_t rl = (uint32_t)strlen(right), n;

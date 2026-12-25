@@ -316,6 +316,44 @@ The block record gained the picture id and its stored size, so `RD_BOOK_CACHE_VE
 the layout version (2) were bumped: books converted by an older build are converted again on
 open and their page tables rebuilt.
 
+## Dictionary
+
+A long press on the reading page (`gesture.c`'s 700 ms `GESTURE_LONG`) first asks the layout
+for the word under the finger; only when there is none (a margin, a picture, between
+paragraphs, the footer strip) does it open the menu as before.
+
+- **The word.** `rd_layout_word_at()` walks the page exactly as rendering does (the same
+  line breaks, justification and fallback glyph widths) but draws nothing, stops at the line
+  whose box holds the touch and picks the nearest letter within 12 px. A word is letters
+  (Latin, Greek, Cyrillic, ligatures) joined by apostrophes, soft hyphens and zero-width
+  joiners; it also reports the "compound" across hyphens (`well-known`), the box to frame and,
+  for a word hyphenated across lines, the piece on this line plus its hyphen.
+- **The file format.** StarDict, read straight from the card (`main/book/rd_dict.c`): it is
+  the format most free dictionaries come in, the index is sorted so a lookup is a binary
+  search, and `.dict.dz` (dictzip) compresses in independent ~58 KB chunks, each inflated with
+  miniz's tinfl. Open English WordNet is 7 MB compressed text plus a 3 MB index.
+- **Memory.** The 3 MB `.idx` isn't loaded. A sparse index keeps every 64th entry's file
+  offset (152,000 words: 2,400 offsets, under 10 KB in PSRAM), so a lookup reads one 64-entry
+  stretch of the `.idx` through a 2 KB buffer, then one dictzip chunk (58 KB, PSRAM). That
+  sparse index is cached in `<name>.rdx` (checked against the `.idx`'s size and first 4 KB);
+  without one, open builds it in one pass over the `.idx`. Lookups take a fraction of a
+  millisecond on the host; on the card a few SD reads.
+- **Forms.** The word as written, lower-cased and without a possessive is looked up first
+  (exact case preferred, so "Paris" before "paris"), with the `.syn` file's other forms
+  (WordNet's irregular forms: "geese", "ran"). Only if none is found are regular inflections
+  tried, finest-grained first ("riding" → "ride" before "rid", "stopped" → "stop", "happily"
+  → "happy", "leaves" → "leaf"), the first one in the dictionary winning. Up to three
+  headwords show, the first in the title.
+- **Text.** Entries can be plain text, HTML or XDXF-style markup: tags become line breaks or
+  "• ", entities are decoded and the text is cut (with "…") at 3,000 bytes, under gfx_wrap's
+  buffer; More pages through it.
+- **Screen.** `ui_define.c` is an overlay (like the dialog): the page below is redrawn, the
+  word framed, the panel put in the half without the word and sized to its text (at most
+  half the screen). Its partial refresh leaves the page untouched apart from the panel.
+- **Making a dictionary.** `tools/make_dict.py` turns WordNet's WNDB files (Open English
+  WordNet, Princeton WordNet 3.0) into StarDict with a `.syn` from the exception lists and the
+  `.rdx` precomputed, so the reader never has to index it on the card.
+
 ## Module map
 
 ```
@@ -327,12 +365,12 @@ main/
   net/                  Wi-Fi station, esp_http_client transport (rd_http_ops_t)
   abs/                  ABS client (pure C over rd_http_ops_t), JSON models, config.json
   sync/                 progress store, merge rules, clock offset, sync engine
-  book/                 zip + tinfl, OPF/NCX/nav, XHTML -> blocks converter, layout, render
+  book/                 zip + tinfl, OPF/NCX/nav, XHTML -> blocks converter, layout, render, dictionary
   cover/                JPEG probe/decoders (ROM TJpgDec, built-in), PNG decoder, grey/dither, .rdc files
-  ui/                   screens: setup, libraries, books, book detail, reader, menus, sleep
+  ui/                   screens: setup, libraries, books, book detail, reader, menus, definitions, sleep
   fonts/                epdiy fonts (UI: Fira Sans; reading: Literata, Fira Sans)
 test/                   host tests (CMake + ctest, no ESP-IDF): abs, sync, book, layout, cover
-tools/                  font generator, test-EPUB generator, host ABS CLI for live testing
+tools/                  font generator, test-EPUB generator, dictionary maker, host ABS CLI for live testing
 ```
 
 Pure modules (`abs/`, `sync/`, `book/`, `cover/`) build on the host and are unit-tested in CI; the

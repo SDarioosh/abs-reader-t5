@@ -43,6 +43,16 @@ EXTRA = [("Edge Author", EDGE, ["--no-cover", "--chapters=4", "--edge"]),
          (LONG_AUTHOR, LONG, ["--jpeg", "--style=2"]),
          ("Locked Author", "Locked Test Book", ["--drm", "--no-cover"])]
 
+# sc_dictionary: the dictionary's words (n noun, v verb) and what a held word of the test books'
+# text ("the lantern keeper counted the boats and wrote the tide tables by hand, ...") is
+# looked up as; any other word isn't in it.
+DICT_WORDS = [("n", "lantern"), ("n", "keeper"), ("n", "boat"), ("v", "count"), ("n", "tide"),
+              ("n", "table"), ("n", "hand"), ("n", "line"), ("n", "test"), ("n", "text"),
+              ("n", "page"), ("n", "chapter"), ("v", "write")]
+DICT_HEADS = {"lantern": "lantern", "keeper": "keeper", "boats": "boat", "counted": "count",
+              "tide": "tide", "tables": "table", "hand": "hand", "line": "line", "test": "test",
+              "text": "text", "paged": "page", "chapter": "chapter", "wrote": "write"}
+
 # Portrait UI coordinates (540 x 960).
 SORT = (464, 132)  # On this reader: Recent, title, author, newest
 READING_TAB, CARD_TAB = (70, 132), (250, 132)  # "Reading", "On this reader"
@@ -142,7 +152,26 @@ class Scenarios(walk.Walk):
         cfg["an_unknown_field"] = {"ignored": [1, 2, 3]}  # extra fields must not matter
         with open(cfg_path, "w") as f:
             json.dump(cfg, f, indent=1)
+        self.put_dictionary(os.path.join(sd, "abs-reader", "dict"))
         return sd
+
+    def put_dictionary(self, dest):
+        """sc_dictionary's dictionary: the test books' words (made-up definitions), built by
+        tools/make_dict.py from a small WordNet-style folder (test/book/make_test_dicts.py)."""
+        sys.path.insert(0, os.path.join(walk.ROOT, "test", "book"))
+        import make_test_dicts as mtd  # noqa: E402
+        # each with many senses: the entries take more than one panel (More)
+        mtd.WORDS = [("noun" if pos == "n" else "verb", w,
+                      [(f"made-up meaning number {k} of the word {w}, long enough to wrap", f"a {w} here")
+                       for k in range(1, 15)], [])
+                     for pos, w in DICT_WORDS]
+        mtd.EXC = {"verb": [("wrote", "write")], "noun": [], "adj": []}
+        src = os.path.join(self.work, "dict-wndb")
+        shutil.rmtree(src, ignore_errors=True)
+        mtd.wndb(src)
+        shutil.rmtree(dest, ignore_errors=True)
+        walk.sh(sys.executable, "-I", os.path.join(walk.ROOT, "tools", "make_dict.py"), src, dest,
+                "--name", "scenario", "--title", "Scenario Dictionary")
 
     # ---- helpers ----
 
@@ -605,6 +634,113 @@ class Scenarios(walk.Walk):
                        f"relayout moved past the first word: {line}")
         self.check(len(rel) == 4, f"{len(rel)} relayouts for 4 changes")
         return "; ".join(rel)
+
+    def long_press(self, xy, **kw):
+        return self.act(f"tap {xy[0]} {xy[1]} long", **kw)
+
+    def define_at(self, xy):
+        """Holds a word: returns (word, what it was looked up as) from the "define:" line, or
+        None when no definition opened (the menu, a margin)."""
+        m = self.e.mark()
+        self.long_press(xy, quiet=2.5)
+        got = self.log_since(m, r"define: \S+ -> ")
+        if not got:
+            return None
+        line = re.sub(r"\x1b\[[0-9;]*m", "", got[-1]).rstrip()
+        w, head = re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
+        return w, head
+
+    def close_definition(self):
+        m = self.e.mark()
+        line = self.log_since(0, r"define: panel at y ")[-1]
+        x, y = map(int, re.search(r"close at (\d+),(\d+)", line).groups())
+        self.tap((x, y), quiet=2)
+        return m
+
+    def wake(self):
+        """Deep sleep and the wake into the open book (as sc_sleep_cycles)."""
+        m = self.e.mark()
+        self.e.cmd("button boot long")
+        self.e.wait_for(r"QEMU-DEEP-SLEEP", 90, since=m)
+        self.act("reboot", wait=r"reader: opened .* at", timeout=120, quiet=4)
+
+    def sc_dictionary(self):
+        """Hold a word on the page: its definition over the page (inflections found, words not
+        in the dictionary said so), Close and a tap outside; held in the margin: the menu. Then
+        without the dictionary's index cache (built again on the card), and with no dictionary."""
+        e = self.e
+        title = "Lantern Test Book"
+        item = self.ids[title]
+        self.home()
+        if self.open_detail(title) != "on the card":
+            self.tap(walk.BOTTOM, wait=rf"net: download {item}: ok", timeout=180)
+            e.settle(3)
+        self.tap(walk.OPEN, wait=rf"reader: opened {item} at", timeout=180)
+        e.settle(3)
+        for _ in range(2):
+            self.poke(walk.NEXT, 1.0)                    # a page of plain paragraphs
+        seen, found, missing, shots = [], 0, 0, set()
+        for i, xy in enumerate([(80, 300), (200, 300), (330, 420), (150, 560), (420, 640),
+                                (260, 760), (100, 200), (380, 250)]):
+            got = self.define_at(xy)
+            if not got:                                  # between words (a number, a gap): the menu
+                seen.append(f"{xy}: menu")
+                self.tap(walk.BOTTOM, quiet=2)           # Back to the book (BOOT would close it)
+                continue
+            word, head = got
+            want = DICT_HEADS.get(word.lower(), "not found")
+            self.check(head == want, f"{word} looked up as {head}, not {want}")
+            seen.append(f"{word}->{head}")
+            found += head != "not found"
+            missing += head == "not found"
+            kind = "not-found" if head == "not found" else "definition"
+            if kind not in shots:
+                shots.add(kind)
+                self.shot(kind)
+                more = re.search(r"more at (\d+),(\d+)", self.log_since(0, r"define: panel at y ")[-1])
+                if kind == "definition":
+                    self.check(more, "a long entry has no More")
+                    m = e.mark()
+                    self.tap(tuple(map(int, more.groups())), quiet=2)
+                    self.check(self.log_since(m, r"define: page 2 of \d+"), "More didn't show the next lines")
+                    self.shot("definition-more")
+            if i % 2:
+                self.close_definition()
+            else:
+                self.tap((270, 100) if xy[1] < 480 else (270, 880), quiet=2)   # outside the panel
+            m = e.mark()
+            self.poke(walk.NEXT, 1.0)                    # the reader has the taps again
+            self.check(self.log_since(m, r"reader: page "), "the page didn't turn after the definition closed")
+            self.poke((60, 500), 1.0)                    # and back
+        self.check(found >= 3 and missing, f"wanted both kinds of word: {seen}")
+        # a word whose definition takes more than one panel isn't in this dictionary; the
+        # margin: the menu, as before
+        m = e.mark()
+        self.long_press((3, 500), quiet=2.5)
+        self.check(not self.log_since(m, r"define: "), "the margin opened a definition")
+        self.shot("margin-menu")
+        self.tap(walk.BOTTOM, quiet=2)                   # Back to the book
+        # after a wake without the .rdx: the panel says it is preparing, the index is read
+        # from the .idx and the .rdx written again
+        dict_dir = "/sdcard/abs-reader/dict"
+        self.act(f"rm {dict_dir}/scenario.rdx", frame=False, quiet=1)
+        self.wake()
+        m = e.mark()
+        self.long_press((200, 300), quiet=1)
+        e.wait_for(r"define: \S+ -> preparing the dictionary", 20, since=m)
+        e.wait_for(r"define: \S+ -> (?!preparing)", 60, since=m)
+        e.settle(2, 30)
+        self.check(self.log_since(m, r"dictionary \".*\", \d+ words \(index built\)"),
+                   "the index wasn't built again")
+        self.tap((270, 100), quiet=2)                    # outside the panel (at the bottom)
+        # after a wake with no dictionary on the card: the panel says how to add one
+        self.act(f"rm {dict_dir}/scenario.ifo", frame=False, quiet=1)
+        self.wake()
+        got = self.define_at((200, 300))
+        self.check(got and got[1] == "no dictionary", f"with no dictionary: {got}")
+        self.shot("no-dictionary")
+        self.close_definition()
+        return f"{found} defined, {missing} not in the dictionary: {', '.join(seen)}"
 
     def sc_offline_then_sync(self):
         """Read offline (server gone), then reconnect: the queued position lands."""
@@ -1082,6 +1218,7 @@ class Scenarios(walk.Walk):
             "leave_during_download",
             "reader_edges",
             "text_extremes",
+            "dictionary",
             "offline_then_sync",
             "server_conflicts",
             "heap",

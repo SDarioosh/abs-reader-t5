@@ -5,6 +5,7 @@
 
 #include "abs_client.h"
 #include "rd_book.h"
+#include "rd_layout.h"
 #include "ui.h"
 
 #ifdef __cplusplus
@@ -62,6 +63,10 @@ void ui_reader_go_back_place(void);
 /* The side button on the reading page: true when it turned a page (Screen and sleep > Side
  * button), false to let it do what it does elsewhere. held: the 1 s press. */
 bool ui_reader_side_button(bool held);
+
+/* ui_define.c: the definition of the word held on the reading page, over the page (the word
+ * framed, the definition in the other half of the screen). */
+void ui_define_open(const rd_word_hit_t *hit);
 
 /* ui_keyboard.c: an on-screen keyboard over the whole screen. cb runs once the keyboard is
  * gone: text = what was typed, or NULL when it was cancelled (Back, BOOT). The text is only
