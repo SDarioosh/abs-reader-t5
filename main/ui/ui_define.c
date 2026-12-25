@@ -79,8 +79,9 @@ static void look_up(void)
         if (strcmp(D.open_err, "no dictionary") == 0) {
             D.state = ST_NO_DICT;
             snprintf(D.msg, sizeof(D.msg),
-                     "There's no dictionary on the card yet. Copy a StarDict dictionary (its .ifo, .idx "
-                     "and .dict.dz files) into the folder abs-reader/dict on the card.");
+                     "There's no dictionary on the card yet. Copy Open English WordNet (made by "
+                     "tools/make_dict.py, see the README) or another StarDict dictionary into the "
+                     "folder abs-reader/dict on the card.");
         } else {
             D.state = ST_ERROR;
             snprintf(D.msg, sizeof(D.msg), "The dictionary on the card can't be used: %s.", D.open_err);

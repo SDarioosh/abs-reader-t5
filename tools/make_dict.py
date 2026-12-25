@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Makes the reader's dictionary (docs/DESIGN.md "Dictionary") from a WordNet database.
 
+    python3 -I tools/make_dict.py OUT_DIR                    (the default: Open English WordNet)
     python3 -I tools/make_dict.py SOURCE OUT_DIR [--name NAME] [--title TITLE]
 
-SOURCE is a WordNet database in the "WNDB" layout (data.noun, index.noun, noun.exc, ... for
+With OUT_DIR alone it downloads Open English WordNet 2024, the reader's default dictionary
+(DEFAULT_URL, checked against DEFAULT_SHA256), and makes that. SOURCE is a WordNet database in the "WNDB" layout (data.noun, index.noun, noun.exc, ... for
 noun, verb, adj, adv), as a folder or a .zip: Open English WordNet's WNDB release
 (https://en-word.net, CC BY 4.0) or Princeton WordNet 3.0 (WordNet licence). OUT_DIR gets a
 StarDict dictionary the reader opens from abs-reader/dict/ on the SD card:
@@ -16,17 +18,25 @@ Copy all of them to abs-reader/dict/. Only Python's standard library is used, an
 source's text is only read (never run).
 """
 import argparse
+import hashlib
 import io
 import os
 import re
 import struct
 import sys
+import tempfile
+import urllib.request
 import zipfile
 import zlib
 
 POS = [("noun", "n", "noun"), ("verb", "v", "verb"), ("adj", "a", "adjective"), ("adv", "r", "adverb")]
 CHUNK = 58315  # dictzip's usual chunk length
 STRIDE = 64  # RD_DICT_STRIDE in main/book/rd_dict.h
+# The reader's default dictionary: Open English WordNet 2024's WordNet database (WNDB) zip
+DEFAULT_URL = ("https://github.com/globalwordnet/english-wordnet/releases/download/"
+               "2024-edition/english-wordnet-2024.zip")
+DEFAULT_SHA256 = "12ce54dd051b9420353f6c4ea74b34c736e23c8233d6d0bbd75407526f1fc732"
+DEFAULT_TITLE = "Open English WordNet 2024"
 MAX_SENSES = 12  # per part of speech: keeps an entry readable on the e-paper panel
 
 
@@ -239,20 +249,64 @@ def write_stardict(out_dir, name, title, entries, syns, description, licence_tex
     return len(idx_recs), len(syn_recs), len(raw)
 
 
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def download_default(folder):
+    """Fetches DEFAULT_URL into folder and checks it; returns the zip's path."""
+    path = os.path.join(folder, "english-wordnet-2024.zip")
+    print("downloading %s" % DEFAULT_URL)
+    with urllib.request.urlopen(DEFAULT_URL, timeout=120) as r, open(path, "wb") as f:
+        while True:
+            block = r.read(1 << 20)
+            if not block:
+                break
+            f.write(block)
+    got = sha256(path)
+    if got != DEFAULT_SHA256:
+        sys.exit("the download's SHA-256 is %s, not %s: not using it" % (got, DEFAULT_SHA256))
+    return path
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("source", help="WNDB folder or .zip")
-    ap.add_argument("out_dir")
+    ap.add_argument("paths", nargs="+", metavar="[SOURCE] OUT_DIR",
+                    help="WNDB folder or .zip, then the output folder; OUT_DIR alone makes "
+                         "the default, Open English WordNet 2024 (downloaded)")
     ap.add_argument("--name", default="wordnet", help="file names (default wordnet)")
     ap.add_argument("--title", default=None, help="the name the reader shows")
     ap.add_argument("--plain", action="store_true", help="write a plain .dict (tests)")
     args = ap.parse_args()
-    src = Source(args.source)
+    if len(args.paths) > 2:
+        ap.error("give OUT_DIR, or SOURCE and OUT_DIR")
+    tmp = None
+    if len(args.paths) == 1:
+        tmp = tempfile.TemporaryDirectory()
+        source = download_default(tmp.name)
+    else:
+        source = args.paths[0]
+    args.out_dir = args.paths[-1]
+    try:
+        make(args, source)
+    finally:
+        if tmp:
+            tmp.cleanup()
+
+
+def make(args, source):
+    src = Source(source)
     if not src.has("data.noun") or not src.has("index.noun"):
-        sys.exit("%s isn't a WordNet database (no data.noun/index.noun)" % args.source)
+        sys.exit("%s isn't a WordNet database (no data.noun/index.noun)" % source)
     lic = licence(src)
     is_oewn = "Open English" in lic
-    title = args.title or ("Open English WordNet" if is_oewn else "WordNet")
+    is_default = os.path.isfile(source) and sha256(source) == DEFAULT_SHA256
+    title = args.title or (DEFAULT_TITLE if is_default else
+                           "Open English WordNet" if is_oewn else "WordNet")
 
     senses = {}  # lemma (lower) -> {"as written": str, pos label -> [sense]}
     for pos_file, _, label in POS:
@@ -282,6 +336,8 @@ def main():
     desc = "Made by abs-reader's tools/make_dict.py from %s. See %s-LICENSE.txt." % (title, args.name)
     n, ns, size = write_stardict(args.out_dir, args.name, title, entries, syns, desc, lic, args.plain)
     print("%s: %d words, %d other forms, %d KB of text" % (title, n, ns, size // 1024))
+    if src.zip:
+        src.zip.close()
 
 
 if __name__ == "__main__":

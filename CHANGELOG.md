@@ -14,8 +14,8 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   still works on **On this reader**.
 - Hold a word while reading to see its definition, offline, from a dictionary on the memory
   card (`abs-reader/dict`, see the README's **Dictionary**). Forms like "boats", "ran" and
-  "John's" find "boat", "run" and "John". `tools/make_dict.py` makes the recommended one, Open
-  English WordNet, from its free download. Holding the page away from the text still opens
+  "John's" find "boat", "run" and "John". The default dictionary is Open English
+  WordNet 2024: `python3 tools/make_dict.py dict` downloads and makes it. Holding the page away from the text still opens
   the menu.
 
 ## 0.3.0 (2026-12-23)

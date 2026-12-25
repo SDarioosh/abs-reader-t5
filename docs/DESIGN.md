@@ -352,7 +352,9 @@ paragraphs, the footer strip) does it open the menu as before.
   half the screen). Its partial refresh leaves the page untouched apart from the panel.
 - **Making a dictionary.** `tools/make_dict.py` turns WordNet's WNDB files (Open English
   WordNet, Princeton WordNet 3.0) into StarDict with a `.syn` from the exception lists and the
-  `.rdx` precomputed, so the reader never has to index it on the card.
+  `.rdx` precomputed, so the reader never has to index it on the card. With only an output
+  folder it downloads the default, Open English WordNet 2024, from a pinned release URL and
+  refuses it unless its SHA-256 matches.
 
 ## Module map
 

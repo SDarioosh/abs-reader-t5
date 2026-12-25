@@ -421,15 +421,18 @@ dictionary (its `.ifo`, `.idx`, `.dict.dz` or `.dict`, and `.syn` if it has one)
 folder `abs-reader/dict` on the card; the first `.ifo` by name is used. Without one, holding
 a word says how to add it.
 
-The recommended one is **Open English WordNet** (about 150,000 English words, 10 MB on the
-card, free under CC BY 4.0). Make it on a computer with Python 3:
+The reader's default dictionary is **Open English WordNet 2024** (about 152,000 English
+words, 10 MB on the card, free under CC BY 4.0; its name shows in the definition panel, as
+the licence asks). Make it on a computer with Python 3, which downloads it from the project's
+GitHub release and checks its SHA-256:
 
 ```sh
-# the WordNet database ("WNDB") zip of Open English WordNet 2024 or newer, from
-# https://github.com/globalwordnet/english-wordnet/releases (saved here as oewn-wndb.zip)
-python3 tools/make_dict.py oewn-wndb.zip dict --title "Open English WordNet 2024"
+python3 tools/make_dict.py dict
 # then copy everything in dict/ to abs-reader/dict on the card
 ```
+
+To make it from a WordNet database ("WNDB") zip you already have, give the zip first:
+`python3 tools/make_dict.py english-wordnet-2024.zip dict`.
 
 `make_dict.py` also takes Princeton WordNet 3.0's `dict` folder. It writes `wordnet.ifo`,
 `.idx`, `.dict.dz`, `.syn` (forms like "geese" and "ran" pointing to "goose" and "run"), a
