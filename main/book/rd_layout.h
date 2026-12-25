@@ -65,6 +65,22 @@ int rd_layout_render(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, i
                      const rd_layout_settings_t *s, const rd_page_geom_t *g, uint8_t *fb,
                      const char *footer);
 
+/* The word under a finger at (x, y) on a page as rd_layout_render draws it: the letters
+ * around the nearest letter on that line (a few pixels beside a word still count), whole
+ * also where the line breaks inside it. word: as in the book (soft hyphens, curly
+ * apostrophes); compound: the hyphen-joined words around it ("well-known"), the same as
+ * word when there are none. The box is the word's part on the touched line. */
+typedef struct {
+    int block;
+    uint32_t start, end;   /* the word's bytes in the block's text */
+    uint32_t cstart, cend; /* the compound's */
+    int x, y, w, h;        /* screen box */
+    char word[64], compound[64];
+} rd_word_hit_t;
+/* 1 found, 0 no word there (a margin, a picture, between paragraphs), -1 error. */
+int rd_layout_word_at(rd_book_t *b, const rd_chapter_pages_t *pages, int spine, int page,
+                      const rd_layout_settings_t *s, const rd_page_geom_t *g, int x, int y, rd_word_hit_t *out);
+
 /* A footer drawn as a thin bar of the book's progress (0..1) across the text column, with a
  * tick at each of `marks` (chapter starts, 0..1); right: text at the right end (a low
  * battery), NULL for none. Draws into the footer strip of a page rendered without a footer. */

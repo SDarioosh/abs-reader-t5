@@ -39,6 +39,29 @@ size_t rd_ota_notes_shorten(const char *md, size_t md_len, char *out, size_t out
  * "-rc1") makes a version older than the same numbers without one. */
 int rd_ota_version_cmp(const char *a, const char *b);
 
+/* ---- the dictionary published next to the image (rd_ota_dict_install) ----
+ * abs_reader_t5.bin.dict lists the dictionary's files as sha256sum writes them, one per line
+ * ("<64 hex digits>  wordnet.idx"); the files sit in the same folder as the image. */
+#define RD_OTA_DICT_SUFFIX ".dict"
+#define RD_OTA_DICT_MAX_FILES 8
+#define RD_OTA_DICT_NAME_MAX 48
+
+typedef struct {
+    char name[RD_OTA_DICT_NAME_MAX]; /* a plain file name: letters, digits, '.', '_', '-' */
+    uint8_t sha[32];
+} rd_ota_dict_file_t;
+
+/* Parses the list into out (at most max files), the .ifo moved to the end so it is written
+ * last (the reader sees a dictionary only once its .ifo is there). Blank lines are skipped.
+ * Returns the number of files, or -1 when anything is off: a line that isn't "<sha>  <name>",
+ * a name with a path, a leading '.' or other characters, the same name twice, more than max
+ * files, or not exactly one .ifo. */
+int rd_ota_dict_parse(const char *text, size_t len, rd_ota_dict_file_t *out, int max);
+
+/* The address of name in the folder of url (the image's): the last path segment replaced, a
+ * query string dropped (a signed address is for one file). 0, or -1 when it doesn't fit. */
+int rd_ota_neighbour_url(const char *url, const char *name, char *out, size_t len);
+
 #ifdef __cplusplus
 }
 #endif
