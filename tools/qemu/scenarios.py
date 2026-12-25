@@ -683,7 +683,23 @@ class Scenarios(walk.Walk):
     def sc_dictionary(self):
         """Hold a word on the page: its definition over the page (inflections found, words not
         in the dictionary said so), Close and a tap outside; held in the margin: the menu. Then
-        without the dictionary's index cache (built again on the card), and with no dictionary."""
+        without the dictionary's index cache (built again on the card), and with no dictionary
+        (the panel gets it from the update server)."""
+        try:
+            return self.dictionary()
+        finally:
+            # the scenarios after this one take up the reader where the one before left it
+            # (self.reader()): on the edge book, not the plain one held here
+            edge = self.ids[EDGE]
+            self.e.cmd("button boot")                    # a panel left open (a failure) closes
+            time.sleep(2)
+            if self.open_detail(EDGE) != "on the card":    # run alone (--only): not there yet
+                self.tap(walk.BOTTOM, wait=rf"net: download {edge}: ok", timeout=180)
+                self.e.settle(3)
+            self.tap(walk.OPEN, wait=rf"reader: opened {edge}", timeout=180)
+            self.e.settle(3)
+
+    def dictionary(self):
         e = self.e
         title = "Lantern Test Book"
         item = self.ids[title]
@@ -809,9 +825,10 @@ class Scenarios(walk.Walk):
         e.settle(2, 30)
         line = re.sub(r"\x1b\[[0-9;]*m", "", self.log_since(m, r"define: \S+ -> ")[-1]).rstrip()
         word, head = re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
-        # the word is looked up in the dictionary that arrived ("only" isn't in it: not found)
+        # the word is looked up in the dictionary that arrived (found, or not in it)
         self.check(self.log_since(m, r'dictionary "Scenario Dictionary", 600 words') and
-                   (head in DICT_HEADS or head == "not found"), f"after the download: {word} -> {head}")
+                   head == DICT_HEADS.get(word.lower(), "not found"),
+                   f"after the download: {word} -> {head}")
         self.check(self.log_since(m, r"dictionary installed: "), "no install logged")
         got_files = {re.sub(r"\x1b\[[0-9;]*m", "", g).rstrip().rsplit(" ", 1)[1] for g in self.log_since(m, r"dictionary: getting \S+")}
         want = {n for _, n in lines if not n.endswith(".syn")}
