@@ -180,7 +180,7 @@ static void do_delete(int choice, void *ctx)
     if (choice != 0) {
         return;
     }
-    if (rd_net_busy()) {
+    if (rd_net_busy_but_dict()) {
         ui_toast("Wait for the sync to finish");
         return;
     }
@@ -249,7 +249,7 @@ static void det_hit(int id, int arg, bool lng)
         snprintf(D.msg, sizeof(D.msg), "Cancelling\xe2\x80\xa6");
         break;
     case A_OPEN:
-        if (!D.converted && rd_net_busy()) {
+        if (!D.converted && rd_net_busy_but_dict()) {
             ui_toast("Wait for the download to finish");
             return;
         }

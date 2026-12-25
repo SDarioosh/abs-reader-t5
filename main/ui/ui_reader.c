@@ -676,6 +676,21 @@ static void open_menu(void)
     ui_reader_menu_open();
 }
 
+/* The word under (x, y) on the page on screen, defined; false when there's no word there. */
+static bool define_word_at(int x, int y)
+{
+    if (!R.pages.starts || R.page < 0 || R.page >= R.pages.npages) {
+        return false;
+    }
+    rd_word_hit_t hit;
+    if (rd_layout_word_at(R.book, &R.pages, R.spine, R.page, &rd_app()->layout, &GEOM, x, y, &hit) != 1) {
+        return false;
+    }
+    R.shown_ms = 0; /* time over a definition isn't reading time for the pace */
+    ui_define_open(&hit);
+    return true;
+}
+
 static bool rd_gesture(gesture_kind_t k, int x, int y)
 {
     if (!R.ready) {
@@ -694,6 +709,12 @@ static bool rd_gesture(gesture_kind_t k, int x, int y)
         }
         return true;
     case GESTURE_LONG:
+        /* a held word: its definition (ui_define.c); held elsewhere: the menu, as before */
+        if (y < H - FOOTER_TAP && define_word_at(x, y)) {
+            return true;
+        }
+        open_menu();
+        return true;
     case GESTURE_SWIPE_DOWN:
         open_menu();
         return true;
@@ -734,7 +755,7 @@ static void rd_tick(void)
         return;
     }
     rd_app_book_save(false);
-    if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy()) {
+    if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy_but_dict()) {
         push_now();
     }
 }

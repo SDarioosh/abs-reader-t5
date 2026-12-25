@@ -12,6 +12,12 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   library list could hold up to 2,000 books in memory (about 400 bytes each); the Reading list
   needs about 8 KB. Sorting the server's list and picking a library are gone with it; Sort
   still works on **On this reader**.
+- Hold a word while reading to see its definition, offline, from a dictionary on the memory
+  card (`abs-reader/dict`, see the README's **Dictionary**). Forms like "boats", "ran" and
+  "John's" find "boat", "run" and "John". The dictionary, Open English WordNet 2024,
+  comes with each release, and the reader puts it on the card by itself over Wi-Fi (10 MB,
+  checked before it is kept) when the card has none. Holding the page away from the text still opens
+  the menu.
 
 ## 0.3.0 (2026-12-23)
 

@@ -268,7 +268,8 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 | tap the right two thirds | next page |
 | tap the left third | previous page |
 | tap the bottom edge (the footer strip, 48 px) | the next footer choice; while it says "‹ Back to 34%", back there |
-| tap the top strip or the centre, long press, swipe down | menu |
+| long press on a word | its definition (see [Dictionary](#dictionary)) |
+| tap the top strip or the centre, long press off the text, swipe down | menu |
 | swipe left / right | next / previous page |
 | BOOT short | back to the home screen (position saved and pushed) |
 | BOOT held 1 s | deep sleep (the screen shows the book's cover) |
@@ -404,6 +405,53 @@ server's record, so the book is unread everywhere.
 
 Wi-Fi is only on while something needs the server and goes off 15 s later.
 
+## Dictionary
+
+Hold a word on the page for a moment (about 0.7 s) to see its definition. The word gets a
+frame and the definition shows in a panel in the other half of the screen, so the word stays
+in sight; *More* pages through a long entry (or swipe left / right), and *Close*, a tap
+outside the panel or BOOT goes back to the page. "boats", "counted", "wrote" and "John's" are
+looked up as "boat", "count", "write" and "John"; a hyphenated word ("well-known") is tried
+whole first, then the part under your finger. Holding the page away from the text (a
+margin, a picture) still opens the menu.
+
+The dictionary is a file set on the memory card, so lookups work offline. The reader's
+default is **Open English WordNet 2024** (about 152,000 English words, 10 MB on the card,
+free under CC BY 4.0; its name shows in the definition panel, as the licence asks), and the
+reader **puts it on the card by itself**: every release publishes it next to the firmware
+(`abs_reader_t5.bin.dict` lists the files and their SHA-256), and while the card has no
+dictionary the reader downloads it after a sync with Wi-Fi up, so after an update or a fresh
+flash it is there without a step of yours. Holding a word before then starts the download
+and shows the definition once it has arrived (a minute or two). Each file is checked against
+its SHA-256 before it is kept; it steps aside whenever the reader needs the
+network for something else (opening or downloading a book, a sync) and goes on afterwards
+from the byte where it stopped, and after a failed try the reader tries again 12 hours later
+(or when you hold a word). It comes
+from the same place as updates (`update_url` in config.json, by default the latest GitHub
+release), and no ABS account is needed for it.
+
+To use another dictionary, put a
+[StarDict](https://github.com/huzheng001/stardict-3/blob/master/dict/doc/StarDictFileFormat)
+one (its `.ifo`, `.idx`, `.dict.dz` or `.dict`, and `.syn` if it has one) in the folder
+`abs-reader/dict` on the card instead; the first `.ifo` by name is used, and a card that has
+one is never downloaded to. To make Open English WordNet on a computer with Python 3 (it is
+downloaded from the WordNet project's GitHub release and checked against its SHA-256):
+
+```sh
+python3 tools/make_dict.py dict
+# then copy everything in dict/ to abs-reader/dict on the card
+```
+
+To make it from a WordNet database ("WNDB") zip you already have, give the zip first:
+`python3 tools/make_dict.py english-wordnet-2024.zip dict`.
+
+`make_dict.py` also takes Princeton WordNet 3.0's `dict` folder. It writes `wordnet.ifo`,
+`.idx`, `.dict.dz`, `.syn` (forms like "geese" and "ran" pointing to "goose" and "run"), a
+`.rdx` index for the reader, and the dictionary's licence. Other StarDict dictionaries work
+too (plain text, HTML or "XDXF"-style markup is shown as text); unzip a `.idx.gz` first. A
+dictionary without a `.rdx` is indexed the first time a word is held, which takes a few
+seconds once ("Preparing the dictionary…"); the `.rdx` is then saved next to it.
+
 ## Formats
 
 **EPUB only.** Text formatting needs reflowable text: EPUB (XHTML) can be re-laid out for
@@ -432,3 +480,4 @@ The API key is never printed or logged.
 
 Bundled components: epdiy is LGPL-3.0, cJSON and miniz are MIT. The fonts are
 Fira Sans and Literata under the SIL Open Font License (`main/fonts/OFL-*.txt`).
+No dictionary is bundled: the one on the card keeps its own licence (`make_dict.py` copies it next to the files).

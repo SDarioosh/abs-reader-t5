@@ -200,12 +200,55 @@ static void ring(void)
     CHECK(rd_log_should_rotate(60, 50, 100));
 }
 
+static void dict_lists(void)
+{
+    const char *A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    char t[1024];
+    rd_ota_dict_file_t f[RD_OTA_DICT_MAX_FILES];
+    /* the .ifo goes last, whatever its place; blank lines and CRLF are fine */
+    snprintf(t, sizeof(t), "%s  wordnet.ifo\r\n\n%s  wordnet.idx\n%s *wordnet.dict.dz\n", A, A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, RD_OTA_DICT_MAX_FILES), 3);
+    CHECK(strcmp(f[0].name, "wordnet.idx") == 0);
+    CHECK(strcmp(f[1].name, "wordnet.dict.dz") == 0);
+    CHECK(strcmp(f[2].name, "wordnet.ifo") == 0);
+    CHECK(f[2].sha[0] == 0xaa && f[2].sha[31] == 0xaa);
+    /* refused: no .ifo, two, paths, hidden names, odd characters, duplicates, too many */
+    snprintf(t, sizeof(t), "%s  wordnet.idx\n", A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    snprintf(t, sizeof(t), "%s  a.ifo\n%s  b.ifo\n", A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    const char *bad[] = {"../x.ifo", "dir/x.ifo", ".x.ifo", "x y.ifo", "x\\y.ifo", ""};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        snprintf(t, sizeof(t), "%s  %s\n", A, bad[i]);
+        CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    }
+    snprintf(t, sizeof(t), "%s  x.ifo\n%s  x.ifo\n", A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    snprintf(t, sizeof(t), "%s  x.ifo\n%s  x.idx\n", A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 1), -1);
+    CHECK_EQ_INT(rd_ota_dict_parse("<html>Not Found</html>", 22, f, 8), -1);
+    snprintf(t, sizeof(t), "%.63s  x.ifo\n", A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    snprintf(t, sizeof(t), "%sx.ifo\n", A); /* no space after the digits */
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+
+    char u[128];
+    CHECK_EQ_INT(rd_ota_neighbour_url("https://github.com/o/r/releases/latest/download/abs_reader_t5.bin",
+                                      "wordnet.idx", u, sizeof(u)), 0);
+    CHECK(strcmp(u, "https://github.com/o/r/releases/latest/download/wordnet.idx") == 0);
+    CHECK_EQ_INT(rd_ota_neighbour_url("http://h:1/a.bin?sig=x", "w.ifo", u, sizeof(u)), 0);
+    CHECK(strcmp(u, "http://h:1/w.ifo") == 0);
+    CHECK_EQ_INT(rd_ota_neighbour_url("https://host", "w.ifo", u, sizeof(u)), -1);
+    CHECK_EQ_INT(rd_ota_neighbour_url("https://host/a/b.bin", "w.ifo", u, 12), -1);
+}
+
 int main(void)
 {
     RUN(sibling_urls);
     RUN(sha_files);
     RUN(notes);
     RUN(versions);
+    RUN(dict_lists);
     RUN(levels);
     RUN(scrub);
     RUN(ring);
