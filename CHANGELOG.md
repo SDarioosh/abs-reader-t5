@@ -6,6 +6,8 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+## 0.4.0 (2026-12-25)
+
 - The home screen no longer loads the whole library. Its first tab, **Reading**, lists the
   books you are in the middle of, here and on other devices (up to ten), the last read first.
   **Search** finds any other book, and now looks in every book library on the server. The
