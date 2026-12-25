@@ -12,6 +12,9 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   library list could hold up to 2,000 books in memory (about 400 bytes each); the Reading list
   needs about 8 KB. Sorting the server's list and picking a library are gone with it; Sort
   still works on **On this reader**.
+- Pages and menus draw faster and with less work for the processor: each letter's shape is
+  unpacked once and kept, instead of being unpacked again for every letter of every page. What
+  is drawn is pixel for pixel the same.
 
 ## 0.3.0 (2026-12-23)
 

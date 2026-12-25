@@ -68,6 +68,9 @@ void ui_hit(EpdRect r, int id, int arg, bool feedback);
 /* A one-line message over the bottom of the screen for a few seconds. */
 void ui_toast(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* How long the last screen took to draw into the framebuffer, before the panel update (ms). */
+int ui_last_draw_ms(void);
+
 /* Go to deep sleep now (BOOT held, idle timeout, console). Doesn't return. */
 void ui_sleep_now(void);
 

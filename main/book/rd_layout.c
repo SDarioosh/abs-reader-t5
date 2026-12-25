@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "rd_book_internal.h"
+#include "rd_font_cache.h"
 #include "rd_hyph.h"
 #include "rd_layout.h"
 #include "rd_layout_internal.h"
@@ -978,7 +979,7 @@ static void draw_text(draw_t *d, const EpdFont *f, const char *s, int x, int y)
         return;
     }
     int cx = x, cy = y;
-    epd_write_string(f, s, &cx, &cy, d->fb, &d->props);
+    rd_font_write(f, s, &cx, &cy, d->fb, &d->props);
 }
 
 /* Draws one line; fragments of one style between spaces go to epdiy in one call, and the

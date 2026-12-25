@@ -10,7 +10,8 @@ add_library(rd_ui_host STATIC
     ${FW}/ui/ui_sleep.c
 )
 target_include_directories(rd_ui_host PUBLIC ${FW}/board ${FW}/fonts ${FW}/ui)
-target_link_libraries(rd_ui_host PUBLIC rd_cover_core rd_epdiy_host)
+# rd_book_core for rd_font_write (main/fonts/rd_font_cache.c), which gfx draws text with.
+target_link_libraries(rd_ui_host PUBLIC rd_cover_core rd_book_core rd_epdiy_host)
 set_source_files_properties(${FW}/fonts/ui_fonts.c PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all;-O1;-Wno-bidi-chars")
 
 add_executable(test_cover test_cover.c)
