@@ -361,6 +361,7 @@ static int cmd_power(int argc, char **argv)
     (void)argv;
     t5_board_print_power();
     rd_touch_print();
+    printf("ui tick: every %d ms\n", ui_tick_period_ms());
     rd_epd_stats_t st;
     rd_epd_get_stats(&st);
     printf("epd: last partial %d ms, full %d ms, clean %d ms (%lu/%lu/%lu updates, %lu skipped)\n",

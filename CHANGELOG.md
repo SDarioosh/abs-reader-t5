@@ -12,6 +12,11 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   library list could hold up to 2,000 books in memory (about 400 bytes each); the Reading list
   needs about 8 KB. Sorting the server's list and picking a library are gone with it; Sort
   still works on **On this reader**.
+- The reader wakes less often while a page sits on screen. The UI's tick, which used to
+  wake the chip every second, runs every 5 s on the reader and the library (Status, setup
+  and a message on screen keep the 1 s tick). Once the touch interrupt has proved itself,
+  its safety-net check runs every 3 s instead of every second, and that trust now lasts
+  through sleep instead of being earned again (with 250 ms checks) after every wake.
 
 ## 0.3.0 (2026-12-23)
 

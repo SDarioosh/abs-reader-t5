@@ -139,7 +139,7 @@ button task may trust the PCA9535's INT line and sleep 2 s between safety-net po
 it falls back to 100 ms polling (a press INT missed, an interrupt storm, a line held low)
 (`button_idle.c`); the steadied battery percentage (only down while discharging, only up
 while charging, a big jump taken at once) (`batt_filter.c`); the touch idle policy
-(`touch_idle.c`); and the Wi-Fi backoff for automatic work (5, 10, 20, 40, then 60 min after
+(`touch_idle.c`); how often the UI tick runs (`ui_tick.h`); and the Wi-Fi backoff for automatic work (5, 10, 20, 40, then 60 min after
 tries that join nothing; a success clears it) (`rd_wifi_backoff.c`). What they save is
 measured on the T5: `docs/BATTERY-BENCH.md` "Idle power audit".
 
