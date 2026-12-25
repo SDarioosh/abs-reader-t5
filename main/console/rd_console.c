@@ -22,6 +22,7 @@
 #include "rd_app.h"
 #include "rd_board.h"
 #include "rd_epd.h"
+#include "rd_font_cache.h"
 #include "rd_net.h"
 #include "rd_sd.h"
 #include "rd_settings.h"
@@ -368,6 +369,10 @@ static int cmd_power(int argc, char **argv)
            st.last_ms[RD_EPD_PARTIAL], st.last_ms[RD_EPD_FULL], st.last_ms[RD_EPD_CLEAN],
            (unsigned long)st.count[RD_EPD_PARTIAL], (unsigned long)st.count[RD_EPD_FULL],
            (unsigned long)st.count[RD_EPD_CLEAN], (unsigned long)st.skipped);
+    rd_font_cache_stats_t fc;
+    rd_font_cache_stats(&fc);
+    printf("draw: last screen %d ms; glyphs unpacked once: %d fonts, %ld glyphs, %u KB, %ld fell back, %ld freed\n",
+           ui_last_draw_ms(), fc.fonts, fc.glyphs, (unsigned)(fc.bytes / 1024), fc.fallbacks, fc.evictions);
     return 0;
 }
 

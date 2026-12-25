@@ -12,6 +12,15 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   library list could hold up to 2,000 books in memory (about 400 bytes each); the Reading list
   needs about 8 KB. Sorting the server's list and picking a library are gone with it; Sort
   still works on **On this reader**.
+- Hold a word while reading to see its definition, offline, from a dictionary on the memory
+  card (`abs-reader/dict`, see the README's **Dictionary**). Forms like "boats", "ran" and
+  "John's" find "boat", "run" and "John". The dictionary, Open English WordNet 2024,
+  comes with each release, and the reader puts it on the card by itself over Wi-Fi (10 MB,
+  checked before it is kept) when the card has none. Holding the page away from the text still opens
+  the menu.
+- Pages and menus draw faster and with less work for the processor: each letter's shape is
+  unpacked once and kept, instead of being unpacked again for every letter of every page. What
+  is drawn is pixel for pixel the same.
 - The reader wakes less often while a page sits on screen. The UI's tick, which used to
   wake the chip every second, runs every 5 s on the reader and the library (Status, setup
   and a message on screen keep the 1 s tick). Once the touch interrupt has proved itself,

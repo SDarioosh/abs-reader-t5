@@ -238,6 +238,30 @@ All on battery, USB unplugged (USB holds light sleep off), meter in series with 
 | Reading, light 50 % (mA) | | |
 | BOOT wake to page (s) | | |
 
+## Glyphs unpacked once (perf-glyph-cache)
+
+Every letter on a page used to be unzipped from the compressed font each time it was drawn
+(docs/DESIGN.md "Drawing text"). Now each glyph is unzipped once into PSRAM and reused. The
+pixels drawn are identical (ctest `font_cache` checks every font). What the T5 should show:
+
+1. `power` on the console after 20 page turns: the new `draw:` line gives the last screen's
+   draw time in ms (before the panel update) and the cache's size. Compare the draw time with
+   main, where it isn't printed: on main, time a turn from tap to the panel starting to change.
+2. The `epd:` line (panel update times) should be unchanged; the panel's own refresh is not
+   touched here.
+3. `heap` after a few chapters and menus: internal free and largest block steady, PSRAM lower
+   by the cache's size (a few hundred KB) and then flat.
+4. A book with Greek or Cyrillic text, and the menus' arrows and check marks: they look as on
+   main.
+5. Reading current over 10 minutes with a turn every 30 s: page turns spend less time at
+   240 MHz, so the average should drop a little; the idle current between turns is unchanged.
+
+| | main | perf-glyph-cache |
+|---|---|---|
+| `draw:` time, reader page (ms) | n/a | |
+| Tap to page change (s) | | |
+| Reading, a turn every 30 s (mA) | | |
+
 ## Fewer idle wake-ups (perf-idle-wakes)
 
 Two regular wakes were left while a page sits on screen: the UI tick (every second) and the

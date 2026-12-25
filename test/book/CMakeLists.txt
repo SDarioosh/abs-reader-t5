@@ -47,12 +47,15 @@ add_library(rd_book_core STATIC
     ${FW}/book/rd_pace.c
     ${FW}/book/rd_reading.c
     ${FW}/book/rd_bookinfo.c
+    ${FW}/book/rd_dict.c
     ${FW}/fonts/reader_fonts.c
 )
 target_include_directories(rd_book_core PUBLIC ${FW}/book ${FW}/fonts)
 target_link_libraries(rd_book_core PUBLIC rd_cover_core rd_miniz rd_epdiy_host m)
 # The generated font tables are large; their translation unit doesn't need sanitizers.
 set_source_files_properties(${FW}/fonts/reader_fonts.c PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all;-O1")
+# Glyphs unpacked once (main/fonts/rd_font_cache.c): the layout draws text through it.
+target_sources(rd_book_core PRIVATE ${FW}/fonts/rd_font_cache.c)
 
 # Test EPUBs, generated (fictional text) at build time.
 set(EPUBS ${CMAKE_CURRENT_BINARY_DIR}/epubs)
@@ -63,13 +66,22 @@ add_custom_command(
     COMMENT "Generating test EPUBs")
 add_custom_target(rd_test_epubs ALL DEPENDS ${EPUBS}/basic.epub)
 
+# Test dictionaries (made-up definitions) for test_dict, next to the EPUBs.
+set(DICTS ${CMAKE_CURRENT_BINARY_DIR}/dicts)
+add_custom_command(
+    OUTPUT ${DICTS}/stamp
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/make_test_dicts.py ${DICTS}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/make_test_dicts.py ${REPO}/tools/make_dict.py
+    COMMENT "Generating test dictionaries")
+add_custom_target(rd_test_dicts ALL DEPENDS ${DICTS}/stamp)
+
 add_library(rd_book_testutil STATIC testutil.c)
 target_link_libraries(rd_book_testutil PUBLIC rd_book_core PNG::PNG)
 
-foreach(t convert positions layout render hyph pace reading bookinfo)
+foreach(t convert positions layout render hyph pace reading bookinfo wordhit dict)
     add_executable(test_book_${t} test_${t}.c)
     target_link_libraries(test_book_${t} PRIVATE rd_book_testutil)
-    add_dependencies(test_book_${t} rd_test_epubs)
+    add_dependencies(test_book_${t} rd_test_epubs rd_test_dicts)
     add_test(NAME book_${t} COMMAND test_book_${t} ${EPUBS} ${CMAKE_CURRENT_BINARY_DIR}/work-${t})
 endforeach()
 set_tests_properties(book_render PROPERTIES ENVIRONMENT "RD_RENDER_DIR=${CMAKE_CURRENT_BINARY_DIR}/render")
