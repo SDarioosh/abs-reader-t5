@@ -18,6 +18,9 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   comes with each release, and the reader puts it on the card by itself over Wi-Fi (10 MB,
   checked before it is kept) when the card has none. Holding the page away from the text still opens
   the menu.
+- Pages and menus draw faster and with less work for the processor: each letter's shape is
+  unpacked once and kept, instead of being unpacked again for every letter of every page. What
+  is drawn is pixel for pixel the same.
 
 ## 0.3.0 (2026-12-23)
 

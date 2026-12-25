@@ -265,6 +265,13 @@ static void draw_all(void)
     draw_toast();
 }
 
+static int s_draw_ms; /* the last draw_all(), for the console's `power` */
+
+int ui_last_draw_ms(void)
+{
+    return s_draw_ms;
+}
+
 static void refresh(void)
 {
     const refresh_t r = s_ref;
@@ -272,7 +279,9 @@ static void refresh(void)
     if (r == REF_NONE) {
         return;
     }
+    const int64_t t0 = esp_timer_get_time();
     draw_all();
+    s_draw_ms = (int)((esp_timer_get_time() - t0 + 500) / 1000);
     switch (r) {
     case REF_CLEAN: rd_epd_update(RD_EPD_CLEAN); break;
     case REF_PAGE: rd_epd_update_page(rd_app()->prefs.fast_turns); break;

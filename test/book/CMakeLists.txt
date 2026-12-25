@@ -54,6 +54,8 @@ target_include_directories(rd_book_core PUBLIC ${FW}/book ${FW}/fonts)
 target_link_libraries(rd_book_core PUBLIC rd_cover_core rd_miniz rd_epdiy_host m)
 # The generated font tables are large; their translation unit doesn't need sanitizers.
 set_source_files_properties(${FW}/fonts/reader_fonts.c PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all;-O1")
+# Glyphs unpacked once (main/fonts/rd_font_cache.c): the layout draws text through it.
+target_sources(rd_book_core PRIVATE ${FW}/fonts/rd_font_cache.c)
 
 # Test EPUBs, generated (fictional text) at build time.
 set(EPUBS ${CMAKE_CURRENT_BINARY_DIR}/epubs)

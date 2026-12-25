@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "rd_font_cache.h"
 #include "ui_fonts.h"
 
 #define LINE_MAX_BYTES 400
@@ -181,7 +182,7 @@ static void draw_runs(const EpdFont *f, int x, int y, const char *buf, uint8_t f
         memcpy(run, start, n);
         run[n] = 0;
         int cy = y;
-        epd_write_string(rf, run, &cx, &cy, s_fb, &p);
+        rd_font_write(rf, run, &cx, &cy, s_fb, &p);
     }
 }
 
