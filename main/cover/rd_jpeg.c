@@ -346,7 +346,7 @@ static int decode_block(dec_t *d, comp_t *c, float *coef, bool *ac)
     const uint16_t *q = d->qt[c->tq];
     if (coef) {
         memset(coef, 0, 64 * sizeof(float));
-        coef[0] = (float)(c->pred * q[0]);
+        coef[0] = (float)c->pred * (float)q[0]; /* the predictor is unbounded: no int product */
     }
     *ac = false;
     for (int k = 1; k < 64;) {

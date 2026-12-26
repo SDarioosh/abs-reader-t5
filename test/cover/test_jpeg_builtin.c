@@ -211,6 +211,37 @@ static void test_coarse_luma(void)
     }
 }
 
+/* ---- the DC predictor --------------------------------------------------------------------- */
+
+static int luma_climb(int bx, int by, void *arg)
+{
+    const int cols = *(int *)arg;
+    return 2047 * (by * cols + bx + 1); /* every block 2047 brighter than the one before */
+}
+
+/* The DC predictor is a running sum, unbounded by the syntax: past INT_MAX / quantiser its
+ * product with the quantiser overflowed (undefined; on the device it wraps) and a block that
+ * should clamp to white came out black. */
+static void test_dc_overflow(void)
+{
+    int cols = 64;
+    const jgen_t g = {.w = 8 * cols, .h = 8 * 66, .ncomp = 1, .sampling = {0x11}, .q0 = 255,
+                      .luma = luma_climb, .arg = &cols};
+    size_t len;
+    uint8_t *jpg = make_jpeg(&g, &len);
+    rd_grey_t out;
+    CHECK_EQ_INT(rd_jpeg_decode_builtin(jpg, len, g.w, g.h, &out), RD_JPEG_OK);
+    if (out.px) {
+        int dark = 0;
+        for (int i = 0; i < out.w * out.h; i++) {
+            dark += out.px[i] != 255;
+        }
+        CHECK_EQ_INT(dark, 0); /* every term is far above white */
+    }
+    rd_grey_free(&out);
+    free(jpg);
+}
+
 /* ---- the writer itself, on a layout every decoder takes ----------------------------------- */
 
 static int luma_pattern(int bx, int by, void *arg)
@@ -245,5 +276,6 @@ int main(void)
 {
     test_plain();
     test_coarse_luma();
+    test_dc_overflow();
     CHECK_DONE();
 }
