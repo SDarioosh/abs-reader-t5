@@ -30,6 +30,7 @@ enum { A_TAB = 1, A_SORT, A_ROW, A_PREV, A_NEXT, A_STATUS, A_REFRESH, A_SEARCH, 
        A_SEARCH_RETRY, A_CONTINUE, A_VIEW };
 
 const char *rd_test_books_dir;
+static void rm_rf(const char *path);
 static char g_books[512];
 static uint8_t g_fb[HOST_FB_W * HOST_FB_H];
 
@@ -248,32 +249,40 @@ void ui_fmt_size(long long bytes, char *out, size_t len)
     snprintf(out, len, "%lld KB", bytes / 1024);
 }
 
-/* ---- covers: none on this card ---- */
+/* ---- covers: ui_cover.c's own, from a covers folder in the work directory ---- */
 
-bool ui_cover_draw(const char *item_id, rd_cover_kind_t kind, EpdRect box)
+static char g_covers[512];
+static int g_image_w[16]; /* widths of the covers drawn, in order */
+static int g_nimages;
+
+void rd_app_cover_path(const char *item_id, rd_cover_kind_t kind, char *out, size_t len)
 {
-    (void)item_id;
-    (void)kind;
-    (void)box;
-    return false;
+    switch (kind) {
+    case RD_COVER_THUMB: snprintf(out, len, "%s/%s-t.rdc", g_covers, item_id); break;
+    case RD_COVER_DETAIL: snprintf(out, len, "%s/%s-d.rdc", g_covers, item_id); break;
+    default: rd_app_book_path(item_id, "sleep.rdc", out, len); break;
+    }
 }
 
-bool ui_cover_draw_medium(const char *item_id, EpdRect box)
+void __real_gfx_image4(int x, int y, int w, int h, const uint8_t *px);
+
+void __wrap_gfx_image4(int x, int y, int w, int h, const uint8_t *px)
 {
-    (void)item_id;
-    (void)box;
-    return false;
+    if (g_nimages < 16) {
+        g_image_w[g_nimages++] = w;
+    }
+    __real_gfx_image4(x, y, w, h, px);
 }
 
-void ui_cover_forget_misses(void)
+/* A grey cover of w x h, as the network task leaves it on the card. */
+static void add_cover(const char *id, rd_cover_kind_t kind, int w, int h)
 {
-}
-
-bool ui_cover_have(const char *item_id, rd_cover_kind_t kind)
-{
-    (void)item_id;
-    (void)kind;
-    return false;
+    rd_cover_img_t img = {.w = w, .h = h, .px = calloc((size_t)(rd_cover_stride(w) * h), 1)};
+    memset(img.px, 0x77, (size_t)(rd_cover_stride(w) * h));
+    char path[1024];
+    rd_app_cover_path(id, kind, path, sizeof(path));
+    CHECK_EQ_INT(rd_cover_save(path, &img), 0);
+    free(img.px);
 }
 
 /* ---- the app, the network, settings, the card ---- */
@@ -445,8 +454,6 @@ bool rd_fs_exists(const char *path)
     return stat(path, &st) == 0;
 }
 
-static void rm_rf(const char *path);
-
 int rd_fs_rmtree(const char *path)
 {
     rm_rf(path);
@@ -580,6 +587,8 @@ static void clear_card(void)
 {
     rm_rf(g_books);
     mkdir(g_books, 0755);
+    rm_rf(g_covers);
+    mkdir(g_covers, 0755);
 }
 
 /* ---- driving the screen ---- */
@@ -589,6 +598,7 @@ static void draw(void)
 {
     g_nhits = 0;
     g_ntext = 0;
+    g_nimages = 0;
     g_page = g_pages = -1;
     gfx_begin(g_fb);
     memset(g_fb, 255, sizeof(g_fb));
@@ -945,12 +955,61 @@ static void test_mark_leaves_reading(void)
     CHECK_EQ_INT(count_hits(A_ROW), 0);
 }
 
+/* The panel shows a book started elsewhere with its thumbnail (the card has no book-screen
+ * cover for it yet). Its page fetches that cover; back on Reading the panel shows it at half
+ * size, as it does for a downloaded book, not the thumbnail until the next rescan. */
+static void test_panel_cover_after_page(void)
+{
+    clear_card();
+    memset(g_nvs, 0, sizeof(g_nvs));
+    g_app.signed_in = true;
+    add_cover("far", RD_COVER_THUMB, RD_THUMB_W, RD_THUMB_H);
+    ui_library_show(false);
+    const rd_started_item_t st[1] = {elsewhere("far", "Far Book", 0.3, 8000)};
+    sync_answer(st, 1);
+    draw();
+    CHECK_EQ_INT(count_hits(A_CONTINUE), 1);
+    CHECK_EQ_INT(g_nimages, 1);
+    CHECK_EQ_INT(g_image_w[0], RD_THUMB_W);
+    CHECK(tap_stay(A_CONTINUE, 0));
+    CHECK_EQ_STR(g_opened, "detail far");
+    add_cover("far", RD_COVER_DETAIL, RD_DETAIL_COVER_W, RD_DETAIL_COVER_H); /* RD_JOB_COVER */
+    rd_job_result_t r = {.kind = RD_JOB_COVER, .err = ABS_OK, .count = 1};
+    snprintf(r.id, sizeof(r.id), "far");
+    send_job(&r);
+    draw();
+    CHECK_EQ_INT(g_nimages, 1);
+    CHECK_EQ_INT(g_image_w[0], RD_DETAIL_COVER_W);
+    ui_pop(); /* Back */
+    draw();
+    CHECK_EQ_INT(g_nimages, 1);
+    CHECK_EQ_INT(g_image_w[0], RD_MEDIUM_W);
+
+    /* the same when Back comes before the cover does */
+    add_cover("far2", RD_COVER_THUMB, RD_THUMB_W, RD_THUMB_H);
+    const rd_started_item_t st2[1] = {elsewhere("far2", "Far Two", 0.3, 9000)};
+    sync_answer(st2, 1);
+    draw();
+    CHECK_EQ_INT(g_image_w[0], RD_THUMB_W);
+    CHECK(tap(A_CONTINUE, 0)); /* its page, and straight back */
+    CHECK_EQ_STR(g_opened, "detail far2");
+    draw();
+    add_cover("far2", RD_COVER_DETAIL, RD_DETAIL_COVER_W, RD_DETAIL_COVER_H);
+    snprintf(r.id, sizeof(r.id), "far2");
+    g_invalidated = 0;
+    send_job(&r);
+    CHECK(g_invalidated > 0);
+    draw();
+    CHECK_EQ_INT(g_image_w[0], RD_MEDIUM_W);
+}
+
 int main(int argc, char **argv)
 {
     const char *work = argc > 1 ? argv[1] : "work";
     mkdir(work, 0755);
     snprintf(g_books, sizeof(g_books), "%s/books", work);
     rd_test_books_dir = g_books;
+    snprintf(g_covers, sizeof(g_covers), "%s/covers", work);
     test_page_past_end();
     test_reading_list();
     test_search_pages();
@@ -958,7 +1017,9 @@ int main(int argc, char **argv)
     test_detail_percent();
     test_long_utf8_names();
     test_mark_leaves_reading();
+    test_panel_cover_after_page();
     rm_rf(g_books);
+    rm_rf(g_covers);
     if (check_failures) {
         fprintf(stderr, "%d check(s) failed\n", check_failures);
     } else {

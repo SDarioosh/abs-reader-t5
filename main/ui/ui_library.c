@@ -1191,6 +1191,14 @@ static void lib_job(const rd_job_result_t *r)
     case RD_JOB_DOWNLOAD:
         L.dl_stale = true;
         break;
+    case RD_JOB_COVER:
+        /* a book's page fetched its big cover: the panel and the grid had noted it missing
+         * (the library hears it whether or not the page is still open) */
+        if (r->count <= 0) {
+            return;
+        }
+        ui_cover_forget_misses();
+        break;
     case RD_JOB_SIGN_IN:
         /* a background sign-in (woke offline into a book, or the server signed us out) */
         if (r->err == ABS_OK && rd_app()->signed_in && L.offline) {
