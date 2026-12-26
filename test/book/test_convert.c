@@ -187,6 +187,57 @@ static void test_ncx(void)
     rd_book_close(b);
 }
 
+/* ---- TOC entries inside chapters (toc.epub, tools/make_test_epubs.py) ------------------------- */
+
+/* The TOC entry titled `title`, or NULL. */
+static const rd_toc_entry_t *toc_entry(rd_book_t *b, const char *title)
+{
+    const rd_toc_entry_t *toc;
+    const int nt = rd_book_toc(b, &toc);
+    for (int i = 0; i < nt; i++) {
+        if (strcmp(toc[i].title, title) == 0) {
+            return &toc[i];
+        }
+    }
+    fprintf(stderr, "no TOC entry \"%s\"\n", title);
+    t_failures++;
+    return NULL;
+}
+
+/* The text of the block a TOC entry lands on ("" if it is out of range). */
+static const char *toc_text(rd_book_t *b, const rd_toc_entry_t *e)
+{
+    const rd_block_t *bl;
+    const int n = e ? rd_book_load_chapter(b, e->spine_index, &bl) : -1;
+    return e && e->block >= 0 && e->block < n ? bl[e->block].text : "";
+}
+
+/* One file with 90 sections in the TOC: every entry finds its own heading, not only the first
+ * few dozen (the rest used to open the chapter at its start). */
+static void test_toc_many(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    int wrong = 0;
+    for (int i = 0; i < 90; i++) {
+        char title[32];
+        snprintf(title, sizeof(title), "Milestone %d", i);
+        const rd_toc_entry_t *e = toc_entry(b, title);
+        CHECK(e && e->spine_index == 0);
+        if (strcmp(toc_text(b, e), title) != 0) {
+            if (!wrong++) {
+                fprintf(stderr, "\"%s\" lands on \"%s\"\n", title, toc_text(b, e));
+            }
+        }
+    }
+    CHECK_EQ_INT(wrong, 0);
+    rd_book_close(b);
+}
+
 static void expect_error(const char *name, const char *want)
 {
     char dir[512], err[128] = "";
@@ -498,5 +549,6 @@ int main(int argc, char **argv)
     test_ncx();
     test_images();
     test_errors_and_cache();
+    test_toc_many();
     T_DONE();
 }

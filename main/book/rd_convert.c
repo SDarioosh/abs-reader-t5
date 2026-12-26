@@ -655,15 +655,6 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
 {
     spine_t *sp = &c->spine[s];
     rd_chapter_build_t ch = {0};
-    /* fragments the TOC wants in this file */
-    const char *ids[64];
-    int toc_of[64], id_blocks[64], nids = 0;
-    for (int i = 0; i < c->ntoc && nids < 64; i++) {
-        if (c->toc[i].spine == s && c->toc[i].frag[0]) {
-            ids[nids] = c->toc[i].frag;
-            toc_of[nids++] = i;
-        }
-    }
     char *doc = NULL;
     size_t len = 0;
     if (sp->item >= 0 && is_text_doc(&c->items[sp->item])) {
@@ -697,16 +688,37 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
         /* a spine item missing from the zip reads as an empty chapter */
     }
     if (doc) {
-        c->cur_spine = s;
-        int r = rd_xhtml_convert(doc, len, &ch, ids, nids, id_blocks, keep_converting, c);
+        /* fragments the TOC wants in this file (a book in one file can have hundreds) */
+        int nids = 0;
+        for (int i = 0; i < c->ntoc; i++) {
+            nids += c->toc[i].spine == s && c->toc[i].frag[0];
+        }
+        const size_t nalloc = nids ? (size_t)nids : 1u;
+        const char **ids = rd_mem_alloc(nalloc * sizeof(*ids));
+        int *toc_of = rd_mem_alloc(nalloc * sizeof(int)), *id_blocks = rd_mem_alloc(nalloc * sizeof(int));
+        int r = -1;
+        if (ids && toc_of && id_blocks) {
+            nids = 0;
+            for (int i = 0; i < c->ntoc; i++) {
+                if (c->toc[i].spine == s && c->toc[i].frag[0]) {
+                    ids[nids] = c->toc[i].frag;
+                    toc_of[nids++] = i;
+                }
+            }
+            c->cur_spine = s;
+            r = rd_xhtml_convert(doc, len, &ch, ids, nids, id_blocks, keep_converting, c);
+            for (int i = 0; r == 0 && i < nids; i++) {
+                c->toc[toc_of[i]].block = id_blocks[i] < 0 ? 0 : id_blocks[i];
+            }
+        }
+        free(ids);
+        free(toc_of);
+        free(id_blocks);
         free(doc);
         if (r != 0) {
             rd_chapter_build_free(&ch);
             rd_set_err(c->err, c->err_len, r == -2 ? "cancelled" : "out of memory");
             return -1;
-        }
-        for (int i = 0; i < nids; i++) {
-            c->toc[toc_of[i]].block = id_blocks[i] < 0 ? 0 : id_blocks[i];
         }
         r = convert_images(c, c->items[sp->item].path, &ch, cache_dir);
         if (r != 0) {
