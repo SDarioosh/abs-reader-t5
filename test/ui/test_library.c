@@ -1,8 +1,9 @@
-/* The library screens (main/ui/ui_library.c) on the host: the Reading list, On this reader and
- * Search, drawn into the host framebuffer with the real fonts, against a books folder in the
- * work directory with real meta.json and progress.json files. The screens it opens, the
- * network and the settings are stand-ins below that record what happened: each draw's taps
- * (ui_hit), the pager, and which book a tap opened. */
+/* The library screens (main/ui/ui_library.c) and the book screen (main/ui/ui_detail.c) on the
+ * host: the Reading list, On this reader, Search and a book's page, drawn into the host
+ * framebuffer with the real fonts, against a books folder in the work directory with real
+ * meta.json and progress.json files. The other screens, the network and the settings are
+ * stand-ins below that record what happened: each draw's taps (ui_hit), the pager, and which
+ * book a tap opened. */
 #include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -91,8 +92,14 @@ const ui_screen_t *ui_top(void)
     return g_depth ? g_stack[g_depth - 1] : NULL;
 }
 
+static char g_asked_downloading[ABS_ID_LEN]; /* ui_detail_open asks this just before its push */
+static char g_opened[160]; /* "reader <id>", "detail <id>", "status" */
+
 void ui_push(const ui_screen_t *s)
 {
+    if (strcmp(s->name, "detail") == 0) {
+        snprintf(g_opened, sizeof(g_opened), "detail %s", g_asked_downloading);
+    }
     g_stack[g_depth++] = s;
     if (s->enter) {
         s->enter();
@@ -147,17 +154,13 @@ void ui_toast(const char *fmt, ...)
 
 /* ---- the screens the library opens ---- */
 
-static char g_opened[160]; /* "reader <id>", "detail <id>", "status" */
 static ui_text_cb_t g_text_cb;
+static ui_dialog_cb_t g_dialog_cb;
+static char g_dialog[80];
 
 void ui_reader_open(const char *item_id)
 {
     snprintf(g_opened, sizeof(g_opened), "reader %s", item_id);
-}
-
-void ui_detail_open(const abs_item_t *item)
-{
-    snprintf(g_opened, sizeof(g_opened), "detail %s", item->id);
 }
 
 void ui_status_open(void)
@@ -183,6 +186,22 @@ void ui_text_input(const char *title, const char *prompt, const char *initial, b
     g_text_cb = cb;
 }
 
+void ui_dialog(const char *title, const char *text, const char *first, const char *second, ui_dialog_cb_t cb,
+               void *ctx)
+{
+    (void)text;
+    (void)first;
+    (void)second;
+    (void)ctx;
+    snprintf(g_dialog, sizeof(g_dialog), "%s", title);
+    g_dialog_cb = cb;
+}
+
+void ui_fmt_size(long long bytes, char *out, size_t len)
+{
+    snprintf(out, len, "%lld KB", bytes / 1024);
+}
+
 /* ---- covers: none on this card ---- */
 
 bool ui_cover_draw(const char *item_id, rd_cover_kind_t kind, EpdRect box)
@@ -204,6 +223,13 @@ void ui_cover_forget_misses(void)
 {
 }
 
+bool ui_cover_have(const char *item_id, rd_cover_kind_t kind)
+{
+    (void)item_id;
+    (void)kind;
+    return false;
+}
+
 /* ---- the app, the network, settings, the card ---- */
 
 static rd_app_state_t g_app;
@@ -220,12 +246,77 @@ void rd_app_book_path(const char *item_id, const char *leaf, char *out, size_t l
     snprintf(out, len, "%s/%s%s%s", RD_SD_BOOKS_DIR, item_id, leaf && *leaf ? "/" : "", leaf ? leaf : "");
 }
 
+/* The open book's record (rd_app.c's, reduced): loaded from progress.json, saved on close. */
+static rd_progress_t g_book;
+static bool g_book_open;
+
+static void book_file(const char *id, char *out, size_t len)
+{
+    rd_app_book_path(id, "progress.json", out, len);
+}
+
+void rd_app_book_open(const char *item_id, rd_progress_t *loaded)
+{
+    char path[1024];
+    book_file(item_id, path, sizeof(path));
+    if (rd_progress_load(path, &g_book) != 0 || !g_book.exists) {
+        memset(&g_book, 0, sizeof(g_book));
+    }
+    snprintf(g_book.item_id, sizeof(g_book.item_id), "%s", item_id);
+    g_book_open = true;
+    if (loaded) {
+        *loaded = g_book;
+    }
+}
+
+void rd_app_book_local_change(const char *locator, const char *cfi, double progress, bool finished)
+{
+    snprintf(g_book.locator, sizeof(g_book.locator), "%s", locator);
+    snprintf(g_book.ebook_location, sizeof(g_book.ebook_location), "%s", cfi);
+    g_book.progress = progress;
+    g_book.is_finished = finished;
+    g_book.dirty = true;
+    g_book.exists = true;
+    g_book.local_updated_at = rd_app_now_ms();
+}
+
+void rd_app_book_replace(const rd_progress_t *p, bool dirty_save)
+{
+    (void)dirty_save;
+    g_book = *p;
+    g_book.exists = true;
+}
+
+void rd_app_book_close(void)
+{
+    if (g_book_open) {
+        char path[1024];
+        book_file(g_book.item_id, path, sizeof(path));
+        rd_progress_save(path, &g_book);
+    }
+    g_book_open = false;
+}
+
 bool rd_app_book_snapshot(const char *item_id, rd_progress_t *out, uint32_t *gen)
 {
-    (void)item_id;
-    (void)out;
     (void)gen;
-    return false; /* no book open */
+    if (!g_book_open || strcmp(g_book.item_id, item_id) != 0) {
+        return false;
+    }
+    *out = g_book;
+    return true;
+}
+
+static int64_t g_now_ms = 1700000000000LL;
+
+int64_t rd_app_now_ms(void)
+{
+    return g_now_ms;
+}
+
+void rd_app_clock_get(rd_clock_t *out)
+{
+    memset(out, 0, sizeof(*out));
 }
 
 void rd_app_files_lock(void)
@@ -248,6 +339,22 @@ bool rd_net_submit(const rd_job_t *j)
 bool rd_net_busy(void)
 {
     return false;
+}
+
+bool rd_net_busy_but_dict(void)
+{
+    return false;
+}
+
+bool rd_net_downloading(const char *item_id)
+{
+    snprintf(g_asked_downloading, sizeof(g_asked_downloading), "%s", item_id);
+    return false;
+}
+
+void rd_net_cancel_item(const char *item_id)
+{
+    (void)item_id;
 }
 
 bool rd_net_no_cover(const char *item_id)
@@ -290,6 +397,14 @@ bool rd_fs_exists(const char *path)
 {
     struct stat st;
     return stat(path, &st) == 0;
+}
+
+static void rm_rf(const char *path);
+
+int rd_fs_rmtree(const char *path)
+{
+    rm_rf(path);
+    return rd_fs_exists(path) ? -1 : 0;
 }
 
 char *rd_fs_read_all(const char *path, size_t max_len, size_t *len_out)
@@ -443,7 +558,7 @@ static int count_hits(int id)
 }
 
 /* A tap on the n-th region with this id, as ui_main hands it to the screen. */
-static bool tap(int id, int nth)
+static bool tap_stay(int id, int nth)
 {
     for (int i = 0; i < g_nhits; i++) {
         if (g_hits[i].id == id && nth-- == 0) {
@@ -453,6 +568,17 @@ static bool tap(int id, int nth)
         }
     }
     return false;
+}
+
+/* The same, coming straight back (Back) when it opened a book's page. */
+static bool tap(int id, int nth)
+{
+    const ui_screen_t *was = ui_top();
+    const bool ok = tap_stay(id, nth);
+    if (ui_top() != was && strcmp(ui_top()->name, "detail") == 0) {
+        ui_pop();
+    }
+    return ok;
 }
 
 static void swipe(gesture_kind_t k)
@@ -496,6 +622,167 @@ static void test_page_past_end(void)
     CHECK_EQ_STR(g_opened, "detail book08");
 }
 
+
+/* The answer to the library's Refresh: every book in started (last read first) is one that
+ * isn't on the card. */
+static void sync_answer(const rd_started_item_t *started, int n)
+{
+    rd_job_result_t r = {.kind = RD_JOB_SYNC_ALL, .err = ABS_OK, .tag = 0};
+    /* the library's own Refresh carries its tag; the first show sent tag 1 */
+    r.tag = 1;
+    r.started = (rd_started_item_t *)started;
+    r.nstarted = n;
+    for (int i = g_depth - 1; i >= 0; i--) {
+        if (g_stack[i]->on_job) {
+            g_stack[i]->on_job(&r);
+        }
+    }
+}
+
+static rd_started_item_t elsewhere(const char *id, const char *title, double progress, int64_t read_at)
+{
+    rd_started_item_t e = {.progress = progress, .read_at = read_at};
+    snprintf(e.item.id, sizeof(e.item.id), "%s", id);
+    snprintf(e.item.title, sizeof(e.item.title), "%s", title);
+    snprintf(e.item.ebook_format, sizeof(e.item.ebook_format), "epub");
+    return e;
+}
+
+/* Reading: the panel holds the book read last, the rows the others in progress (here and
+ * elsewhere), last read first, each once; finished and never-opened books aren't there; a tap
+ * opens the book it shows. */
+static void test_reading_list(void)
+{
+    clear_card();
+    memset(g_nvs, 0, sizeof(g_nvs));
+    add_book("here1", "Here One", 100, 0.25, 5000, false);
+    add_book("here2", "Here Two", 100, 0.50, 7000, false);
+    add_book("done", "Done Book", 100, 1.0, 9000, true);
+    add_book("fresh", "Fresh Book", 100, 0, 0, false);
+    g_app.signed_in = true;
+    ui_library_show(false);
+    const rd_started_item_t st[2] = {elsewhere("far1", "Far One", 0.3, 8000), elsewhere("far2", "Far Two", 0.6, 6000)};
+    sync_answer(st, 2);
+    draw();
+    CHECK_EQ_STR(g_sub, "4 in progress");
+    CHECK_EQ_INT(count_hits(A_CONTINUE), 1);
+    CHECK(tap(A_CONTINUE, 0));
+    CHECK_EQ_STR(g_opened, "reader here2"); /* read last of those on the card */
+    CHECK_EQ_INT(count_hits(A_ROW), 3);
+    const char *want[3] = {"detail far1", "detail far2", "reader here1"};
+    for (int i = 0; i < 3; i++) {
+        CHECK(tap(A_ROW, i));
+        CHECK_EQ_STR(g_opened, want[i]);
+    }
+    /* far1 downloaded: on the card now, and listed once, as the panel (read last) */
+    add_book("far1", "Far One", 200, 0.3, 8000, false);
+    ui_library_card_changed();
+    draw();
+    CHECK_EQ_STR(g_sub, "4 in progress");
+    CHECK(tap(A_CONTINUE, 0));
+    CHECK_EQ_STR(g_opened, "reader far1");
+    CHECK_EQ_INT(count_hits(A_ROW), 3);
+    const char *now[3] = {"reader here2", "detail far2", "reader here1"};
+    for (int i = 0; i < 3; i++) {
+        CHECK(tap(A_ROW, i));
+        CHECK_EQ_STR(g_opened, now[i]);
+    }
+}
+
+/* Search: 25 matches over pages of 8; a tap on the last page opens that match. */
+static void test_search_pages(void)
+{
+    clear_card();
+    g_app.signed_in = true;
+    ui_library_show(false);
+    draw();
+    CHECK(tap(A_SEARCH, 0));
+    CHECK(g_text_cb != NULL);
+    g_text_cb("  moon  ", NULL);
+    CHECK(ui_top() != &ui_library_screen);
+    abs_item_t *items = calloc(25, sizeof(abs_item_t));
+    for (int i = 0; i < 25; i++) {
+        snprintf(items[i].id, sizeof(items[i].id), "m%02d", i);
+        snprintf(items[i].title, sizeof(items[i].title), "Moon %02d", i);
+        snprintf(items[i].ebook_format, sizeof(items[i].ebook_format), "epub");
+    }
+    /* the search's tag: the screen's generation, which the test reads back from its answer */
+    rd_job_result_t r = {.kind = RD_JOB_SEARCH, .err = ABS_OK, .items = items, .count = 25, .total = 25};
+    for (uint32_t tag = 0; tag < 8; tag++) { /* only the current search's answer counts */
+        r.tag = tag;
+        ui_top()->on_job(&r);
+    }
+    draw();
+    CHECK_EQ_INT(g_pages, 4);
+    CHECK_EQ_INT(count_hits(A_ROW), 8);
+    for (int i = 0; i < 5; i++) {
+        swipe(GESTURE_SWIPE_UP);
+    }
+    draw();
+    CHECK_EQ_INT(g_page, 3);
+    CHECK_EQ_INT(count_hits(A_ROW), 1);
+    CHECK(tap(A_ROW, 0));
+    CHECK_EQ_STR(g_opened, "detail m24");
+    free(items);
+    ui_pop();
+}
+
+/* The book screen's tap ids (ui_detail.c's enum). */
+enum { D_DOWNLOAD = 1, D_CANCEL, D_OPEN, D_DELETE, D_FINISHED, D_UNREAD };
+
+static void send_job(const rd_job_result_t *r)
+{
+    for (int i = g_depth - 1; i >= 0; i--) {
+        if (g_stack[i]->on_job) {
+            g_stack[i]->on_job(r);
+        }
+    }
+}
+
+/* Remove, then Download again on the same page, and the download fails part way (the .part
+ * kept for the next try, as rd_net leaves it): back on On this reader the book isn't listed
+ * as downloaded, since book.epub isn't there. */
+static void test_removed_then_download_failed(void)
+{
+    clear_card();
+    memset(g_nvs, 0, sizeof(g_nvs));
+    add_book("keep1", "Keep One", 300, 0, 0, false);
+    add_book("gone", "Gone Book", 200, 0.4, 900, false);
+    add_book("keep2", "Keep Two", 100, 0, 0, false);
+    g_app.signed_in = true;
+    ui_library_show(false);
+    draw();
+    CHECK(tap(A_TAB, 1));
+    draw();
+    CHECK_EQ_STR(g_sub, "3 downloaded");
+    CHECK(tap_stay(A_ROW, 0)); /* Recent: gone (read at 900) first */
+    CHECK_EQ_STR(g_opened, "detail gone");
+    draw();
+    CHECK(tap_stay(D_DELETE, 0));
+    CHECK(g_dialog_cb != NULL);
+    g_dialog_cb(0, NULL);
+    draw();
+    CHECK(tap_stay(D_DOWNLOAD, 0));
+    /* the download made the folder again and got part of the file before Wi-Fi dropped */
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/gone", g_books);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/gone/book.epub.part", g_books);
+    FILE *f = fopen(path, "wb");
+    fputs("PK", f);
+    fclose(f);
+    rd_job_result_t r = {.kind = RD_JOB_DOWNLOAD, .err = ABS_ERR_NETWORK};
+    snprintf(r.id, sizeof(r.id), "gone");
+    send_job(&r);
+    ui_pop(); /* Back */
+    CHECK(ui_top() == &ui_library_screen);
+    draw();
+    CHECK_EQ_STR(g_sub, "2 downloaded");
+    CHECK_EQ_INT(count_hits(A_ROW), 2);
+    CHECK(tap(A_ROW, 0));
+    CHECK_EQ_STR(g_opened, "detail keep1");
+}
+
 int main(int argc, char **argv)
 {
     const char *work = argc > 1 ? argv[1] : "work";
@@ -503,6 +790,9 @@ int main(int argc, char **argv)
     snprintf(g_books, sizeof(g_books), "%s/books", work);
     rd_test_books_dir = g_books;
     test_page_past_end();
+    test_reading_list();
+    test_search_pages();
+    test_removed_then_download_failed();
     rm_rf(g_books);
     if (check_failures) {
         fprintf(stderr, "%d check(s) failed\n", check_failures);

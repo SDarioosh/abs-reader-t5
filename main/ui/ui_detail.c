@@ -195,7 +195,7 @@ static void do_delete(int choice, void *ctx)
         rd_settings_set_str("last_book", "");
     }
     ESP_LOGI(TAG, "deleted %s: %d", D.it.id, rc);
-    ui_library_card_changed();
+    ui_library_book_removed(D.it.id);
     look_at_card();
     snprintf(D.msg, sizeof(D.msg), rc == 0 ? "Deleted from the card. Your position stays on the server."
                                            : "Couldn't delete everything; check the card.");

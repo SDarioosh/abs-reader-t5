@@ -2,7 +2,7 @@
 # Continue reading panel, built against host stand-ins for ESP-IDF (stubs/), the drawing and the
 # screens they open (test_library.c records taps, pages and what each would open). The card is
 # a books folder in the build directory with real meta.json and progress.json files.
-add_executable(test_ui_library test_library.c ${FW}/ui/ui_library.c)
+add_executable(test_ui_library test_library.c ${FW}/ui/ui_library.c ${FW}/ui/ui_detail.c)
 target_include_directories(test_ui_library BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stubs)
 target_include_directories(test_ui_library PRIVATE ${FW}/app ${FW}/storage ${FW}/board ${FW}/net
                            ${FW}/ui ${FW}/cover ${CMAKE_CURRENT_SOURCE_DIR}/../sync)

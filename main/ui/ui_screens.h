@@ -30,6 +30,9 @@ extern const ui_screen_t ui_library_screen;
 void ui_library_show(bool offline);
 /* A book was downloaded or deleted: rescan the card on the next draw. */
 void ui_library_card_changed(void);
+/* A book's folder was removed from the card (its page's Remove): forgotten at once, and the
+ * card rescanned on the next draw. */
+void ui_library_book_removed(const char *item_id);
 
 /* ui_detail.c: from a server listing, or a downloaded book's meta.json. */
 void ui_detail_open(const abs_item_t *item);

@@ -510,6 +510,20 @@ void ui_library_card_changed(void)
     L.dl_stale = true;
 }
 
+/* A rescan only reads progress.json again for a book it knows, so a removed book is forgotten
+ * here: its folder may come back before the next rescan without book.epub (Download again on
+ * its page, then a dropped connection keeps the .part), and it would still be listed as on
+ * the card, and missing from Reading as a book started elsewhere. */
+void ui_library_book_removed(const char *item_id)
+{
+    const int k = find_dl_index(item_id);
+    if (k >= 0) {
+        memmove(&L.dl[k], &L.dl[k + 1], (size_t)(L.ndl - k - 1) * sizeof(dl_t));
+        L.ndl--;
+    }
+    L.dl_stale = true;
+}
+
 void ui_library_sleep_book(const char *item_id, const char *title, ui_sleep_book_t *out)
 {
     memset(out, 0, sizeof(*out));
