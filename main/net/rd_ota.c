@@ -134,24 +134,13 @@ static int open_image(const char *url, esp_https_ota_handle_t *h, esp_app_desc_t
 
 /* ---- the small files next to the image ---- */
 
-typedef struct {
-    char *buf;
-    size_t len, cap;
-    bool too_big;
-} small_t;
-
 static esp_err_t on_small(esp_http_client_event_t *e)
 {
-    small_t *b = e->user_data;
+    rd_ota_small_t *b = e->user_data;
     const int status = esp_http_client_get_status_code(e->client);
     /* only the final answer's body: a redirect's (GitHub sends one first) is not the file */
     if (e->event_id == HTTP_EVENT_ON_DATA && b && status >= 200 && status < 300) {
-        if (b->len + (size_t)e->data_len >= b->cap) {
-            b->too_big = true;
-        } else {
-            memcpy(b->buf + b->len, e->data, (size_t)e->data_len);
-            b->len += (size_t)e->data_len;
-        }
+        rd_ota_small_add(b, e->data, (size_t)e->data_len);
     }
     return ESP_OK;
 }
@@ -167,7 +156,7 @@ static int fetch_small(const char *img_url, const char *suffix, char *out, size_
     if (!url_ok(base, err, sizeof(err)) || rd_ota_sibling_url(base, suffix, url, sizeof(url)) != 0) {
         return -1;
     }
-    small_t b = {.buf = out, .cap = cap};
+    rd_ota_small_t b = {.buf = out, .cap = cap};
     const char *ca = dflt ? NULL : rd_http_esp_ca_pem();
     esp_http_client_config_t http = {
         .url = url,
@@ -189,14 +178,7 @@ static int fetch_small(const char *img_url, const char *suffix, char *out, size_
     if (e != ESP_OK) {
         return -1;
     }
-    if (status == 404) {
-        return 0;
-    }
-    if (status < 200 || status >= 300 || b.too_big) {
-        return -1;
-    }
-    out[b.len] = '\0';
-    return (int)b.len;
+    return rd_ota_small_end(&b, status, suffix);
 }
 
 int rd_ota_notes(const char *url, char *out, size_t len)
