@@ -942,10 +942,16 @@ static void lib_draw(void)
     }
     memset(L.row_missing, 0, sizeof(L.row_missing));
     draw_tabs();
+    /* The page left last may be past the end now (its books deleted, finished, or moved into
+     * the panel): the last page that has books, before anything of it is drawn. */
+    const int pages = L.tab == 0 ? (R.n == 0 && !panel_shown() ? 1 : tab_pages(R.n))
+                                 : (L.ndl == 0 ? 1 : tab_pages(L.ndl));
+    if (L.page[L.tab] >= pages) {
+        L.page[L.tab] = pages - 1;
+    }
     if (L.page[L.tab] == 0 && lead()) {
         note_row(0, draw_panel());
     }
-    int pages = 1;
     if (L.tab == 0) {
         if (R.n == 0 && !panel_shown()) {
             if (!online()) {
@@ -960,7 +966,6 @@ static void lib_draw(void)
                 draw_message("Nothing in progress. Tap Search to find a book, or open one under On this reader.");
             }
         } else {
-            pages = tab_pages(R.n);
             for (int i = 0; i < ROWS; i++) {
                 const int k = slot_item(L.page[0], i);
                 if (k >= R.n) {
@@ -978,7 +983,6 @@ static void lib_draw(void)
                              ? "Nothing downloaded yet. Search for a book and tap Download on its page."
                              : rd_sd_state_text(rd_sd_state()));
         } else {
-            pages = tab_pages(L.ndl);
             for (int i = 0; i < per_page(); i++) {
                 const int k = slot_item(L.page[1], i);
                 if (k >= L.ndl) {
@@ -990,9 +994,6 @@ static void lib_draw(void)
                 }
             }
         }
-    }
-    if (L.page[L.tab] >= pages) {
-        L.page[L.tab] = pages - 1;
     }
     const int bw = 140, bh = ROW_H - 8;
     ui_button((EpdRect){MARGIN, ROW_Y, bw, bh}, "Settings", A_STATUS, 0, false);
