@@ -123,7 +123,30 @@ static void recent_order(void)
     CHECK_EQ_INT(rd_progress_last_read(NULL), 0);
     p.exists = true;
     p.local_updated_at = -5; /* a damaged file */
+    p.remote_updated_at = 0;
     CHECK_EQ_INT(rd_progress_last_read(&p), 0);
+
+    /* Read further on the phone yesterday and taken here: that's when it was last read, not
+     * the older page turn on this reader (or never, for a book downloaded after it). */
+    p = sample();
+    p.dirty = false;
+    abs_progress_t r;
+    memset(&r, 0, sizeof(r));
+    strcpy(r.item_id, p.item_id);
+    strcpy(r.ebook_location, "epubcfi(/6/20!/4)");
+    r.has_ebook_progress = true;
+    r.ebook_progress = 0.8;
+    r.last_update = p.local_updated_at + 86400000LL;
+    CHECK(rd_merge_apply(&p, &r, RD_MERGE_TAKE_REMOTE));
+    CHECK_EQ_INT(rd_progress_last_read(&p), r.last_update);
+    rd_progress_t fresh;
+    memset(&fresh, 0, sizeof(fresh));
+    CHECK(rd_merge_apply(&fresh, &r, RD_MERGE_TAKE_REMOTE));
+    CHECK_EQ_INT(rd_progress_last_read(&fresh), r.last_update);
+    /* Our own push confirmed: still the page turn's time (the push came later). */
+    p = sample();
+    p.remote_updated_at = rd_merge_pushed_remote_updated_at(p.local_updated_at + 5 * 60000, 0);
+    CHECK_EQ_INT(rd_progress_last_read(&p), p.local_updated_at);
 
     recent_t books[] = {
         {"zebra", 0}, {"Middle", 1797529700000LL}, {"apple", 0}, {"Newest", 1797529768792LL},
