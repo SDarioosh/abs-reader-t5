@@ -134,11 +134,37 @@ static abs_err_t push_discard(rd_sync_t *s, rd_progress_t *p, rd_push_log_t *log
     return save_or_err(s, p);
 }
 
+/* A page turned a while ago and not pushed (queued offline, or the book left open) may be
+ * older than a position saved on another device since: true when the server has such a newer
+ * position. The PATCH would overwrite it, so the push leaves it for the pull to offer. */
+static abs_err_t newer_elsewhere(rd_sync_t *s, const rd_progress_t *p, const rd_push_log_t *log, bool *newer)
+{
+    *newer = false;
+    if (server_now(s) - p->local_updated_at <= RD_PUSH_MEMORY_MS) return ABS_OK; /* just turned: newest */
+    abs_progress_t *remote = malloc(sizeof(*remote));
+    if (!remote) return ABS_ERR_NOMEM;
+    abs_err_t e = abs_get_progress(s->client, p->item_id, remote);
+    if (e == ABS_OK) {
+        /* Our own push landing after a turn back is no other device however long ago it was
+         * sent: judge the push log as it stood when the server stamped the record. */
+        *newer = rd_merge_remote_relevant(remote) &&
+                 rd_merge_decide(p, remote, log, remote->last_update) == RD_MERGE_TAKE_REMOTE;
+    } else if (e != ABS_ERR_NETWORK && e != ABS_ERR_UNAUTHORIZED && e != ABS_ERR_NOMEM) {
+        e = ABS_OK; /* no server record (404), or none we can read: push as before */
+    }
+    free(remote);
+    return e;
+}
+
 abs_err_t rd_sync_push(rd_sync_t *s, rd_progress_t *p, rd_push_log_t *log)
 {
     if (!p->exists || !p->item_id[0]) return ABS_OK;
     if (p->discard_pending) return push_discard(s, p, log);
     if (!p->dirty) return ABS_OK;
+    bool newer;
+    abs_err_t ne = newer_elsewhere(s, p, log, &newer);
+    if (ne != ABS_OK) return ne; /* stays dirty for the next push */
+    if (newer) return ABS_OK;   /* stays dirty: the next pull takes it or asks */
     int64_t sent = server_now(s);
     rd_pushed_t rec;
     memset(&rec, 0, sizeof(rec));

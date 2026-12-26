@@ -283,18 +283,18 @@ static void apply_take_remote_ack_and_stale_echo(void)
     CHECK_EQ_STR(l.ebook_location, "epubcfi(/6/8!/4)");
     CHECK_NEAR(l.progress, 0.7, 1e-9);
     CHECK(!l.dirty && !l.discard_pending && l.hidden && l.exists);
-    CHECK_EQ_INT(l.local_updated_at, 3000);
+    CHECK_EQ_INT(l.local_updated_at, 5000); /* last read then, on the other device */
     CHECK_EQ_INT(l.remote_updated_at, 5000);
     CHECK_EQ_STR(l.item_id, "item");
 
-    /* Finished without ebookProgress counts as 1.0; no local record keeps local_updated_at 0. */
+    /* Finished without ebookProgress counts as 1.0; no local record takes the server's time. */
     rd_progress_t none;
     memset(&none, 0, sizeof(none));
     abs_progress_t fin = REMOTE(.finished = true, .location = NULL);
     fin.has_ebook_progress = false;
     CHECK(rd_merge_apply(&none, &fin, RD_MERGE_TAKE_REMOTE));
     CHECK_NEAR(none.progress, 1.0, 1e-9);
-    CHECK_EQ_INT(none.local_updated_at, 0);
+    CHECK_EQ_INT(none.local_updated_at, 2000);
 
     rd_progress_t a = LOCAL(.progress = 0.5, .location = "epubcfi(/6/8!/4)");
     abs_progress_t echo = REMOTE(.at = 4000);
