@@ -849,6 +849,102 @@ static void test_detail_percent(void)
     ui_pop();
 }
 
+/* Titles and authors as long as the records hold, in two-byte letters: every list, the grid,
+ * the panel and the search rows cut them on whole characters (no glyph missing). */
+static void test_long_utf8_names(void)
+{
+    clear_card();
+    memset(g_nvs, 0, sizeof(g_nvs));
+    char title[ABS_TITLE_LEN], author[ABS_AUTHOR_LEN];
+    size_t n = 0;
+    while (n + 2 < sizeof(title)) {
+        memcpy(title + n, "\xc3\xa9", 2); /* é */
+        n += 2;
+    }
+    title[n] = '\0';
+    n = 0;
+    while (n + 2 < sizeof(author)) {
+        memcpy(author + n, "\xc3\xb6", 2); /* ö */
+        n += 2;
+    }
+    author[n] = '\0';
+    char path[1024];
+    for (int i = 0; i < 3; i++) {
+        char id[16];
+        snprintf(id, sizeof(id), "u%d", i);
+        add_book(id, "x", 100 + i, 0.3, 500 + i, false);
+        snprintf(path, sizeof(path), "%s/%s/meta.json", g_books, id);
+        FILE *f = fopen(path, "wb");
+        fprintf(f, "{\"title\":\"%s\",\"author\":\"%s\",\"format\":\"epub\",\"downloadedAt\":100}", title, author);
+        fclose(f);
+    }
+    g_app.signed_in = false;
+    host_glyph_missing = 0;
+    host_fb_outside = 0;
+    ui_library_show(true); /* On this reader, a list, with the panel */
+    draw();
+    CHECK_EQ_INT(count_hits(A_CONTINUE), 1);
+    CHECK(tap(A_VIEW, 0)); /* the grid */
+    draw();
+    CHECK(tap(A_VIEW, 0));
+    CHECK(tap(A_TAB, 0)); /* Reading */
+    draw();
+    CHECK_EQ_INT(count_hits(A_ROW), 2);
+    CHECK_EQ_INT(host_glyph_missing, 0);
+    CHECK_EQ_INT(host_fb_outside, 0);
+}
+
+/* Mark finished and Mark unread on a book's page: the book leaves Reading (panel and rows),
+ * and the next book read last takes the panel. */
+static void test_mark_leaves_reading(void)
+{
+    clear_card();
+    memset(g_nvs, 0, sizeof(g_nvs));
+    add_book("a", "Alpha", 100, 0.2, 3000, false);
+    add_book("b", "Beta", 100, 0.4, 2000, false);
+    add_book("c", "Gamma", 100, 0.6, 1000, false);
+    g_app.signed_in = false;
+    ui_library_show(true);
+    CHECK(tap(A_TAB, 0)); /* Reading */
+    draw();
+    CHECK_EQ_STR(g_sub, "3 in progress");
+    CHECK(tap_stay(A_CONTINUE, 0));
+    CHECK_EQ_STR(g_opened, "reader a");
+    CHECK(tap_stay(A_ROW, 0)); /* Beta: its page (the rows open the reader; go there by tab) */
+    CHECK_EQ_STR(g_opened, "reader b");
+    CHECK(tap(A_TAB, 1));
+    draw();
+    /* On this reader, Recent: Alpha, Beta, Gamma */
+    CHECK(tap_stay(A_ROW, 0));
+    CHECK_EQ_STR(g_opened, "detail a");
+    draw();
+    CHECK(tap_stay(D_FINISHED, 0));
+    draw();
+    CHECK(drew("Finished"));
+    ui_pop();
+    draw();
+    CHECK(tap(A_TAB, 0));
+    draw();
+    CHECK_EQ_STR(g_sub, "2 in progress");
+    CHECK(tap_stay(A_CONTINUE, 0));
+    CHECK_EQ_STR(g_opened, "reader b");
+    CHECK(tap(A_TAB, 1));
+    draw();
+    CHECK(tap_stay(A_ROW, 1));
+    draw();
+    CHECK_EQ_STR(g_opened, "detail b");
+    CHECK(tap_stay(D_UNREAD, 0) == false); /* not finished: Mark finished only */
+    CHECK(tap_stay(D_FINISHED, 0));
+    ui_pop();
+    draw();
+    CHECK(tap(A_TAB, 0));
+    draw();
+    CHECK_EQ_STR(g_sub, "1 in progress");
+    CHECK(tap_stay(A_CONTINUE, 0));
+    CHECK_EQ_STR(g_opened, "reader c");
+    CHECK_EQ_INT(count_hits(A_ROW), 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *work = argc > 1 ? argv[1] : "work";
@@ -860,6 +956,8 @@ int main(int argc, char **argv)
     test_search_pages();
     test_removed_then_download_failed();
     test_detail_percent();
+    test_long_utf8_names();
+    test_mark_leaves_reading();
     rm_rf(g_books);
     if (check_failures) {
         fprintf(stderr, "%d check(s) failed\n", check_failures);
