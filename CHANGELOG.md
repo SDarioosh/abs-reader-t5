@@ -6,6 +6,8 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+## 0.4.1 (2026-12-26)
+
 - Wi-Fi joins the saved network that is in range. The reader used to try its saved networks
   in order, and when the first one was out of reach or too faint it spent most of the wait on
   it and then could not start the next one, so a dictionary download (or a sync) failed while
@@ -24,6 +26,28 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   too (the router's new password may be in either), and `"wifi": null` counts as no networks
   instead of making the whole file invalid. Forgetting a network that config.json also names
   now says that the reader still joins it from the file.
+- Reading position: a page turned while offline no longer sends the phone back when the phone
+  read further in the meantime; the reader checks the server first and takes the newer place.
+  A position taken from the server counts as when the book was last read. A reader that
+  started with no clock set no longer stamps page turns decades ahead, which made it ignore
+  other devices' positions for that book.
+- Books convert and open in the right place more often: contents entries past the 64th in one
+  file, a heading right after loose text, a large chapter after a damaged one, a chapter with
+  no `</head>`, and contents links with accented anchors.
+- Non-breaking hyphens and the fi, fl and ff ligatures draw as letters instead of "?". Books
+  are laid out again the first time they open. A damaged saved page table no longer crashes
+  the reader, and the footer percent matches the home screen.
+- The reading footer, Chapters and the "further on elsewhere" offer name the section you are
+  in when one chapter file holds several.
+- The dictionary finds words with æ or œ, words with non-breaking hyphens, open compounds
+  such as "ice cream", and capitals outside Latin-1 in other StarDict dictionaries.
+- Home and book pages: removing the last book on a page no longer leaves a blank page, a
+  removed book stops showing as downloaded, the book page no longer says 100% at 99.7%, and
+  Continue reading shows the big cover once it is fetched.
+- Covers: some JPEGs no longer come out squashed or with black blocks, and a cut-short JPEG
+  is refused at once instead of stalling the conversion.
+- Updates: test versions (0.5.0-rc10 against rc9) compare correctly, and long release notes
+  still show in the Install dialog.
 
 ## 0.4.0 (2026-12-25)
 

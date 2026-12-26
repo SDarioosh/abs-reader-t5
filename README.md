@@ -7,7 +7,7 @@ the reading position in sync with the server both ways, so the ABS web reader, t
 and this device pick up where the others left off. Reading works offline; positions are
 pushed when Wi-Fi is there.
 
-**Status: runs on the T5** (release v0.4.0): books download, convert, open and sync on the
+**Status: runs on the T5** (release v0.4.1): books download, convert, open and sync on the
 real reader. Not done yet: battery life per charge hasn't been measured
 ([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)). What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
