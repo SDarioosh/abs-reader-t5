@@ -238,6 +238,23 @@ static void test_toc_many(void)
     rd_book_close(b);
 }
 
+static void test_toc_after_div_text(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    /* the heading's id is seen while the div's text is still being collected: the entry
+     * is the heading, not the text before it */
+    const rd_toc_entry_t *e = toc_entry(b, "The Second Part");
+    CHECK(e && e->spine_index == 1);
+    CHECK_EQ_STR(toc_text(b, e), "The Second Part");
+    CHECK_EQ_STR(toc_text(b, toc_entry(b, "Div")), "A note written straight into the div.");
+    rd_book_close(b);
+}
+
 static void expect_error(const char *name, const char *want)
 {
     char dir[512], err[128] = "";
@@ -550,5 +567,6 @@ int main(int argc, char **argv)
     test_images();
     test_errors_and_cache();
     test_toc_many();
+    test_toc_after_div_text();
     T_DONE();
 }

@@ -585,6 +585,10 @@ static void push(ctx_t *x, rd_xml_t *t, const char *local, const tag_info_t *inf
         }
         return;
     }
+    if (e->block) {
+        /* first, so an id on this element names its own block, not the text before it */
+        end_block(x);
+    }
     char v[256];
     if (x->nids > 0 && rd_xml_attr(t, "id", v, sizeof(v))) {
         for (int i = 0; i < x->nids; i++) {
@@ -629,9 +633,6 @@ static void push(ctx_t *x, rd_xml_t *t, const char *local, const tag_info_t *inf
     }
     if (e->style) {
         recompute_style(x);
-    }
-    if (e->block) {
-        end_block(x);
     }
     switch (e->tag) {
     case T_OL:
