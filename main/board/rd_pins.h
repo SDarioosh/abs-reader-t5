@@ -31,6 +31,16 @@
 /* UART0 TX also runs to the GPS module's RX through a 0R (schematic "GPSMODE"); the GPS sits
  * on the switched rail, which stays off. The console is on USB, not UART0. */
 #define T5_UART0_TX 43
+#define T5_UART0_RX 44 /* from the GPS module's TX, same 0R pair */
+
+/* The e-paper control lines that sit on digital pads (epdiy's board v7 layout,
+ * components/epdiy/src/board/epd_board_v7.c). gpio_deep_sleep_hold_en() keeps whatever level
+ * they have when the reader sleeps; the panel's logic supply (EPD_VDD, the TPS65185's V3P3
+ * switch) is off then. STV idles high. */
+#define T5_EPD_STH 41
+#define T5_EPD_LEH 42
+#define T5_EPD_STV 45
+#define T5_EPD_CKV 48
 
 /* 7-bit I2C addresses */
 #define T5_ADDR_PCA9535 0x20

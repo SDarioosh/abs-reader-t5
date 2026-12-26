@@ -47,6 +47,10 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   and a message on screen keep the 1 s tick). Once the touch interrupt has proved itself,
   its safety-net check runs every 3 s instead of every second, and that trust now lasts
   through sleep instead of being earned again (with 250 ms checks) after every wake.
+- Less battery used while asleep, again. Two lines to the memory card were left floating in
+  sleep (the card stays powered), and one e-paper control line stayed high into the switched-off
+  panel. Both are now held low, and the GPS serial line no longer pulls up into the GPS's
+  switched-off supply.
 
 ## 0.3.0 (2026-12-23)
 
