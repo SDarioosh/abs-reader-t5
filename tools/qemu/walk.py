@@ -3,8 +3,8 @@
 
 Starts a throwaway Audiobookshelf container with three generated books (tools/abs_live_*),
 builds and flashes the QEMU variant (tools/qemu/run.sh), boots it and walks one session:
-start-up, sign-in, the library with covers, a download, reading and turning pages, text
-settings, Sync now (push, checked on the server), progress moved on the server with
+start-up, sign-in, the home screen (a book started elsewhere under Reading, with its cover),
+Search to find a book, a download, reading and turning pages, text settings, Sync now (push, checked on the server), progress moved on the server with
 PATCH /api/me/progress and pulled by the device, sleep with the book's cover, and the wake.
 Every screen is saved as a PNG from the firmware's own framebuffer dump, numbered in order.
 
@@ -45,7 +45,9 @@ BOOKS = [
 ]
 
 # Portrait UI coordinates (540 x 960) of the screens the walk touches.
-ROW2 = (270, 297)            # library: second row (default sort by title: Lantern)
+SEARCH = (464, 32)           # home: the header's Search button
+KB_DONE = (467, 904)         # keyboard: Done
+ROW1 = (270, 151)            # search results: the first row (rows 88 px from y 107)
 BOTTOM = (270, 913)          # detail: Download; settings and Go to: Done
 OPEN = (139, 913)            # detail of a downloaded book
 NEXT, MENU = (450, 500), (270, 480)
@@ -54,6 +56,23 @@ JUMP = (155, 552)            # "Jump" in the "further on elsewhere" dialog
 PANEL = (270, 254)           # library: the Continue reading panel (two rows from y 166)
 # Text and font: rows 60 px from y 108; toggles at x 480, "-" at 420, "+" at 492
 TEXT_TAPS = [(480, 138), (492, 198), (420, 258), (492, 318), (480, 378), (470, 438), (480, 498), (440, 558)]
+
+
+def key_xy(c):
+    """A lower-case letter or space on the keyboard (main/ui/ui_keyboard.c's layout)."""
+    if c == " ":
+        return (270, 904)
+    kw, gap, y0 = 47, 6, 484
+    for row, keys in ((1, "qwertyuiop"), (2, "asdfghjkl"), (3, "zxcvbnm")):
+        if c in keys:
+            x0 = 8 + (10 - len(keys)) * (kw + gap) // 2 if row < 3 else 8 + (3 * kw + gap) // 2 + gap
+            return (x0 + keys.index(c) * (kw + gap) + kw // 2, y0 + row * (88 + gap) + 44)
+    raise ValueError(c)
+
+
+def search_row(i):
+    """Search results: the middle of row i of a page."""
+    return (ROW1[0], ROW1[1] + 88 * i)
 
 
 def sh(*args, **kw):
@@ -125,6 +144,10 @@ class Walk:
             time.sleep(1)
         self.ids = {i["media"]["metadata"]["title"]: i["id"] for i in items}
         print("books:", self.ids, flush=True)
+        # Started on another device: the home screen's Reading tab lists it before anything
+        # is downloaded.
+        api("PATCH", f"/api/me/progress/{self.ids['Harbour Ledger']}", self.token,
+            {"ebookLocation": "epubcfi(/6/4[c1]!/4/2)", "ebookProgress": 0.31})
 
     def sd_folder(self):
         sd = os.path.join(self.work, "sd")
@@ -187,6 +210,21 @@ class Walk:
     def tap(self, xy, **kw):
         return self.act(f"tap {xy[0]} {xy[1]}", **kw)
 
+    def type_text(self, text):
+        """The keyboard is up: clear the field (it opens with the last search), type, Done."""
+        e = self.e
+        # The app's event queue holds 24 events and each key redraws its field: taps faster
+        # than the emulator draws them overflow it ("event queue full"), so pace them.
+        for _ in range(16):                     # longer than any search the scripts type
+            e.cmd("tap 495 810")                # Del
+            time.sleep(0.4)
+        for c in text:
+            xy = key_xy(c)
+            e.cmd(f"tap {xy[0]} {xy[1]}")
+            time.sleep(0.6)
+        time.sleep(1)                           # let the last keys drain before Done
+        e.cmd(f"tap {KB_DONE[0]} {KB_DONE[1]}")
+
     def step(self, name, fn):
         print(f"[{name}]", flush=True)
         try:
@@ -208,14 +246,27 @@ class Walk:
 
         def s02():
             e.wait_for(r"net: signed in to ABS", 120)
+            e.wait_for(r"library: home: synced", 120)
             e.wait_for(r"net: covers : ok", 120)
             e.settle(3)
-            self.shot("02-library")
+            self.shot("02-home")
+            got = [l for l in e.lines if "library: started elsewhere: " in l]
+            n = got[-1].rstrip().rsplit(" ", 1)[1] if got else "?"
+            if n != "1":
+                raise AssertionError(f"Reading lists {n} started elsewhere, not Harbour Ledger")
             dec = [l for l in e.lines if "JPEG:" in l]
-            return "; ".join(l.split(": ", 1)[1] for l in dec)
+            return "; ".join([f"{n} started elsewhere"] + [l.split(": ", 1)[1] for l in dec])
 
         def s03():
-            self.tap(ROW2, wait=rf"net: cover {lantern}: ok")
+            m = e.mark()
+            self.tap(SEARCH, quiet=2)
+            self.type_text("lantern")
+            line = e.wait_for(r"library: search: (\d+) ebook", 90, since=m)
+            e.settle(3, 60)
+            self.shot("02b-search-results")
+            if line.group(1) != "1":
+                raise AssertionError(f"search for lantern: {line.string}")
+            self.tap(ROW1, wait=rf"net: cover {lantern}: ok")
             self.shot("03-book-detail")
 
         def s04():
@@ -293,14 +344,14 @@ class Walk:
 
         def s16():
             m = e.mark()
-            self.act("button boot", quiet=4)   # back to the library: Continue reading on top
+            self.act("button boot", quiet=4)   # back home: Continue reading on top
             e.wait_for(rf"library: continue reading: {lantern}", 30, since=m)
-            self.shot("16-library-continue")
+            self.shot("16-home-continue")
             self.tap(PANEL, wait=rf"reader: opened {lantern} at", timeout=120, quiet=4)
             self.shot("17-continued-same-page")
 
-        for name, fn in [("start-up", s01), ("sign-in, library with covers", s02),
-                         ("book detail", s03), ("download to the card", s04),
+        for name, fn in [("start-up", s01), ("sign-in, home with a cover", s02),
+                         ("search, book detail", s03), ("download to the card", s04),
                          ("open", s06), ("turn pages", s07), ("reader menu", s08),
                          ("text settings", s09), ("Sync now: push", s11),
                          ("server PATCH, pull, jump", s12), ("sleep cover", s14),

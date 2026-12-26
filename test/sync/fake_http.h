@@ -52,7 +52,7 @@ typedef struct {
 } fake_rec_t;
 
 typedef struct {
-    fake_rec_t recs[16];
+    fake_rec_t recs[32];
     int64_t (*now)(void);     /* server clock, ms */
     const char *token;        /* the one accepted Bearer token */
     int next_id;

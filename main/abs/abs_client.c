@@ -731,6 +731,29 @@ int abs_search(abs_client_t *c, const char *library_id, const char *query, int l
     return n;
 }
 
+int abs_search_all(abs_client_t *c, const char *query, int limit, abs_item_t *out, int max)
+{
+    abs_library_t *libs = calloc(ABS_SEARCH_LIBS, sizeof(*libs));
+    if (!libs) return ABS_ERR_NOMEM;
+    const int nl = abs_libraries(c, libs, ABS_SEARCH_LIBS);
+    if (nl < 0) {
+        free(libs);
+        return nl;
+    }
+    int n = 0;
+    for (int i = 0; i < nl && n < max; i++) {
+        if (!libs[i].is_book) continue; /* podcasts have no ebooks */
+        const int k = abs_search(c, libs[i].id, query, limit, out + n, max - n);
+        if (k < 0) {
+            free(libs);
+            return k;
+        }
+        n += k;
+    }
+    free(libs);
+    return n;
+}
+
 abs_err_t abs_item(abs_client_t *c, const char *item_id, abs_item_t *out)
 {
     char id[ABS_ID_LEN * 3];

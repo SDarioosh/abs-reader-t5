@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
@@ -42,7 +43,7 @@ static SemaphoreHandle_t s_int_sem; /* given by the INT interrupt (and by rd_tou
 static bool s_int_ready;            /* the INT interrupt is installed */
 static int s_int_level = 0;         /* INT level meaning "data ready" */
 static uint8_t s_trig = 0xff;       /* 0x804D as read at init */
-static touch_idle_t s_idle;
+static RTC_DATA_ATTR touch_idle_t s_idle; /* kept in deep sleep (touch_idle.h) */
 static volatile uint32_t s_irqs;
 static uint32_t s_idle_polls, s_unarmed;
 

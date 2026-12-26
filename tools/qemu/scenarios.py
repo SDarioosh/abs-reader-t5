@@ -6,7 +6,8 @@ tools/qemu/faultproxy.py, which can drop, delay, cut short or garble answers. Th
 62 items: walk.py's three books, one with no cover and awkward chapters (an empty one, one
 huge paragraph with a very long word and URL, a table, nested lists, accents, CJK, Arabic,
 emoji) under a non-ASCII title, one with a very long title and author, a DRM-marked EPUB, a
-PDF, and 55 small fillers.
+PDF, and 55 small fillers. Books are opened the way the reader offers them: Search, or the
+Reading tab.
 
 usage: tools/qemu/scenarios.py [--out DIR] [--work DIR] [--no-build] [--keep] [--only a,b]
 Scenarios run in order in one emulator session (later ones use books the earlier ones
@@ -42,25 +43,25 @@ EXTRA = [("Edge Author", EDGE, ["--no-cover", "--chapters=4", "--edge"]),
          (LONG_AUTHOR, LONG, ["--jpeg", "--style=2"]),
          ("Locked Author", "Locked Test Book", ["--drm", "--no-cover"])]
 
+# sc_dictionary: the dictionary's words (n noun, v verb) and what a held word of the test books'
+# text ("the lantern keeper counted the boats and wrote the tide tables by hand, ...") is
+# looked up as; any other word isn't in it.
+DICT_WORDS = [("n", "lantern"), ("n", "keeper"), ("n", "boat"), ("v", "count"), ("n", "tide"),
+              ("n", "table"), ("n", "hand"), ("n", "line"), ("n", "test"), ("n", "text"),
+              ("n", "page"), ("n", "chapter"), ("v", "write")]
+DICT_HEADS = {"lantern": "lantern", "keeper": "keeper", "boats": "boat", "counted": "count",
+              "tide": "tide", "tables": "table", "hand": "hand", "line": "line", "test": "test",
+              "text": "text", "paged": "page", "chapter": "chapter", "wrote": "write"}
+
 # Portrait UI coordinates (540 x 960).
-SORT = (464, 132)
-ALL_TAB, CARD_TAB = (70, 132), (250, 132)  # "All books", "On this reader"
+SORT = (464, 132)  # On this reader: Recent, title, author, newest
+READING_TAB, CARD_TAB = (70, 132), (250, 132)  # "Reading", "On this reader"
 VIEW = (391, 132)  # On this reader: the Grid / List button left of Sort (Recent, title or newest)
-SEARCH = (464, 32)                         # the header's Search button (All books tab)
+SEARCH = walk.SEARCH                       # the header's Search button (both tabs)
 NEW_SEARCH = (106, 914)
-KB_DONE = (467, 904)
-
-
-def key_xy(c):
-    """A lower-case letter or space on the keyboard (main/ui/ui_keyboard.c's layout)."""
-    if c == " ":
-        return (270, 904)
-    kw, gap, y0 = 47, 6, 484
-    for row, keys in ((1, "qwertyuiop"), (2, "asdfghjkl"), (3, "zxcvbnm")):
-        if c in keys:
-            x0 = 8 + (10 - len(keys)) * (kw + gap) // 2 if row < 3 else 8 + (3 * kw + gap) // 2 + gap
-            return (x0 + keys.index(c) * (kw + gap) + kw // 2, y0 + row * (88 + gap) + 44)
-    raise ValueError(c)
+# A word that finds each book the scenarios open (the keyboard types letters and spaces).
+WORDS = {"Lantern Test Book": "lantern", "Harbour Ledger": "harbour", "Quiet Orchard": "orchard",
+         EDGE: "edge", "Locked Test Book": "locked", LONG: "winding"}
 REFRESH = (468, 914)
 RETRY = (97, 914)
 STAY = (385, 560)
@@ -92,6 +93,8 @@ class Scenarios(walk.Walk):
         self.updates = None  # the update server's folder (update_url's file)
         self.update_srv = None
         self.update_slow = 0
+        self.update_piece = 32768
+        self.update_ranges = []                          # (path, first byte) of each Range asked
 
     # ---- set-up ----
 
@@ -151,39 +154,60 @@ class Scenarios(walk.Walk):
         cfg["an_unknown_field"] = {"ignored": [1, 2, 3]}  # extra fields must not matter
         with open(cfg_path, "w") as f:
             json.dump(cfg, f, indent=1)
+        self.put_dictionary(os.path.join(sd, "abs-reader", "dict"))
         return sd
+
+    def put_dictionary(self, dest):
+        """sc_dictionary's dictionary: the test books' words (made-up definitions), built by
+        tools/make_dict.py from a small WordNet-style folder (test/book/make_test_dicts.py)."""
+        sys.path.insert(0, os.path.join(walk.ROOT, "test", "book"))
+        import make_test_dicts as mtd  # noqa: E402
+        # each with many senses: the entries take more than one panel (More)
+        mtd.WORDS = [("noun" if pos == "n" else "verb", w,
+                      [(f"made-up meaning number {k} of the word {w}, long enough to wrap", f"a {w} here")
+                       for k in range(1, 15)], [])
+                     for pos, w in DICT_WORDS]
+        mtd.EXC = {"verb": [("wrote", "write")], "noun": [], "adj": []}
+        src = os.path.join(self.work, "dict-wndb")
+        shutil.rmtree(src, ignore_errors=True)
+        mtd.wndb(src)
+        shutil.rmtree(dest, ignore_errors=True)
+        walk.sh(sys.executable, "-I", os.path.join(walk.ROOT, "tools", "make_dict.py"), src, dest,
+                "--name", "scenario", "--title", "Scenario Dictionary")
 
     # ---- helpers ----
 
-    def order(self):
-        """Item ids in the device's current list order: its last items request, replayed."""
-        reqs = self.proxy.requests(path=r"/api/libraries/.*/items")
-        path = reqs[-1][2]
-        path = re.sub(r"([?&])page=\d+", r"\1page=0", path)
-        path = re.sub(r"([?&])limit=\d+", r"\1limit=200", path)
-        return [i["id"] for i in walk.api("GET", path, self.token)["results"]]
-
-    def lead(self, card=False):
-        """Rows taken at the top of a tab's first page: the Continue reading panel and, on All
-        books (not card), the ebooks started elsewhere. The library logs both at every rescan
-        of the card ("continue reading: <id>" or "none", "started elsewhere: <n>")."""
+    def lead(self):
+        """Rows the Continue reading panel takes at the top of On this reader's first page
+        (the library logs the panel at every rescan of the card: "continue reading: <id>")."""
         got = self.log_since(0, r"library: continue reading: ")
-        panel = bool(got) and not got[-1].rstrip().endswith(": none")
-        more = self.log_since(0, r"library: started elsewhere: ")
-        n = int(more[-1].rstrip().rsplit(" ", 1)[1]) if more and not card else 0
-        if panel:
-            return PANEL_SLOTS + n
-        return PANEL_SLOTS + n - 1 if n else 0
+        return PANEL_SLOTS if got and not got[-1].rstrip().endswith(": none") else 0
+
+    def search_order(self, since):
+        """Item ids in the order the device lists its last search: the search requests it
+        made since the proxy mark, replayed (ebooks only, as abs_search keeps them)."""
+        ids = []
+        for _, _, path, _ in self.proxy.requests(since, path=r"/api/libraries/[^/]+/search"):
+            for b in walk.api("GET", path, self.token).get("book", []):
+                media = b["libraryItem"].get("media") or {}
+                if (media.get("ebookFile") or {}).get("ebookFormat") or media.get("ebookFormat"):
+                    ids.append(b["libraryItem"]["id"])
+        return ids
 
     def open_detail(self, title):
-        """From the library's first tab: page to the book's row and open its detail."""
+        """From home: Search for a word of the title, then open the book's result row."""
         e = self.e
-        idx = self.order().index(self.ids[title])
-        page, row = divmod(idx + self.lead(), ROWS)
+        self.home()
+        p, m = self.proxy.mark(), e.mark()
+        self.tap(SEARCH, quiet=2)
+        self.type_text(WORDS[title])
+        e.wait_for(r"library: search: (\d+) ebook", 90, since=m)
+        e.settle(2, 60)
+        page, row = divmod(self.search_order(p).index(self.ids[title]), ROWS)
         for _ in range(page):
             self.act("swipe up", quiet=2)
         m = e.mark()
-        self.tap(row_xy(row), wait=r"detail: ")
+        self.tap(walk.search_row(row), wait=r"detail: ")
         line = e.wait_for(rf"detail: {self.ids[title]}: ", 10, since=m)
         return line.string.split(": ")[-1]
 
@@ -203,11 +227,11 @@ class Scenarios(walk.Walk):
         self.e.settle(2, 60)
 
     def home(self):
-        """The library list, first tab, first page, whatever screen the last scenario left
+        """The home screen, Reading tab, first page, whatever screen the last scenario left
         (a book left open in the reader stays open until another one is opened)."""
         self.act("screen library", quiet=2, frame=False)  # no frame if already showing
-        # the list keeps the tab it was left on: back to "All books"
-        self.e.cmd(f"tap {ALL_TAB[0]} {ALL_TAB[1]}")
+        # the home screen keeps the tab it was left on: back to "Reading"
+        self.e.cmd(f"tap {READING_TAB[0]} {READING_TAB[1]}")
         time.sleep(1)
         for _ in range(8):
             self.e.cmd("swipe down")
@@ -257,87 +281,68 @@ class Scenarios(walk.Walk):
         self.proxy.down = False
         m = e.mark()
         self.tap(RETRY, wait=r"net: sign-in : ok", timeout=120)
-        e.wait_for(r"library: items \d+ of \d+", 120, since=m)
+        e.wait_for(r"library: home: synced", 120, since=m)
         e.settle(4)
-        self.shot("library")
-        n = int(re.search(r"items (\d+) of (\d+)", self.log_since(m, r"library: items")[-1]).group(2))
-        self.check(n == len(self.ids), f"library shows {n} of {len(self.ids)} items")
-        return f"{n} items listed after Retry"
+        self.shot("home")
+        self.check(not self.proxy.requests(path=r"/api/libraries/[^/]+/items"),
+                   "the home screen asked for a library's item list")
+        return "home after Retry, no item list asked for"
 
-    def sc_paging(self):
-        """All 62 items: page to the end and back; the second chunk (items 41+) is fetched."""
+    def sc_reading(self):
+        """Books started on the server and not on the card: the panel shows the last read,
+        Reading lists the rest last read first, and each opens its book's screen."""
         e = self.e
+        books = ["Zz Filler 10", "Zz Filler 11", "Zz Filler 12"]
+        for t in books:                          # read in this order: 12 last
+            walk.api("PATCH", f"/api/me/progress/{self.ids[t]}", self.token,
+                     {"ebookLocation": "epubcfi(/6/2!/4/2)", "ebookProgress": 0.2})
+            time.sleep(1.2)
+        self.home()
         m = e.mark()
-        pages = 0
-        n = len(self.ids)
-        for _ in range((n + self.lead() - 1) // ROWS):   # 8 a page, the panel's two rows first
-            self.act("swipe up", quiet=2)
-            pages += 1
-        self.shot("last-page")
-        got = self.log_since(m, rf"library: items {n} of {n}")
-        self.check(got, "the second chunk never arrived")
-        n0 = self.e.frame_count()
-        self.e.cmd("swipe up")          # past the end: nothing happens
-        time.sleep(3)
-        self.check(self.e.frame_count() == n0, "a swipe past the last page redrew")
-        for _ in range(pages):
-            self.act("swipe down", quiet=2)
-        return f"{n} items: chunk 2 fetched, {pages + 1} pages"
-
-    def sc_sort_spam(self):
-        """Sort tapped twice while the first answer is still on its way (slow server)."""
-        e = self.e
-        rule = self.proxy.add("GET", r"/api/libraries/.*/items", "delay", arg=4)
+        self.tap(REFRESH, wait=r"library: home: synced", timeout=90)
+        e.settle(3)
+        self.shot("reading")
+        got = self.log_since(m, r"library: started elsewhere: ")
+        n = int(got[-1].rstrip().rsplit(" ", 1)[1]) if got else -1
+        self.check(n == 3, f"{n} started elsewhere, not 3")
         m = e.mark()
-        e.cmd(f"tap {SORT[0]} {SORT[1]}")
-        time.sleep(1.0)
-        e.cmd(f"tap {SORT[0]} {SORT[1]}")       # title -> author -> added
-        time.sleep(12)
-        e.settle(4, 60)
-        rule.count = 0
-        self.shot("after-two-sorts")
-        acc = self.log_since(m, r"library: items \d+ of \d+ \(sort")
-        sorts = [int(re.search(r"sort (\d)", x).group(1)) for x in acc]
-        reqs = self.proxy.requests(path=r"/api/libraries/.*/items")
-        last = reqs[-1][2]
-        # back to title order for the rest
-        m2 = e.mark()
-        self.tap(SORT, wait=r"library: items \d+ of \d+", timeout=60)
-        self.check(acc, "the list never loaded after the sort taps (stuck on Loading)")
-        self.check("addedAt" in last or "sort=addedAt" in last,
-                   f"the last list request isn't sorted by date added: {last}")
-        return f"lists accepted with sort {sorts}; last request {last.split('?')[1][:60]}"
-
-    def type_text(self, text):
-        """The keyboard is up: clear the field (it opens with the last search), type, Done."""
-        e = self.e
-        # The app's event queue holds 24 events and each key redraws its field: taps faster
-        # than the emulator draws them overflow it ("event queue full"), so pace them.
-        for _ in range(12):                     # longer than any search the scenarios type
-            e.cmd("tap 495 810")                # Del
-            time.sleep(0.4)
-        for c in text:
-            xy = key_xy(c)
-            e.cmd(f"tap {xy[0]} {xy[1]}")
-            time.sleep(0.5)
-        e.cmd(f"tap {KB_DONE[0]} {KB_DONE[1]}")
+        self.tap(walk.PANEL, wait=r"detail: ", timeout=30)
+        self.check(self.log_since(m, rf"detail: {self.ids['Zz Filler 12']}: on the server"),
+                   "the panel isn't the book read last")
+        self.act("button boot", quiet=2)
+        m = e.mark()
+        self.tap(row_xy(PANEL_SLOTS), wait=r"detail: ", timeout=30)
+        self.check(self.log_since(m, rf"detail: {self.ids['Zz Filler 11']}: "),
+                   "the first row under the panel isn't the book read next to last")
+        self.act("button boot", quiet=2)
+        for t in books:                          # back as it was for the scenarios after
+            p = self.server_progress(self.ids[t])  # deleted by the progress entry's own id
+            if p.get("id"):
+                walk.api("DELETE", f"/api/me/progress/{p['id']}", self.token)
+        self.tap(REFRESH, wait=r"library: home: synced", timeout=90)
+        return "panel: Zz Filler 12, then Zz Filler 11 (last read first)"
 
     def sc_search(self):
-        """Search from the All books tab: many matches (paged), one opened and Back, none,
-        and the server down (a plain message, Retry finds them once it is back)."""
+        """Search from home: many matches (paged) in every book library, one opened and
+        Back, none, and the server down (a plain message, Retry finds them once it is back)."""
         e = self.e
         notes = []
-        m = e.mark()
+        self.home()
+        m, p = e.mark(), self.proxy.mark()
         self.tap(SEARCH, quiet=2)
         self.type_text("filler")
         line = e.wait_for(r"library: search: (\d+) ebook", 90, since=m)
         e.settle(3, 60)
         self.shot("filler")
         self.check(int(line.group(1)) >= 8, f"too few filler matches: {line.string}")
-        notes.append(f"filler: {line.group(1)}")
+        libs = {re.search(r"/api/libraries/([^/]+)/search", x[2]).group(1)
+                for x in self.proxy.requests(p, path=r"/api/libraries/[^/]+/search")}
+        self.check(len(libs) == 2 and self.lib in libs,
+                   f"searched {len(libs)} libraries, not the empty default one and Books")
+        notes.append(f"filler: {line.group(1)} from {len(libs)} libraries")
         self.act("swipe up", quiet=2)               # second page of results
         m = e.mark()
-        self.tap(row_xy(0), wait=r"detail: ")
+        self.tap(walk.search_row(0), wait=r"detail: ")
         self.act("button boot", quiet=2)            # back to the results
         self.shot("back-to-results")
 
@@ -381,7 +386,7 @@ class Scenarios(walk.Walk):
         self.shot("card-sort")
         self.check(len(self.proxy.requests(path=r"/api/libraries")) == n0, "a card sort asked the server")
         self.check(labels[-1] == "0", f"four presses didn't come back to Recent: {labels}")
-        self.tap(ALL_TAB, quiet=2)
+        self.tap(READING_TAB, quiet=2)
         return f"sorts {labels}"
 
     def sc_card_grid(self):
@@ -394,7 +399,7 @@ class Scenarios(walk.Walk):
         self.tap(VIEW, quiet=3)
         self.check(e.wait_for(r"on this reader: grid", 20, since=m), "Grid didn't switch")
         self.shot("grid")
-        cell = (100, 460) if self.lead(card=True) else (100, 284)  # the first book's cell
+        cell = (100, 460) if self.lead() else (100, 284)  # the first book's cell
         self.tap(cell, wait=r"detail: ", timeout=30)
         self.shot("grid-detail")
         self.act("button boot", quiet=3)
@@ -402,28 +407,29 @@ class Scenarios(walk.Walk):
         m = e.mark()
         self.tap(VIEW, quiet=3)
         self.check(e.wait_for(r"on this reader: list", 20, since=m), "List didn't switch back")
-        self.tap(ALL_TAB, quiet=2)
+        self.tap(READING_TAB, quiet=2)
         return "grid, a cell's book screen, list"
 
     def sc_server_errors(self):
         """500, garbage JSON and a dropped connection on Refresh; then a clean Refresh."""
         e = self.e
         notes = []
+        self.home()
         for action, arg, name in (("status", (500, "Internal Server Error"), "http500"),
                                   ("garbage", None, "garbage"), ("down", None, "down")):
             if action == "down":
                 self.proxy.down = True
             else:
-                self.proxy.add("GET", r"/api/libraries", action, arg=arg, count=1)
+                self.proxy.add("GET", r"/api/me(\?|$)", action, arg=arg, count=1)
             m = e.mark()
-            self.tap(REFRESH, wait=r"net: (libraries|items) .*: ", timeout=90)
+            self.tap(REFRESH, wait=r"library: home: sync failed", timeout=90)
             e.settle(3)
             self.proxy.down = False
             self.shot(name)
-            err = self.log_since(m, r"net: (libraries|items) ")
+            err = self.log_since(m, r"net: sync all ")
             notes.append(err[-1].split("net: ", 1)[1] if err else "?")
         m = e.mark()
-        self.tap(REFRESH, wait=r"library: items \d+ of", timeout=90)
+        self.tap(REFRESH, wait=r"library: home: synced", timeout=90)
         e.settle(3)
         self.shot("recovered")
         return "; ".join(notes)
@@ -461,15 +467,15 @@ class Scenarios(walk.Walk):
         return f"cut download: {res.split(': ', 2)[-1]}; retry carried on from 3000 bytes: ok"
 
     def sc_chunked(self):
-        """Chunked answers (as reverse proxies send): a list and a whole download work, a
+        """Chunked answers (as reverse proxies send): a sync and a whole download work, a
         download cut before its last chunk (on every try) doesn't count as a book though
         its retries carry on from the cut, and the next download finishes it."""
         e = self.e
         item = self.ids["Lantern Test Book"]
         self.home()
-        self.proxy.add("GET", r"/api/libraries/.*/items", "chunked", count=1)
+        self.proxy.add("GET", r"/api/me(\?|$)", "chunked", count=1)
         m = e.mark()
-        self.tap(REFRESH, wait=r"library: items \d+ of", timeout=90)
+        self.tap(REFRESH, wait=r"library: home: synced", timeout=90)
         e.settle(3)
         self.open_detail("Lantern Test Book")
         self.proxy.add("GET", r"/api/items/.*/ebook", "chunked", arg=4096, count=3)
@@ -518,12 +524,14 @@ class Scenarios(walk.Walk):
         self.open_detail("Harbour Ledger")
         # long enough that the download is still running when the book screen is back, also
         # when the emulator is slow to draw it
-        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=25, count=1)
+        rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=40, count=1)
         m = e.mark()
         self.tap(walk.BOTTOM, quiet=1)
         time.sleep(2)
-        self.act("button boot", quiet=2)               # back to the library
-        state = self.open_detail("Harbour Ledger")       # the same book again
+        self.act("button boot", quiet=2)               # back to the search results
+        m2 = e.mark()
+        self.tap(walk.search_row(0), wait=r"detail: ")  # the same book again
+        state = e.wait_for(rf"detail: {item}: ", 10, since=m2).string.split(": ")[-1]
         e.settle(2)
         self.shot("reopened-mid-download")
         self.tap(walk.BOTTOM, quiet=2)                   # Download again (or Cancel)
@@ -628,6 +636,208 @@ class Scenarios(walk.Walk):
                        f"relayout moved past the first word: {line}")
         self.check(len(rel) == 4, f"{len(rel)} relayouts for 4 changes")
         return "; ".join(rel)
+
+    def long_press(self, xy, **kw):
+        return self.act(f"tap {xy[0]} {xy[1]} long", **kw)
+
+    def define_at(self, xy):
+        """Holds a word: returns (word, what it was looked up as) from the "define:" line, or
+        None when no definition opened (the menu, a margin)."""
+        m = self.e.mark()
+        self.long_press(xy, quiet=2.5)
+        got = self.log_since(m, r"define: \S+ -> ")
+        if not got:
+            return None
+        line = re.sub(r"\x1b\[[0-9;]*m", "", got[-1]).rstrip()
+        w, head = re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
+        return w, head
+
+    def define_fetch(self, xy):
+        """Holds a word while the card has no dictionary: waits for the download the panel
+        starts to end, and returns (word, the panel's last verdict)."""
+        e = self.e
+        m = e.mark()
+        self.long_press(xy, quiet=1)
+        e.wait_for(r"define: \S+ -> ", 30, since=m)
+        if self.log_since(m, r"define: \S+ -> getting the dictionary"):
+            e.wait_for(r"dictionary download ended", 240, since=m)
+            e.wait_for(r"define: \S+ -> (?!getting)", 30, since=m)
+        e.settle(2, 30)
+        line = re.sub(r"\x1b\[[0-9;]*m", "", self.log_since(m, r"define: \S+ -> ")[-1]).rstrip()
+        return re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
+
+    def close_definition(self):
+        m = self.e.mark()
+        line = self.log_since(0, r"define: panel at y ")[-1]
+        x, y = map(int, re.search(r"close at (\d+),(\d+)", line).groups())
+        self.tap((x, y), quiet=2)
+        return m
+
+    def wake(self):
+        """Deep sleep and the wake into the open book (as sc_sleep_cycles)."""
+        m = self.e.mark()
+        self.e.cmd("button boot long")
+        self.e.wait_for(r"QEMU-DEEP-SLEEP", 90, since=m)
+        self.act("reboot", wait=r"reader: opened .* at", timeout=120, quiet=4)
+
+    def sc_dictionary(self):
+        """Hold a word on the page: its definition over the page (inflections found, words not
+        in the dictionary said so), Close and a tap outside; held in the margin: the menu. Then
+        without the dictionary's index cache (built again on the card), and with no dictionary
+        (the panel gets it from the update server)."""
+        try:
+            return self.dictionary()
+        finally:
+            # the scenarios after this one take up the reader where the one before left it
+            # (self.reader()): on the edge book, not the plain one held here
+            edge = self.ids[EDGE]
+            self.e.cmd("button boot")                    # a panel left open (a failure) closes
+            time.sleep(2)
+            if self.open_detail(EDGE) != "on the card":    # run alone (--only): not there yet
+                self.tap(walk.BOTTOM, wait=rf"net: download {edge}: ok", timeout=180)
+                self.e.settle(3)
+            self.tap(walk.OPEN, wait=rf"reader: opened {edge}", timeout=180)
+            self.e.settle(3)
+
+    def dictionary(self):
+        e = self.e
+        title = "Lantern Test Book"
+        item = self.ids[title]
+        self.home()
+        if self.open_detail(title) != "on the card":
+            self.tap(walk.BOTTOM, wait=rf"net: download {item}: ok", timeout=180)
+            e.settle(3)
+        self.tap(walk.OPEN, wait=rf"reader: opened {item} at", timeout=180)
+        e.settle(3)
+        for _ in range(2):
+            self.poke(walk.NEXT, 1.0)                    # a page of plain paragraphs
+        seen, found, missing, shots = [], 0, 0, set()
+        for i, xy in enumerate([(80, 300), (200, 300), (330, 420), (150, 560), (420, 640),
+                                (260, 760), (100, 200), (380, 250)]):
+            got = self.define_at(xy)
+            if not got:                                  # between words (a number, a gap): the menu
+                seen.append(f"{xy}: menu")
+                self.tap(walk.BOTTOM, quiet=2)           # Back to the book (BOOT would close it)
+                continue
+            word, head = got
+            want = DICT_HEADS.get(word.lower(), "not found")
+            self.check(head == want, f"{word} looked up as {head}, not {want}")
+            seen.append(f"{word}->{head}")
+            found += head != "not found"
+            missing += head == "not found"
+            kind = "not-found" if head == "not found" else "definition"
+            if kind not in shots:
+                shots.add(kind)
+                self.shot(kind)
+                more = re.search(r"more at (\d+),(\d+)", self.log_since(0, r"define: panel at y ")[-1])
+                if kind == "definition":
+                    self.check(more, "a long entry has no More")
+                    m = e.mark()
+                    self.tap(tuple(map(int, more.groups())), quiet=2)
+                    self.check(self.log_since(m, r"define: page 2 of \d+"), "More didn't show the next lines")
+                    self.shot("definition-more")
+            if i % 2:
+                self.close_definition()
+            else:
+                self.tap((270, 100) if xy[1] < 480 else (270, 880), quiet=2)   # outside the panel
+            m = e.mark()
+            self.poke(walk.NEXT, 1.0)                    # the reader has the taps again
+            self.check(self.log_since(m, r"reader: page "), "the page didn't turn after the definition closed")
+            self.poke((60, 500), 1.0)                    # and back
+        self.check(found >= 3 and missing, f"wanted both kinds of word: {seen}")
+        # a word whose definition takes more than one panel isn't in this dictionary; the
+        # margin: the menu, as before
+        m = e.mark()
+        self.long_press((3, 500), quiet=2.5)
+        self.check(not self.log_since(m, r"define: "), "the margin opened a definition")
+        self.shot("margin-menu")
+        self.tap(walk.BOTTOM, quiet=2)                   # Back to the book
+        # after a wake without the .rdx: the panel says it is preparing, the index is read
+        # from the .idx and the .rdx written again
+        dict_dir = "/sdcard/abs-reader/dict"
+        self.act(f"rm {dict_dir}/scenario.rdx", frame=False, quiet=1)
+        self.wake()
+        m = e.mark()
+        self.long_press((200, 300), quiet=1)
+        e.wait_for(r"define: \S+ -> preparing the dictionary", 20, since=m)
+        e.wait_for(r"define: \S+ -> (?!preparing)", 60, since=m)
+        e.settle(2, 30)
+        self.check(self.log_since(m, r"dictionary \".*\", \d+ words \(index built\)"),
+                   "the index wasn't built again")
+        self.tap((270, 100), quiet=2)                    # outside the panel (at the bottom)
+        # after a wake with no dictionary on the card, the panel gets the release's from the
+        # update server (update_url's folder: abs-reader.bin.dict and the files it lists)
+        self.act(f"rm {dict_dir}/scenario.ifo", frame=False, quiet=1)
+        self.update_server()
+        for f in os.listdir(self.updates):
+            os.remove(os.path.join(self.updates, f))
+        self.wake()
+        # none published: the panel says how to add one
+        got = self.define_fetch((200, 300))
+        self.check(got and got[1] == "no dictionary", f"with none published: {got}")
+        self.shot("no-dictionary")
+        self.close_definition()
+        # published, one file damaged on the way: refused, nothing half-installed
+        pub = os.path.join(self.work, "dict-published")
+        self.put_dictionary(pub)
+        lines = []
+        for name in sorted(os.listdir(pub)):
+            shutil.copyfile(os.path.join(pub, name), os.path.join(self.updates, name))
+            with open(os.path.join(pub, name), "rb") as f:
+                lines.append((hashlib.sha256(f.read()).hexdigest(), name))
+        manifest = os.path.join(self.updates, "abs-reader.bin.dict")
+        with open(manifest, "w") as f:
+            f.writelines(f"{'0' * 64 if n.endswith('.dict.dz') else h}  {n}\n" for h, n in lines)
+        got = self.define_fetch((200, 300))
+        self.check(got and got[1].startswith("no dictionary (download failed: scenario.dict.dz doesn't match"),
+                   f"damaged download: {got}")
+        self.shot("download-failed")
+        self.close_definition()
+        # published as release.yml does: the definition shows once it is on the card (slowly,
+        # to see the panel while it downloads); files already there aren't fetched again
+        with open(manifest, "w") as f:
+            f.writelines(f"{h}  {n}\n" for h, n in lines)
+        # as after an update: nothing of it on the card but the .syn (kept: not fetched again)
+        for _, n in lines:
+            if not n.endswith(".syn"):
+                self.act(f"rm {dict_dir}/{n}", frame=False, quiet=0.5)
+        self.update_slow, self.update_piece = 1, 512     # the .idx (9 KB) takes some 18 s
+        self.update_ranges.clear()
+        m = e.mark()
+        self.long_press((200, 300), quiet=1)
+        e.wait_for(r"define: \S+ -> getting the dictionary", 30, since=m)
+        e.wait_for(r"dictionary: getting scenario\.idx", 90, since=m)
+        e.settle(1.5, 20)
+        self.shot("downloading")
+        # another job meanwhile (a sync): the download steps aside for it, then goes on from
+        # the bytes it has with a Range request
+        time.sleep(4)
+        m2 = e.mark()
+        e.cmd("sync")
+        e.wait_for(r"dictionary: after the next job", 60, since=m2)
+        e.wait_for(r"sync (all|book) \S*: ", 90, since=m2)  # its job ran (whatever came of it)
+        e.wait_for(r"dictionary: going on after \d+ bytes", 90, since=m2)
+        self.update_slow, self.update_piece = 0, 32768
+        self.check(any(p.endswith("scenario.idx") and b > 0 for p, b in self.update_ranges),
+                   f"the .idx wasn't continued with a Range request: {self.update_ranges}")
+        e.wait_for(r"dictionary download ended \(on the card\)", 240, since=m)
+        e.wait_for(r"define: \S+ -> (?!getting)", 30, since=m)
+        e.settle(2, 30)
+        line = re.sub(r"\x1b\[[0-9;]*m", "", self.log_since(m, r"define: \S+ -> ")[-1]).rstrip()
+        word, head = re.search(r"define: (\S+) -> (.*?)(?: \(\d+ bytes.*)?$", line).groups()
+        # the word is looked up in the dictionary that arrived (found, or not in it)
+        self.check(self.log_since(m, r'dictionary "Scenario Dictionary", 600 words') and
+                   head == DICT_HEADS.get(word.lower(), "not found"),
+                   f"after the download: {word} -> {head}")
+        self.check(self.log_since(m, r"dictionary installed: "), "no install logged")
+        got_files = {re.sub(r"\x1b\[[0-9;]*m", "", g).rstrip().rsplit(" ", 1)[1] for g in self.log_since(m, r"dictionary: getting \S+")}
+        want = {n for _, n in lines if not n.endswith(".syn")}
+        self.check(want <= got_files and not any(n.endswith(".syn") for n in got_files),
+                   f"not every missing file fetched, or the .syn fetched again: {sorted(got_files)}")
+        self.shot("downloaded")
+        self.close_definition()
+        return (f"{found} defined, {missing} not in the dictionary: {', '.join(seen)}; downloaded, "
+                f"then {word} -> {head}")
 
     def sc_offline_then_sync(self):
         """Read offline (server gone), then reconnect: the queued position lands."""
@@ -749,7 +959,7 @@ class Scenarios(walk.Walk):
         e.wait_for(r"QEMU-DEEP-SLEEP", 120, since=m)
         rule.count = 0
         m = e.mark()
-        self.act("reboot", wait=r"(library: items|reader: opened)", timeout=180, quiet=5)
+        self.act("reboot", wait=r"(library: home: synced|reader: opened)", timeout=180, quiet=5)
         if self.log_since(m, r"reader: opened"):
             self.close_reader()
         e.cmd(f"ls /sdcard/abs-reader/books/{item}")
@@ -773,7 +983,7 @@ class Scenarios(walk.Walk):
         fr = next(f for f in reversed(e.frames) if f["tag"] == "sleep")
         self.shot("asleep", fr)
         txt = self.log_since(m, r"Asleep screen: ")
-        self.act("reboot", wait=r"library: items|app: config", timeout=120, quiet=5)
+        self.act("reboot", wait=r"library: home: synced|app: config", timeout=120, quiet=5)
         return txt[-1].split("Asleep screen: ")[1] if txt else "no cover read (no last book)"
 
     def sc_key_revoked(self):
@@ -781,7 +991,11 @@ class Scenarios(walk.Walk):
         refresh, and checks the key again. The key stays in flash, so once the server accepts
         it again a restart signs in with no one typing anything."""
         e = self.e
-        self.home()                                      # the scenario before may leave a book open
+        # The scenario before may leave a book open under the home screen, and Refresh syncs
+        # only with the reader closed (as BOOT closes it on the T5): open it and close it.
+        self.reader()
+        self.close_reader()
+        self.home()
         self.proxy.add(".*", r"/api/", "unauth")
         m0 = self.proxy.mark()
         m = e.mark()
@@ -812,18 +1026,18 @@ class Scenarios(walk.Walk):
         self.shot("empty", fr)
         e.cmd("batt 80")
         time.sleep(1)
-        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        self.act("reboot", wait=r"library: home: synced|reader: opened", timeout=180, quiet=5)
         return "low toast once, slept at 4%"
 
     def sc_sleep_with_download_queued(self):
         """BOOT held in the library with a download running: it stops before Wi-Fi goes."""
         e = self.e
-        item = self.ids["Zz Filler 03"]
+        item = self.ids[LONG]
         self.home()
-        self.open_detail("Zz Filler 03")
+        self.open_detail(LONG)
         rule = self.proxy.add("GET", rf"/api/items/{item}/ebook", "delay", arg=8, count=1)
         self.tap(walk.BOTTOM, quiet=1)
-        self.e.cmd("button boot")  # back to the library, the download still running
+        self.e.cmd("button boot")  # back to the results, the download still running
         time.sleep(2)
         m = e.mark()
         e.cmd("button boot long")
@@ -833,7 +1047,7 @@ class Scenarios(walk.Walk):
         self.check("cancel" in lines.lower(), "no cancel before sleep")
         wifi_off = [i for i, x in enumerate(e.lines[m:]) if re.search(r"wifi.*: off|eth.*off", x)]
         m2 = e.mark()
-        self.act("reboot", wait=r"(library: items|reader: opened)", timeout=180, quiet=5)
+        self.act("reboot", wait=r"(library: home: synced|reader: opened)", timeout=180, quiet=5)
         e.cmd(f"ls /sdcard/abs-reader/books/{item}")
         time.sleep(2)
         listing = " ".join(e.lines[m2:])
@@ -882,7 +1096,7 @@ class Scenarios(walk.Walk):
         cfg = "/sdcard/abs-reader/config.json"
         self.act(f"mv {cfg} {cfg}.tmp", frame=False, quiet=1)
         m = e.mark()
-        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        self.act("reboot", wait=r"library: home: synced|reader: opened", timeout=180, quiet=5)
         self.check(self.log_since(m, r"using config.json.tmp"), "config.json.tmp not used")
         e.cmd("ls /sdcard/abs-reader")
         time.sleep(2)
@@ -906,7 +1120,7 @@ class Scenarios(walk.Walk):
         self.shot("downloaded")
         n = self.log_since(m, r"book\(s\) on the card")[-1]
         self.act(f"mv {cfg}.bak {cfg}", frame=False, quiet=1)
-        self.act(f"apikey {self.server_url} {self.api_key}", wait=r"library: items|reader: opened",
+        self.act(f"apikey {self.server_url} {self.api_key}", wait=r"library: home: synced|reader: opened",
                  timeout=180, quiet=5)
         return n.split("library: ")[-1]
 
@@ -922,7 +1136,7 @@ class Scenarios(walk.Walk):
         fr = next(f for f in reversed(e.frames) if f["tag"] == "sleep")
         self.shot("board", fr)
         self.check(self.log_since(m, r"can't start: Board chips"), "no start-up error")
-        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        self.act("reboot", wait=r"library: home: synced|reader: opened", timeout=180, quiet=5)
         # a crash on every start-up: stopped after three, asleep instead of looping
         self.act("bootfault crash", frame=False, quiet=1)
         m = e.mark()
@@ -932,7 +1146,7 @@ class Scenarios(walk.Walk):
         self.check(crashes == 3, f"{crashes} crashes before it stopped")
         self.check(self.log_since(m, r"can't start: It stopped 3 times"), "no crash-loop stop")
         self.act("bootfault off", frame=False, quiet=1)
-        self.act("reboot", wait=r"library: items|reader: opened", timeout=180, quiet=5)
+        self.act("reboot", wait=r"library: home: synced|reader: opened", timeout=180, quiet=5)
         return "error screen for the board; crash loop stopped after 3"
 
     def update_server(self):
@@ -961,17 +1175,39 @@ class Scenarios(walk.Walk):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                # "Range: bytes=N-", as GitHub's release files take it (a dictionary download
+                # going on where it stopped): 206 with the rest, 416 past the end
+                rng = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", ""))
+                path = self.translate_path(self.path)
+                if rng and os.path.isfile(path):
+                    start, size = int(rng.group(1)), os.path.getsize(path)
+                    srv.update_ranges.append((self.path, start))
+                    if start >= size:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{size - 1}/{size}")
+                    self.send_header("Content-Length", str(size - start))
+                    self.end_headers()
+                    with open(path, "rb") as f:
+                        f.seek(start)
+                        self.copyfile(f, self.wfile)
+                    return
                 super().do_GET()
 
             def copyfile(self, src, dst):
-                # self.update_slow: seconds between 32 KB pieces (time to press Stop)
+                # self.update_slow: seconds before each self.update_piece bytes (time to press
+                # Stop, or to see a small file's download on the screen)
                 while True:
-                    buf = src.read(32768)
+                    if srv.update_slow:
+                        time.sleep(srv.update_slow)
+                    buf = src.read(srv.update_piece)
                     if not buf:
                         break
                     dst.write(buf)
-                    if srv.update_slow:
-                        time.sleep(srv.update_slow)
 
         handler = functools.partial(Quiet, directory=self.updates)
         self.update_srv = ThreadingHTTPServer(("0.0.0.0", UPDATE_PORT), handler)
@@ -1080,7 +1316,7 @@ class Scenarios(walk.Walk):
         e.wait_for(r"restarting into 0\.9\.2-test", 400, since=m)
         e.wait_for(r"App version:\s+0\.9\.2-test", 180, since=m)
         e.wait_for(r"Loaded app from partition at offset 0x520000", 10, since=m)
-        e.wait_for(r"library: items|reader: opened", 180, since=m)
+        e.wait_for(r"library: home: synced|reader: opened", 180, since=m)
         e.settle(3, 60)
         self.act("screen status", quiet=2)
         self.shot("updated")
@@ -1091,8 +1327,7 @@ class Scenarios(walk.Walk):
     def run(self, only=None):
         names = [
             "down_at_boot",
-            "paging",
-            "sort_spam",
+            "reading",
             "search",
             "card_sort",
             "server_errors",
@@ -1102,6 +1337,7 @@ class Scenarios(walk.Walk):
             "leave_during_download",
             "reader_edges",
             "text_extremes",
+            "dictionary",
             "offline_then_sync",
             "server_conflicts",
             "heap",

@@ -10,7 +10,8 @@ add_library(rd_ui_host STATIC
     ${FW}/ui/ui_sleep.c
 )
 target_include_directories(rd_ui_host PUBLIC ${FW}/board ${FW}/fonts ${FW}/ui)
-target_link_libraries(rd_ui_host PUBLIC rd_cover_core rd_epdiy_host)
+# rd_book_core for rd_font_write (main/fonts/rd_font_cache.c), which gfx draws text with.
+target_link_libraries(rd_ui_host PUBLIC rd_cover_core rd_book_core rd_epdiy_host)
 set_source_files_properties(${FW}/fonts/ui_fonts.c PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all;-O1;-Wno-bidi-chars")
 
 add_executable(test_cover test_cover.c)
@@ -25,3 +26,9 @@ find_package(ZLIB REQUIRED)
 add_executable(test_png test_png.c)
 target_link_libraries(test_png PRIVATE rd_cover_core PNG::PNG ZLIB::ZLIB)
 add_test(NAME cover_png COMMAND test_png)
+
+# The built-in JPEG decoder (main/cover/rd_jpeg.c) on flat-block files written by the test
+# itself, so it needs no libjpeg: unusual sampling factors, restart intervals, extreme terms.
+add_executable(test_jpeg_builtin test_jpeg_builtin.c)
+target_link_libraries(test_jpeg_builtin PRIVATE rd_cover_core)
+add_test(NAME cover_jpeg_builtin COMMAND test_jpeg_builtin)

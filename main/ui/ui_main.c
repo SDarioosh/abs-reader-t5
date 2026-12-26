@@ -24,6 +24,7 @@
 #include "ui_layout.h"
 #include "ui_screens.h"
 #include "ui_sleep.h"
+#include "ui_tick.h"
 #include "ui_widgets.h"
 
 static const char *TAG = "ui";
@@ -66,6 +67,7 @@ static EpdRect s_ref_area;
 static char s_toast[120];
 static int64_t s_toast_until;
 static esp_timer_handle_t s_tick;
+static int s_tick_ms; /* the tick timer's period now; 0 before it runs */
 /* Held while the UI task handles an event and draws: DFS would otherwise leave the CPU at
  * 40 MHz for the page's layout and glyph decompression (six times slower than 240), and a
  * page turn waited on that before the panel update even started (which holds its own lock).
@@ -265,6 +267,13 @@ static void draw_all(void)
     draw_toast();
 }
 
+static int s_draw_ms; /* the last draw_all(), for the console's `power` */
+
+int ui_last_draw_ms(void)
+{
+    return s_draw_ms;
+}
+
 static void refresh(void)
 {
     const refresh_t r = s_ref;
@@ -272,7 +281,9 @@ static void refresh(void)
     if (r == REF_NONE) {
         return;
     }
+    const int64_t t0 = esp_timer_get_time();
     draw_all();
+    s_draw_ms = (int)((esp_timer_get_time() - t0 + 500) / 1000);
     switch (r) {
     case REF_CLEAN: rd_epd_update(RD_EPD_CLEAN); break;
     case REF_PAGE: rd_epd_update_page(rd_app()->prefs.fast_turns); break;
@@ -737,6 +748,26 @@ static void tick_cb(void *arg)
     rd_app_post(&ev);
 }
 
+static int tick_wanted_ms(void)
+{
+    const ui_screen_t *t = ui_top();
+    return ui_tick_period_for(s_toast[0] != '\0', t && t->on_tick && t != &ui_reader_screen);
+}
+
+/* After every event: the tick at the rate the screen on top needs (ui_tick.h). */
+static void tick_retune(void)
+{
+    const int ms = tick_wanted_ms();
+    if (s_tick && s_tick_ms && ms != s_tick_ms && esp_timer_restart(s_tick, (uint64_t)ms * 1000) == ESP_OK) {
+        s_tick_ms = ms;
+    }
+}
+
+int ui_tick_period_ms(void)
+{
+    return s_tick_ms;
+}
+
 static void ui_task(void *arg)
 {
     const bool resume = (bool)(intptr_t)arg;
@@ -799,6 +830,7 @@ static void ui_task(void *arg)
         }
         refresh();
         keep_update_if_started(false);
+        tick_retune();
     }
 }
 
@@ -809,8 +841,8 @@ void ui_start(void)
     }
     rd_epd_set_clean_every(rd_app()->prefs.clean_every);
     const esp_timer_create_args_t t = {.callback = tick_cb, .name = "ui_tick"};
-    if (esp_timer_create(&t, &s_tick) == ESP_OK) {
-        esp_timer_start_periodic(s_tick, 1000 * 1000);
+    if (esp_timer_create(&t, &s_tick) == ESP_OK && esp_timer_start_periodic(s_tick, UI_TICK_MS * 1000) == ESP_OK) {
+        s_tick_ms = UI_TICK_MS; /* the UI task slows it once the first screen is up (tick_retune) */
     }
     const bool resume = t5_board_wake_reason() == T5_WAKE_BUTTON && rd_settings_get_int("resume", 0);
     if (xTaskCreatePinnedToCore(ui_task, "ui", TASK_STACK, (void *)(intptr_t)resume, 4, NULL, 0) != pdPASS) {

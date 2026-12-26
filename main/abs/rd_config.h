@@ -8,7 +8,7 @@
  *                                                          is set over the USB console, kept in NVS only)
  *   "headers": {"CF-Access-Client-Id": "..."},             optional, max 4
  *   "timezone": "EST5EDT,M3.2.0,M11.1.0",                  optional POSIX TZ for the clock
- *   "library": "Books",                                    optional default library name
+ *   "library": "Books",                                    optional; no longer used (Search looks in every book library)
  *   "console": false,                                      optional: true starts the USB console
  *   "update_url": "https://host/abs-reader.bin"            optional: where Status > Update looks
  * }

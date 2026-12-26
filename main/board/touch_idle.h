@@ -6,7 +6,9 @@
  * a safety net: a status poll every TOUCH_IDLE_POLL_MS even when INT stays quiet. Once INT
  * has started TOUCH_INT_TRUST_AFTER touches and no poll has found a touch INT missed, the net
  * slows to TOUCH_IDLE_TRUSTED_MS. One touch found by a poll first puts it back to
- * TOUCH_IDLE_POLL_MS for good (until reset). With the INT line stuck at its active level
+ * TOUCH_IDLE_POLL_MS for good (until the board loses power: rd_touch.c keeps the counts in RTC
+ * memory, so INT stays trusted across deep sleep instead of earning it again after every wake).
+ * With INT trusted, a tap it ever missed would wait at most TOUCH_IDLE_TRUSTED_MS, once. With the INT line stuck at its active level
  * (level mode or wrong polarity) the task can't arm it and polls every TOUCH_UNARMED_POLL_MS:
  * slower than the 25 ms of a touch in progress, fast enough to catch a quick tap. */
 #pragma once
@@ -19,7 +21,7 @@ extern "C" {
 #endif
 
 #define TOUCH_IDLE_POLL_MS 250
-#define TOUCH_IDLE_TRUSTED_MS 1000
+#define TOUCH_IDLE_TRUSTED_MS 3000
 #define TOUCH_UNARMED_POLL_MS 50
 #define TOUCH_INT_TRUST_AFTER 3
 /* A finger reported down with no new sample for this long counts as lifted: a lost

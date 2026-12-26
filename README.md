@@ -1,13 +1,13 @@
 # abs-reader-t5
 
 An e-reader for the **LilyGO T5 E-Paper Pro** that reads the ebooks of an
-[Audiobookshelf](https://www.audiobookshelf.org/) server. It lists a library's ebooks,
-downloads EPUBs to the microSD card, shows them with adjustable text formatting, and keeps
+[Audiobookshelf](https://www.audiobookshelf.org/) server. It shows the ebooks you are reading,
+finds any other with a search, downloads EPUBs to the microSD card, shows them with adjustable text formatting, and keeps
 the reading position in sync with the server both ways, so the ABS web reader, the ABS apps
 and this device pick up where the others left off. Reading works offline; positions are
 pushed when Wi-Fi is there.
 
-**Status: runs on the T5** (release v0.3.0): books download, convert, open and sync on the
+**Status: runs on the T5** (release v0.4.0): books download, convert, open and sync on the
 real reader. Not done yet: battery life per charge hasn't been measured
 ([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)). What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -32,7 +32,8 @@ Once someone has set the reader up (below), this is all there is to it:
   minutes and shows the cover of your book with how far you are.
 - **Charge:** plug in the USB cable **without** holding BOOT. (Holding BOOT while plugging in
   makes the reader look dead; unplug and plug in again.)
-- **A new book:** in the library, tap a book, then **Download**, then **Open**.
+- **A new book:** tap **Search**, type a word from the title, tap the book, then **Download**,
+  then **Open**.
 - **Giving it away:** Settings > About this reader > **Reset this reader**.
 
 ## Hardware
@@ -59,18 +60,17 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
   ],
   "server": "https://<your-audiobookshelf-server>",
   "headers": {"<Header-Name>": "<value>"},
-  "timezone": "EST5EDT,M3.2.0,M11.1.0",
-  "library": "<library name>"
+  "timezone": "EST5EDT,M3.2.0,M11.1.0"
 }
 ```
 
 | key | |
 |---|---|
-| `wifi` | optional, 1 to 4 networks, tried in this order. You can leave it out and add networks on the reader itself: [Wi-Fi](#wi-fi) below. |
+| `wifi` | optional, 1 to 4 networks; the reader joins the strongest one in range. You can leave it out and add networks on the reader itself: [Wi-Fi](#wi-fi) below. |
 | `server` | the ABS address as you open it in a browser (a sub-path like `https://host/audiobookshelf` works) |
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
-| `library` | optional name of the library to open first (else the first book library). If it is gone, the reader says which library it shows instead. |
+| `library` | no longer used: Search looks in every book library. Older cards that have it still work. |
 | `update_url` | optional https address of a firmware image (`build/abs_reader_t5.bin`) for **Settings > Update the reader**, in place of the latest GitHub release. See [Updates](#updates). |
 | `console` | optional, default `false`: `true` starts the USB serial console (`abs>`), whose commands can drive the whole reader and read the card. Turn it on for testing; leave it off on a reader you give away. The emulator always has it. |
 
@@ -133,7 +133,7 @@ The card holds everything else under `/abs-reader/`:
 - `books/<item id>/`: the EPUB, `meta.json`, the converted `cache/`, `progress.json` (the
   local position and sync state) and `sleep.rdc` (the book's cover, ready for the sleep
   screen).
-- `covers/`: the cover thumbnails of the library list (`<item id>-t.rdc`) and the larger
+- `covers/`: the cover thumbnails of the lists (`<item id>-t.rdc`) and the larger
   cover of the book screen (`<item id>-d.rdc`). Safe to delete; they are fetched again.
 
 ## Build
@@ -220,17 +220,23 @@ slots. Settings, the session and the card are kept.
 
 ## Using it
 
-**Library.** Two tabs: *All books* (the server's ebooks, needs Wi-Fi) and *On this reader*
-(what is on the card, works offline). Swipe up/down or use the arrows to page, swipe left/right to
-switch tabs; after a book is closed the list comes back on the tab it was opened from. Each book shows its cover, title, author and format; covers are fetched in the
-background while a page is shown and cached on the card (a plain frame stands in until one
-arrives, or when the book has none); books on the card are marked
-"On card" with their progress; non-EPUB books say "PDF: not supported" (or their format).
-*Sort* cycles title, author, date added on *All books*; on *On this reader* it cycles
-*Recent* (the book read last first, from the positions on the card, so it works offline; the
-first choice), title, author and newest download, and is remembered. Tap the library name at
-the top to pick another library. *Refresh* reloads the list and syncs the positions of all
-downloaded books.
+**Home.** Two tabs: *Reading* (the books you are in the middle of) and *On this reader*
+(everything on the card, works offline). The whole server library is not listed: *Search*
+finds any other book. Swipe up/down or use the arrows to page, swipe left/right to switch
+tabs; after a book is closed the home screen comes back on the tab it was opened from. Each
+book shows its cover, title and author; covers are fetched in the background while a page is
+shown and cached on the card (a plain frame stands in until one arrives, or when the book has
+none).
+
+*Reading* lists the books on the card that have a saved position and aren't finished, and the
+ebooks you started on another device (up to ten, from any library, after each sync), the last
+read first. A book on the card opens at your place; one that isn't here yet opens its page,
+with *Download*. A downloaded book you haven't started is under *On this reader*. *Refresh*
+syncs the positions of all downloaded books and looks for books started elsewhere.
+
+On *On this reader*, *Sort* cycles *Recent* (the book read last first, from the positions on
+the card, so it works offline; the first choice), title, author and newest download, and is
+remembered.
 
 **Continue reading.** When a book on the card has a saved position (and isn't finished), the
 first page of both tabs starts with a panel for it: the cover, title, author, chapter, "47%
@@ -238,18 +244,16 @@ read", the time left in the book at your own reading speed, and a progress bar. 
 the book at your place. It is the book you read last (the one a wake opens), here or, after a
 sync, on another device; a book hidden from "Continue" on the server isn't offered.
 
-Ebooks you started on another device and haven't downloaded here show at the top of *All books*
-too, the last read first (up to three, from any library), after each sync. If no book on the
-card is in progress, the first of them is the panel. Tap one for its page and *Download*; it
-then opens at the place you reached.
+If no book on the card is in progress, the book you read last elsewhere is the panel. Tap it for
+its page and *Download*; it then opens at the place you reached.
 
 **Grid of covers.** On *On this reader*, the square button left of *Sort* shows the books as
 a grid of covers, three by three, with the title and how much is read under each (tap a cover
 for its page); the same button goes back to the list. The choice is remembered.
 
-**Search.** *Search* at the top of *All books* (when online) opens the keyboard: type a word
-from the title and *Done*. The library's ebooks that match are listed like the
-library, with covers and "On card" marks; tap one for its page, *Back* returns to the results,
+**Search.** *Search* at the top of the home screen (when online) opens the keyboard: type a word
+from the title and *Done*. The ebooks that match, from every book library on the server, are
+listed with covers and "On card" marks; tap one for its page, *Back* returns to the results,
 *New search* types another. Up to 25 matches are listed; type more of the title to narrow
 it. Offline, or when the server doesn't answer, it says so in plain words, with *Retry*.
 
@@ -264,9 +268,10 @@ book", a one-time conversion), *Open*, *Delete from card*, *Mark finished* / *Ma
 | tap the right two thirds | next page |
 | tap the left third | previous page |
 | tap the bottom edge (the footer strip, 48 px) | the next footer choice; while it says "‹ Back to 34%", back there |
-| tap the top strip or the centre, long press, swipe down | menu |
+| long press on a word | its definition (see [Dictionary](#dictionary)) |
+| tap the top strip or the centre, long press off the text, swipe down | menu |
 | swipe left / right | next / previous page |
-| BOOT short | back to the library (position saved and pushed) |
+| BOOT short | back to the home screen (position saved and pushed) |
 | BOOT held 1 s | deep sleep (the screen shows the book's cover) |
 | side button short | next page (*Side button: Light*: front light on / off) |
 | side button held 1 s | previous page (*Side button: Light*: clean refresh) |
@@ -301,7 +306,7 @@ my place*, *Mark as finished*, *Screen and sleep* (how often the screen does a c
 fast black-and-white page turns, the sleep timeout, and what the side button does on a page:
 *Turn pages* or *Light*), *Clear ghosting* (one clean refresh of the page), and after a jump
 *Back to where I was*. *Back* (or BOOT) in the menu closes
-the book and goes to the library; *Back to the book* (or a swipe up) returns to the page.
+the book and goes to the home screen; *Back to the book* (or a swipe up) returns to the page.
 Changing the text settings re-paginates when you leave the page and keeps the first word of
 the page on screen.
 
@@ -327,10 +332,10 @@ the same page.
 whatever it showed last and nothing responds, so the reader looks dead. Unplug the cable and
 plug it in again without touching BOOT and it starts normally.
 
-**Settings** (button at the bottom of the library): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
+**Settings** (button at the bottom of the home screen): *Light*, *Wi-Fi*, *Sync my books now*, *Turn
 the screen around*, *Clear ghosting*, *Update the reader*, *About this reader* (Wi-Fi, server,
 account, battery, card, version, last sync, how it last started and the last problem, and
-*Reset this reader*). Every screen above the library has a **Back** button at the top left.
+*Reset this reader*). Every screen above the home screen has a **Back** button at the top left.
 
 **Crash notes and the log.** The reader keeps a small log on the card,
 `/abs-reader/log.txt` (at most 128 KB, then it moves to `log.old.txt` and starts again):
@@ -363,15 +368,16 @@ computer, for example after moving house or on a trip:
    *Couldn't join* with the reason and **Save anyway** (a network that is simply out of reach
    right now) or **Try again**.
 
-The reader keeps up to 4 such networks and tries the newest first, then the ones in
-`config.json`. Tap a network in the list to **forget** it. Networks from `config.json` show
+The reader keeps up to 4 such networks. Each time it needs Wi-Fi it listens first and joins
+the strongest of its networks (these and the ones in `config.json`) that it hears; when two
+are equally strong, the newest added here goes first. Tap a network in the list to **forget** it. Networks from `config.json` show
 with a "config.json" tag and are changed in the file, which the reader never rewrites for
 this. The passwords of networks added on the reader are kept in its flash (like the sign-in),
 not on the card.
 
 Away from every saved network, the reader stops looking for a while (5 minutes, then longer,
 up to an hour) before its own background syncs try again; reading is not affected, positions
-are kept and sent later, and anything you ask for (the library, *Sync now*) always tries.
+are kept and sent later, and anything you ask for (*Refresh*, *Sync now*) always tries.
 
 **Light** (Settings, or the reader's menu): brightness by tapping a bar, Dimmer/Brighter or
 quick levels, and how long the light stays on after the last touch (1, 3, 10 minutes or
@@ -392,13 +398,60 @@ close/sleep) and marked as not yet sent. The position is pushed to ABS when you 
 book, every 5 minutes while reading if it changed, with *Sync now*, and before deep sleep.
 Opening a book asks the server for its position (Wi-Fi gets 5 seconds; reading starts at
 once either way); if another device is further on, the reader asks "Jump to ... from another
-device?" (*Jump* or *Stay*; Stay makes this page the newest). Refreshing the library syncs
+device?" (*Jump* or *Stay*; Stay makes this page the newest). *Refresh* on the home screen syncs
 every downloaded book. Positions are exchanged as EPUB CFIs in ABS's own format, so the ABS
 web reader opens at the same place. The device's clock is corrected from the server's
 `Date` header so "newer" means the same thing on both sides. *Mark unread* deletes the
 server's record, so the book is unread everywhere.
 
 Wi-Fi is only on while something needs the server and goes off 15 s later.
+
+## Dictionary
+
+Hold a word on the page for a moment (about 0.7 s) to see its definition. The word gets a
+frame and the definition shows in a panel in the other half of the screen, so the word stays
+in sight; *More* pages through a long entry (or swipe left / right), and *Close*, a tap
+outside the panel or BOOT goes back to the page. "boats", "counted", "wrote" and "John's" are
+looked up as "boat", "count", "write" and "John"; a hyphenated word ("well-known") is tried
+whole first, then the part under your finger. Holding the page away from the text (a
+margin, a picture) still opens the menu.
+
+The dictionary is a file set on the memory card, so lookups work offline. The reader's
+default is **Open English WordNet 2024** (about 152,000 English words, 10 MB on the card,
+free under CC BY 4.0; its name shows in the definition panel, as the licence asks), and the
+reader **puts it on the card by itself**: every release publishes it next to the firmware
+(`abs_reader_t5.bin.dict` lists the files and their SHA-256), and while the card has no
+dictionary the reader downloads it after a sync with Wi-Fi up, so after an update or a fresh
+flash it is there without a step of yours. Holding a word before then starts the download
+and shows the definition once it has arrived (a minute or two). Each file is checked against
+its SHA-256 before it is kept; it steps aside whenever the reader needs the
+network for something else (opening or downloading a book, a sync) and goes on afterwards
+from the byte where it stopped, and after a failed try the reader tries again 12 hours later
+(or when you hold a word). It comes
+from the same place as updates (`update_url` in config.json, by default the latest GitHub
+release), and no ABS account is needed for it.
+
+To use another dictionary, put a
+[StarDict](https://github.com/huzheng001/stardict-3/blob/master/dict/doc/StarDictFileFormat)
+one (its `.ifo`, `.idx`, `.dict.dz` or `.dict`, and `.syn` if it has one) in the folder
+`abs-reader/dict` on the card instead; the first `.ifo` by name is used, and a card that has
+one is never downloaded to. To make Open English WordNet on a computer with Python 3 (it is
+downloaded from the WordNet project's GitHub release and checked against its SHA-256):
+
+```sh
+python3 tools/make_dict.py dict
+# then copy everything in dict/ to abs-reader/dict on the card
+```
+
+To make it from a WordNet database ("WNDB") zip you already have, give the zip first:
+`python3 tools/make_dict.py english-wordnet-2024.zip dict`.
+
+`make_dict.py` also takes Princeton WordNet 3.0's `dict` folder. It writes `wordnet.ifo`,
+`.idx`, `.dict.dz`, `.syn` (forms like "geese" and "ran" pointing to "goose" and "run"), a
+`.rdx` index for the reader, and the dictionary's licence. Other StarDict dictionaries work
+too (plain text, HTML or "XDXF"-style markup is shown as text); unzip a `.idx.gz` first. A
+dictionary without a `.rdx` is indexed the first time a word is held, which takes a few
+seconds once ("Preparing the dictionary…"); the `.rdx` is then saved next to it.
 
 ## Formats
 
@@ -428,3 +481,4 @@ The API key is never printed or logged.
 
 Bundled components: epdiy is LGPL-3.0, cJSON and miniz are MIT. The fonts are
 Fira Sans and Literata under the SIL Open Font License (`main/fonts/OFL-*.txt`).
+No dictionary is bundled: the one on the card keeps its own licence (`make_dict.py` copies it next to the files).

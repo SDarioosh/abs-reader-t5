@@ -9,6 +9,7 @@
 #include "check.h"
 #include "rd_wifi_backoff.h"
 #include "touch_idle.h"
+#include "ui_tick.h"
 
 static void buttons_poll_until_int_proves_itself(void)
 {
@@ -104,6 +105,21 @@ static void touch_safety_net(void)
     CHECK_EQ_STR(touch_trig_name(0x02), "low level");
 }
 
+static void ui_tick_rate(void)
+{
+    /* the reader or the library with nothing counting seconds: the slow tick */
+    CHECK_EQ_INT(ui_tick_period_for(false, false), UI_TICK_SLOW_MS);
+    /* a toast has to go away on time; Status and setup count seconds */
+    CHECK_EQ_INT(ui_tick_period_for(true, false), UI_TICK_MS);
+    CHECK_EQ_INT(ui_tick_period_for(false, true), UI_TICK_MS);
+    /* slow enough to matter, fast enough that the 10 s position save and the one-minute
+     * battery check still run on time */
+    CHECK(UI_TICK_SLOW_MS > UI_TICK_MS);
+    CHECK(UI_TICK_SLOW_MS <= 10000);
+    /* a tap INT ever missed waits at most this long, once (touch_idle.h) */
+    CHECK(TOUCH_IDLE_TRUSTED_MS <= 3000);
+}
+
 static void battery_shown_level(void)
 {
     batt_filter_t f = BATT_FILTER_INIT;
@@ -179,6 +195,7 @@ int main(void)
     buttons_storm_means_polling();
     buttons_line_held_low();
     touch_safety_net();
+    ui_tick_rate();
     battery_shown_level();
     wifi_backoff();
     CHECK_DONE();

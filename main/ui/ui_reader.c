@@ -62,7 +62,6 @@ static struct {
     int nspine;
     int spine, page;
     rd_chapter_pages_t pages;
-    char chapter[160];
     bool at_end_asked;
     int64_t opened_ms, pushed_ms;
     int turns;          /* since open */
@@ -90,18 +89,29 @@ static int64_t mono_ms(void)
 static void relayout_here(void);
 static void back_to_reader(void);
 
-static void chapter_title(int spine)
+/* The contents entry pos is in: the last one starting at or before it (by chapter and block,
+ * so a section inside a chapter file is named from its own heading on, as on the Continue
+ * reading panel); -1 before the first entry or with no contents. */
+static int toc_entry_of(const rd_pos_t *pos)
 {
     const rd_toc_entry_t *toc = NULL;
     const int n = rd_book_toc(R.book, &toc);
-    R.chapter[0] = '\0';
+    int here = -1;
     for (int i = 0; i < n; i++) {
-        if (toc[i].spine_index <= spine) {
-            snprintf(R.chapter, sizeof(R.chapter), "%s", toc[i].title);
-        } else if (toc[i].spine_index > spine) {
-            break;
+        if (toc[i].spine_index > pos->spine || (toc[i].spine_index == pos->spine && toc[i].block > pos->block)) {
+            break; /* the contents are in reading order */
         }
+        here = i;
     }
+    return here;
+}
+
+static const char *chapter_of(const rd_pos_t *pos)
+{
+    const rd_toc_entry_t *toc = NULL;
+    rd_book_toc(R.book, &toc);
+    const int i = toc_entry_of(pos);
+    return i >= 0 ? toc[i].title : "";
 }
 
 /* A chapter that book.idx says has text didn't load (a damaged or missing chapter file):
@@ -148,7 +158,6 @@ static bool load_chapter(int spine)
     rd_layout_pages_free(&R.pages);
     R.pages = pages;
     R.spine = spine;
-    chapter_title(spine);
     return true;
 }
 
@@ -279,8 +288,12 @@ static void save_pace(void)
     }
 }
 
+static void close_book_internals(void);
+
 static void finish_open(void)
 {
+    /* an earlier try that found no text to show left its book open (Retry, a repair) */
+    close_book_internals();
     R.book = rd_book_open(R.cache);
     if (!R.book) {
         snprintf(R.err, sizeof(R.err), "This book's prepared pages can't be read. Delete it from the "
@@ -516,7 +529,7 @@ static void draw_page(void)
     const uint32_t at = rd_layout_text_offset(R.book, &pos), size = rd_book_spine_size(R.book, R.spine);
     const uint64_t book_left = (uint64_t)((double)R.text_total * (1.0 - progress));
     const rd_footer_in_t in = {
-        .chapter = R.chapter,
+        .chapter = chapter_of(&pos),
         .page = R.page,
         .npages = R.pages.npages,
         .progress = progress,
@@ -676,6 +689,21 @@ static void open_menu(void)
     ui_reader_menu_open();
 }
 
+/* The word under (x, y) on the page on screen, defined; false when there's no word there. */
+static bool define_word_at(int x, int y)
+{
+    if (!R.pages.starts || R.page < 0 || R.page >= R.pages.npages) {
+        return false;
+    }
+    rd_word_hit_t hit;
+    if (rd_layout_word_at(R.book, &R.pages, R.spine, R.page, &rd_app()->layout, &GEOM, x, y, &hit) != 1) {
+        return false;
+    }
+    R.shown_ms = 0; /* time over a definition isn't reading time for the pace */
+    ui_define_open(&hit);
+    return true;
+}
+
 static bool rd_gesture(gesture_kind_t k, int x, int y)
 {
     if (!R.ready) {
@@ -694,6 +722,12 @@ static bool rd_gesture(gesture_kind_t k, int x, int y)
         }
         return true;
     case GESTURE_LONG:
+        /* a held word: its definition (ui_define.c); held elsewhere: the menu, as before */
+        if (y < H - FOOTER_TAP && define_word_at(x, y)) {
+            return true;
+        }
+        open_menu();
+        return true;
     case GESTURE_SWIPE_DOWN:
         open_menu();
         return true;
@@ -734,7 +768,7 @@ static void rd_tick(void)
         return;
     }
     rd_app_book_save(false);
-    if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy()) {
+    if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy_but_dict()) {
         push_now();
     }
 }
@@ -776,10 +810,9 @@ static void offer_jump(const rd_progress_t *remote)
     tmp.locator[0] = '\0';
     const rd_pos_t pos = pos_of_record(&tmp);
     char where[200] = "";
-    const rd_toc_entry_t *toc = NULL;
-    const int n = rd_book_toc(R.book, &toc);
-    for (int i = 0; i < n && toc[i].spine_index <= pos.spine; i++) {
-        snprintf(where, sizeof(where), "%s, ", toc[i].title);
+    const char *chapter = chapter_of(&pos);
+    if (chapter[0]) {
+        snprintf(where, sizeof(where), "%s, ", chapter);
     }
     char text[320];
     if (remote->is_finished) {
@@ -932,9 +965,13 @@ int ui_reader_toc(const rd_toc_entry_t **out)
     return rd_book_toc(R.book, out);
 }
 
-int ui_reader_spine(void)
+int ui_reader_toc_here(void)
 {
-    return R.ready ? R.spine : -1;
+    if (!R.ready) {
+        return -1;
+    }
+    const rd_pos_t pos = cur_pos();
+    return toc_entry_of(&pos);
 }
 
 static void relayout_here(void)

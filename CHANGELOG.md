@@ -6,6 +6,47 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- Wi-Fi joins the saved network that is in range. The reader used to try its saved networks
+  in order, and when the first one was out of reach or too faint it spent most of the wait on
+  it and then could not start the next one, so a dictionary download (or a sync) failed while
+  another saved network was right there. It now looks first and joins the strongest saved
+  network it hears.
+- When the link drops in the middle of a download, the reader joins again by itself, and the
+  book or the dictionary goes on from where it stopped. A dictionary download that failed for
+  want of Wi-Fi is tried again at the next sync instead of 12 hours later, and going to sleep
+  no longer starts it over on waking.
+- Fixes around Wi-Fi: a network you forget or replace is left at once, a new list of networks
+  is tried at once instead of after the wait for earlier failures, testing a network in
+  Settings > Wi-Fi works while the reader is joined to another, and the radio goes off after a
+  failed test. The power-saving mode no longer slows downloads. Error messages say more
+  ("signal too weak", "the router gave the reader no address", "its security isn't supported").
+- config.json: a network whose password differs from the one saved on the reader is tried
+  too (the router's new password may be in either), and `"wifi": null` counts as no networks
+  instead of making the whole file invalid. Forgetting a network that config.json also names
+  now says that the reader still joins it from the file.
+
+## 0.4.0 (2026-12-25)
+
+- The home screen no longer loads the whole library. Its first tab, **Reading**, lists the
+  books you are in the middle of, here and on other devices (up to ten), the last read first.
+  **Search** finds any other book, and now looks in every book library on the server. The
+  library list could hold up to 2,000 books in memory (about 400 bytes each); the Reading list
+  needs about 8 KB. Sorting the server's list and picking a library are gone with it; Sort
+  still works on **On this reader**.
+- Hold a word while reading to see its definition, offline, from a dictionary on the memory
+  card (`abs-reader/dict`, see the README's **Dictionary**). Forms like "boats", "ran" and
+  "John's" find "boat", "run" and "John". The dictionary, Open English WordNet 2024,
+  comes with each release, and the reader puts it on the card by itself over Wi-Fi (10 MB,
+  checked before it is kept) when the card has none. Holding the page away from the text still opens
+  the menu.
+- Pages and menus draw faster and with less work for the processor: each letter's shape is
+  unpacked once and kept, instead of being unpacked again for every letter of every page. What
+  is drawn is pixel for pixel the same.
+- The reader wakes less often while a page sits on screen. The UI's tick, which used to
+  wake the chip every second, runs every 5 s on the reader and the library (Status, setup
+  and a message on screen keep the 1 s tick). Once the touch interrupt has proved itself,
+  its safety-net check runs every 3 s instead of every second, and that trust now lasts
+  through sleep instead of being earned again (with 250 ms checks) after every wake.
 - Less battery used while asleep, again. Two lines to the memory card were left floating in
   sleep (the card stays powered), and one e-paper control line stayed high into the switched-off
   panel. Both are now held low, and the GPS serial line no longer pulls up into the GPS's

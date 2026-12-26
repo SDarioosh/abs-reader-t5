@@ -95,7 +95,9 @@ bool rd_merge_apply(rd_progress_t *local, const abs_progress_t *remote, rd_merge
         local->progress = clamp01(remote->has_ebook_progress ? remote->ebook_progress : remote->is_finished ? 1.0 : 0.0);
         local->is_finished = remote->is_finished;
         local->hidden = remote->hide_from_continue;
-        local->local_updated_at = local_at;
+        /* The position is now the one read on the other device, at that time: it is when the
+         * book was last read (rd_progress_last_read, the library's Reading order). */
+        local->local_updated_at = local_at > remote->last_update ? local_at : remote->last_update;
         local->remote_updated_at = remote->last_update;
         local->exists = true;
         return true;

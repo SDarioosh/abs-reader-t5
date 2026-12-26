@@ -26,6 +26,11 @@ int rd_layout_walk_blocks(const rd_block_t *blocks, int nblocks, const rd_chapte
                           const rd_layout_settings_t *s, const rd_page_geom_t *g, const char *lang, uint8_t *fb,
                           rd_line_cb cb, void *arg);
 
+/* rd_layout_word_at over blocks made by a test. */
+int rd_layout_word_at_blocks(const rd_block_t *blocks, int nblocks, const rd_chapter_pages_t *pages, int page,
+                             const rd_layout_settings_t *s, const rd_page_geom_t *g, const char *lang, int x, int y,
+                             rd_word_hit_t *out);
+
 #ifdef __cplusplus
 }
 #endif

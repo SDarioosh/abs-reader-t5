@@ -22,6 +22,7 @@
 #include "rd_app.h"
 #include "rd_board.h"
 #include "rd_epd.h"
+#include "rd_font_cache.h"
 #include "rd_net.h"
 #include "rd_sd.h"
 #include "rd_settings.h"
@@ -264,8 +265,6 @@ static int cmd_settings(int argc, char **argv)
     if (rd_settings_load_account(s, sizeof(s), u, sizeof(u), id, sizeof(id))) {
         printf("key accepted by: %s as %s\n", s, u);
     }
-    rd_settings_get_str("lib_id", id, sizeof(id));
-    printf("library id: %s\n", id[0] ? id : "-");
     rd_settings_get_str("last_book", id, sizeof(id));
     printf("last book: %s\n", id[0] ? id : "-");
     const rd_prefs_t *p = &a->prefs;
@@ -363,12 +362,17 @@ static int cmd_power(int argc, char **argv)
     (void)argv;
     t5_board_print_power();
     rd_touch_print();
+    printf("ui tick: every %d ms\n", ui_tick_period_ms());
     rd_epd_stats_t st;
     rd_epd_get_stats(&st);
     printf("epd: last partial %d ms, full %d ms, clean %d ms (%lu/%lu/%lu updates, %lu skipped)\n",
            st.last_ms[RD_EPD_PARTIAL], st.last_ms[RD_EPD_FULL], st.last_ms[RD_EPD_CLEAN],
            (unsigned long)st.count[RD_EPD_PARTIAL], (unsigned long)st.count[RD_EPD_FULL],
            (unsigned long)st.count[RD_EPD_CLEAN], (unsigned long)st.skipped);
+    rd_font_cache_stats_t fc;
+    rd_font_cache_stats(&fc);
+    printf("draw: last screen %d ms; glyphs unpacked once: %d fonts, %ld glyphs, %u KB, %ld fell back, %ld freed\n",
+           ui_last_draw_ms(), fc.fonts, fc.glyphs, (unsigned)(fc.bytes / 1024), fc.fallbacks, fc.evictions);
     return 0;
 }
 

@@ -91,9 +91,13 @@ int rd_wifilist_merge(rd_wifi_net_t *out, int max, const rd_wifi_net_t *first, i
         out[n++] = first[i];
     }
     for (int i = 0; i < nthen && n < max; i++) {
+        /* The same network twice is dropped; the same name with another password is kept
+         * (after the first list's): the router's password changed and only one of the two
+         * lists has the new one. The radio tries both, the first list's first. */
         bool dup = false;
         for (int k = 0; k < nfirst && !dup; k++) {
-            dup = strcmp(first[k].ssid, then[i].ssid) == 0;
+            dup = strcmp(first[k].ssid, then[i].ssid) == 0 &&
+                  strcmp(first[k].password, then[i].password) == 0;
         }
         if (!dup) {
             out[n++] = then[i];
@@ -139,7 +143,7 @@ int rd_config_parse(const char *json, rd_config_t *out, char *err, size_t err_le
     } else if (cJSON_IsObject(wifi)) {
         if (parse_wifi(wifi, &out->wifi[0], err, err_len) < 0) goto done;
         out->nwifi = 1;
-    } else if (wifi) {
+    } else if (wifi && !cJSON_IsNull(wifi)) { /* null is absent, as for the other keys */
         fail(err, err_len, "\"wifi\" must be a list of {\"ssid\", \"password\"}");
         goto done;
     }

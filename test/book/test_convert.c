@@ -187,6 +187,131 @@ static void test_ncx(void)
     rd_book_close(b);
 }
 
+/* ---- TOC entries inside chapters (toc.epub, tools/make_test_epubs.py) ------------------------- */
+
+/* The TOC entry titled `title`, or NULL. */
+static const rd_toc_entry_t *toc_entry(rd_book_t *b, const char *title)
+{
+    const rd_toc_entry_t *toc;
+    const int nt = rd_book_toc(b, &toc);
+    for (int i = 0; i < nt; i++) {
+        if (strcmp(toc[i].title, title) == 0) {
+            return &toc[i];
+        }
+    }
+    fprintf(stderr, "no TOC entry \"%s\"\n", title);
+    t_failures++;
+    return NULL;
+}
+
+/* The text of the block a TOC entry lands on ("" if it is out of range). */
+static const char *toc_text(rd_book_t *b, const rd_toc_entry_t *e)
+{
+    const rd_block_t *bl;
+    const int n = e ? rd_book_load_chapter(b, e->spine_index, &bl) : -1;
+    return e && e->block >= 0 && e->block < n ? bl[e->block].text : "";
+}
+
+/* One file with 90 sections in the TOC: every entry finds its own heading, not only the first
+ * few dozen (the rest used to open the chapter at its start). */
+static void test_toc_many(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    int wrong = 0;
+    for (int i = 0; i < 90; i++) {
+        char title[32];
+        snprintf(title, sizeof(title), "Milestone %d", i);
+        const rd_toc_entry_t *e = toc_entry(b, title);
+        CHECK(e && e->spine_index == 0);
+        if (strcmp(toc_text(b, e), title) != 0) {
+            if (!wrong++) {
+                fprintf(stderr, "\"%s\" lands on \"%s\"\n", title, toc_text(b, e));
+            }
+        }
+    }
+    CHECK_EQ_INT(wrong, 0);
+    rd_book_close(b);
+}
+
+static void test_toc_after_div_text(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    /* the heading's id is seen while the div's text is still being collected: the entry
+     * is the heading, not the text before it */
+    const rd_toc_entry_t *e = toc_entry(b, "The Second Part");
+    CHECK(e && e->spine_index == 1);
+    CHECK_EQ_STR(toc_text(b, e), "The Second Part");
+    CHECK_EQ_STR(toc_text(b, toc_entry(b, "Div")), "A note written straight into the div.");
+    rd_book_close(b);
+}
+
+/* A damaged chapter, then one over 4 MB: the big one still keeps its first part (it used to
+ * be left empty, judged by the first damaged chapter's reason). */
+static void test_bad_then_huge(void)
+{
+    char dir[512], err[160];
+    CHECK_EQ_INT(t_convert("bad-then-huge.epub", dir, sizeof(dir), err, sizeof(err)), 0);
+    CHECK_CONTAINS(err, "2 chapters left empty or cut short");
+    rd_book_t *b = rd_book_open(dir);
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    const rd_block_t *bl;
+    CHECK_EQ_INT(rd_book_load_chapter(b, 0, &bl), 0); /* damaged: empty */
+    const int n = rd_book_load_chapter(b, 1, &bl);
+    CHECK(n > 1000 && n < 80001);
+    if (n > 1) {
+        CHECK_EQ_STR(bl[0].text, "Chapter 2 text.");
+        CHECK_CONTAINS(bl[n - 1].text, "far too big.");
+    }
+    CHECK_EQ_INT(rd_book_load_chapter(b, 2, &bl), 1);
+    rd_book_close(b);
+}
+
+static void test_unclosed_head(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    /* <head> never closed (HTML lets the end tag out): <body> still starts the text, as an
+     * HTML parser reads it (a sibling of <head>, so /4) */
+    const rd_block_t *bl;
+    const int n = rd_book_load_chapter(b, 2, &bl);
+    CHECK_EQ_INT(n, 1);
+    if (n == 1) {
+        check_block(bl, n, 0, RD_BLK_PARA, "Text after a head that is never closed.", "/4/2");
+    }
+    CHECK(rd_book_spine_size(b, 2) > 0);
+    rd_book_close(b);
+}
+
+static void test_toc_percent_fragment(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    /* href="many.xhtml#caf%C3%A9" is the element with id="café" */
+    CHECK_EQ_STR(toc_text(b, toc_entry(b, "The Caf\xC3\xA9")), "The Caf\xC3\xA9");
+    rd_book_close(b);
+}
+
 static void expect_error(const char *name, const char *want)
 {
     char dir[512], err[128] = "";
@@ -498,5 +623,10 @@ int main(int argc, char **argv)
     test_ncx();
     test_images();
     test_errors_and_cache();
+    test_toc_many();
+    test_toc_after_div_text();
+    test_bad_then_huge();
+    test_unclosed_head();
+    test_toc_percent_fragment();
     T_DONE();
 }

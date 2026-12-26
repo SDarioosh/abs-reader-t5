@@ -112,7 +112,8 @@ static void det_draw(void)
         if (D.p.is_finished) {
             snprintf(line, sizeof(line), "Finished");
         } else {
-            snprintf(line, sizeof(line), "Read: %d%%%s", (int)(D.p.progress * 100 + 0.5),
+            /* rounded down, as the library and the footer say it: never 100% before the end */
+            snprintf(line, sizeof(line), "Read: %d%%%s", (int)(D.p.progress * 100.0 + 1e-6),
                      D.p.dirty ? ", not synced" : "");
         }
         gfx_text_fit(TEXT, COL_X, y + 20, COL_W, line, GFX_INK);
@@ -180,7 +181,7 @@ static void do_delete(int choice, void *ctx)
     if (choice != 0) {
         return;
     }
-    if (rd_net_busy()) {
+    if (rd_net_busy_but_dict()) {
         ui_toast("Wait for the sync to finish");
         return;
     }
@@ -195,7 +196,7 @@ static void do_delete(int choice, void *ctx)
         rd_settings_set_str("last_book", "");
     }
     ESP_LOGI(TAG, "deleted %s: %d", D.it.id, rc);
-    ui_library_card_changed();
+    ui_library_book_removed(D.it.id);
     look_at_card();
     snprintf(D.msg, sizeof(D.msg), rc == 0 ? "Deleted from the card. Your position stays on the server."
                                            : "Couldn't delete everything; check the card.");
@@ -249,7 +250,7 @@ static void det_hit(int id, int arg, bool lng)
         snprintf(D.msg, sizeof(D.msg), "Cancelling\xe2\x80\xa6");
         break;
     case A_OPEN:
-        if (!D.converted && rd_net_busy()) {
+        if (!D.converted && rd_net_busy_but_dict()) {
             ui_toast("Wait for the download to finish");
             return;
         }

@@ -128,6 +128,73 @@ static void versions(void)
     CHECK(rd_ota_version_cmp("dev", "dev") == 0);
 }
 
+/* Pre-release numbers count as numbers too: a reader on rc10 isn't offered rc9 as an update,
+ * and one on rc9 is offered rc10. */
+static void prerelease_versions(void)
+{
+    CHECK(rd_ota_version_cmp("0.5.0-rc10", "0.5.0-rc9") > 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc9", "0.5.0-rc10") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.10", "0.5.0-rc.9") > 0);
+    CHECK(rd_ota_version_cmp("v0.5.0-beta.2", "0.5.0-beta.11") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.2", "0.5.0-rc.2") == 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.02", "0.5.0-rc.2") == 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.1", "0.5.0-rc.1.1") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc1", "0.5.0-beta1") > 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc10", "0.5.0") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-test", "0.5.0-test") == 0);
+}
+
+/* The small files next to the image, as fetch_small collects them. */
+static void small_files(void)
+{
+    char buf[32];
+    rd_ota_small_t b = {.buf = buf, .cap = sizeof(buf)};
+    rd_ota_small_add(&b, "0123456789", 10);
+    rd_ota_small_add(&b, "abcdef", 6);
+    CHECK_EQ_INT(rd_ota_small_end(&b, 200, RD_OTA_SHA_SUFFIX), 16);
+    CHECK(strcmp(buf, "0123456789abcdef") == 0);
+    rd_ota_small_t none = {.buf = buf, .cap = sizeof(buf)};
+    CHECK_EQ_INT(rd_ota_small_end(&none, 404, RD_OTA_NOTES_SUFFIX), 0);
+    CHECK_EQ_INT(rd_ota_small_end(&none, 500, RD_OTA_NOTES_SUFFIX), -1);
+    CHECK_EQ_INT(rd_ota_small_end(&none, 200, RD_OTA_SHA_SUFFIX), 0);
+    /* a checksum or dictionary list that doesn't fit is damaged: never used cut */
+    rd_ota_small_t big = {.buf = buf, .cap = sizeof(buf)};
+    for (int i = 0; i < 4; i++) {
+        rd_ota_small_add(&big, "0123456789", 10);
+    }
+    CHECK(big.too_big);
+    CHECK_EQ_INT(rd_ota_small_end(&big, 200, RD_OTA_SHA_SUFFIX), -1);
+    big.too_big = false;
+    big.len = 0;
+    for (int i = 0; i < 4; i++) {
+        rd_ota_small_add(&big, "0123456789", 10);
+    }
+    CHECK_EQ_INT(rd_ota_small_end(&big, 200, RD_OTA_DICT_SUFFIX), -1);
+}
+
+/* Release notes longer than the reader's buffer (0.3.0's were 8141 bytes of 8191): the Install
+ * dialog still gets what's new from their start, and the start is cut at a line end. */
+static void big_notes(void)
+{
+    enum { CAP = 8192 };
+    static char md[CAP], out[400];
+    rd_ota_small_t b = {.buf = md, .cap = CAP};
+    const char *first = "- Pages turn faster. Other text.\n";
+    rd_ota_small_add(&b, first, strlen(first));
+    char line[64];
+    snprintf(line, sizeof(line), "- Another change of the release, with words \xc3\xa9.\n");
+    for (int i = 0; i < 400; i++) { /* about 20 KB in pieces, as the HTTP client hands them */
+        rd_ota_small_add(&b, line, strlen(line));
+    }
+    const int n = rd_ota_small_end(&b, 200, RD_OTA_NOTES_SUFFIX);
+    CHECK(n > 0);
+    CHECK(n < CAP);
+    CHECK(n > 0 && md[n - 1] == '\n'); /* whole lines only */
+    CHECK_EQ_INT(strlen(md), n);
+    CHECK(rd_ota_notes_shorten(md, (size_t)(n > 0 ? n : 0), out, sizeof(out), 150) > 0);
+    CHECK(strncmp(out, "Pages turn faster.", 18) == 0);
+}
+
 /* ---- the log ---- */
 
 static void levels(void)
@@ -200,12 +267,58 @@ static void ring(void)
     CHECK(rd_log_should_rotate(60, 50, 100));
 }
 
+static void dict_lists(void)
+{
+    const char *A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    char t[1024];
+    rd_ota_dict_file_t f[RD_OTA_DICT_MAX_FILES];
+    /* the .ifo goes last, whatever its place; blank lines and CRLF are fine */
+    snprintf(t, sizeof(t), "%s  wordnet.ifo\r\n\n%s  wordnet.idx\n%s *wordnet.dict.dz\n", A, A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, RD_OTA_DICT_MAX_FILES), 3);
+    CHECK(strcmp(f[0].name, "wordnet.idx") == 0);
+    CHECK(strcmp(f[1].name, "wordnet.dict.dz") == 0);
+    CHECK(strcmp(f[2].name, "wordnet.ifo") == 0);
+    CHECK(f[2].sha[0] == 0xaa && f[2].sha[31] == 0xaa);
+    /* refused: no .ifo, two, paths, hidden names, odd characters, duplicates, too many */
+    snprintf(t, sizeof(t), "%s  wordnet.idx\n", A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    snprintf(t, sizeof(t), "%s  a.ifo\n%s  b.ifo\n", A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    const char *bad[] = {"../x.ifo", "dir/x.ifo", ".x.ifo", "x y.ifo", "x\\y.ifo", ""};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        snprintf(t, sizeof(t), "%s  %s\n", A, bad[i]);
+        CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    }
+    snprintf(t, sizeof(t), "%s  x.ifo\n%s  x.ifo\n", A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    snprintf(t, sizeof(t), "%s  x.ifo\n%s  x.idx\n", A, A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 1), -1);
+    CHECK_EQ_INT(rd_ota_dict_parse("<html>Not Found</html>", 22, f, 8), -1);
+    snprintf(t, sizeof(t), "%.63s  x.ifo\n", A);
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+    snprintf(t, sizeof(t), "%sx.ifo\n", A); /* no space after the digits */
+    CHECK_EQ_INT(rd_ota_dict_parse(t, strlen(t), f, 8), -1);
+
+    char u[128];
+    CHECK_EQ_INT(rd_ota_neighbour_url("https://github.com/o/r/releases/latest/download/abs_reader_t5.bin",
+                                      "wordnet.idx", u, sizeof(u)), 0);
+    CHECK(strcmp(u, "https://github.com/o/r/releases/latest/download/wordnet.idx") == 0);
+    CHECK_EQ_INT(rd_ota_neighbour_url("http://h:1/a.bin?sig=x", "w.ifo", u, sizeof(u)), 0);
+    CHECK(strcmp(u, "http://h:1/w.ifo") == 0);
+    CHECK_EQ_INT(rd_ota_neighbour_url("https://host", "w.ifo", u, sizeof(u)), -1);
+    CHECK_EQ_INT(rd_ota_neighbour_url("https://host/a/b.bin", "w.ifo", u, 12), -1);
+}
+
 int main(void)
 {
     RUN(sibling_urls);
     RUN(sha_files);
     RUN(notes);
     RUN(versions);
+    RUN(prerelease_versions);
+    RUN(small_files);
+    RUN(big_notes);
+    RUN(dict_lists);
     RUN(levels);
     RUN(scrub);
     RUN(ring);

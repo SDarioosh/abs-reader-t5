@@ -78,6 +78,9 @@ and an `<svg>`-wrapped cover, `../../Images` paths, a picture used twice, and th
 | `book_pace` | reading speed learning, flips and long pauses ignored, outliers, NVS packing, the "time left" wording |
 | `book_reading` | the footer: every choice's wording (low battery, no title, the Back chip, long titles, bad stored values), the tap cycle (each choice once, Nothing last, old NVS numbers kept), each drawn with no missing glyph in both families (`footer-split*.png` in the work dir); Back to where I was: the offer, its percent, staleness after five turns, no offer on the same page, jumping around keeps the first place, taking it ends it; which pages hold a picture; when a turn flashes clean (chapter start, picture, leaving a picture in Faster mode, never extra at "every page") |
 | `book_bookinfo` | the Continue reading panel's and sleep screen's details: the contents entry of a position (by block), words left after a progress, "47% read · 5 h 10 min left" (rounded down, never 100 % early), a position from another device (no locator), no cache |
+| `book_wordhit` | the word under a touch, swept over every line of real pages in 2 px steps (justified and not, three sizes, margins): each word found matches the text, with curly apostrophes, soft hyphens, words hyphenated across lines and accents; compounds (`well-known`), possessives; margins, gaps and the footer find nothing; a bad page is an error |
+| `book_dict` | StarDict lookups in generated dictionaries (`test/book/make_test_dicts.py`, made-up definitions, built with `tools/make_dict.py`): forms (`.syn`, inflections, case, possessives, ligatures, curly apostrophes), the first match winning, several headwords; dictzip with small and big chunks and a plain `.dict`, the same text from each; the `.rdx` index cache built, reused and rebuilt when stale; HTML and multi-field entries, a long entry cut with "…", 64-bit offsets; the error messages (no `.idx`, gzipped `.idx`, unsorted, plain gzip, empty); timings |
+| `book_reader_ui` | the reading screen itself (`main/ui/ui_reader.c`, built with stand-ins for the board, network, settings and the other screens in `test/book/reader_host` and the test) on converted books: the footer and the Jump offer name the section the page is in, also inside a chapter file; a book with nothing to show and Retry (no book left open); every page once forward to the end (asked once) and back to the first, for six books |
 | `book_render` | renders pages for each family and size, and every page of `images.epub` at two margins, to PNGs in `build-host/book/render`, checks nothing is drawn outside the panel and no glyph is missing |
 
 Look at the PNGs after changing the layout or fonts: descenders, margins, justification,
@@ -139,15 +142,15 @@ button task may trust the PCA9535's INT line and sleep 2 s between safety-net po
 it falls back to 100 ms polling (a press INT missed, an interrupt storm, a line held low)
 (`button_idle.c`); the steadied battery percentage (only down while discharging, only up
 while charging, a big jump taken at once) (`batt_filter.c`); the touch idle policy
-(`touch_idle.c`); and the Wi-Fi backoff for automatic work (5, 10, 20, 40, then 60 min after
+(`touch_idle.c`); how often the UI tick runs (`ui_tick.h`); and the Wi-Fi backoff for automatic work (5, 10, 20, 40, then 60 min after
 tries that join nothing; a success clears it) (`rd_wifi_backoff.c`). What they save is
 measured on the T5: `docs/BATTERY-BENCH.md` "Idle power audit".
 
 ## Emulator run (main/qemu, tools/qemu)
 
 The whole firmware also runs in Espressif's QEMU (`qemu-system-xtensa` esp_develop_9.2.2,
-shipped in the `espressif/idf:v5.5.2` image), as one app: start-up, sign-in, library with
-covers, download, reading, text settings, sync both ways, sleep and wake. It is a separate
+shipped in the `espressif/idf:v5.5.2` image), as one app: start-up, sign-in, the home screen
+with covers, Search, download, reading, text settings, sync both ways, sleep and wake. It is a separate
 build variant, `CONFIG_RD_TARGET_QEMU` from `sdkconfig.qemu`, built into `build-qemu/`; the
 normal `idf.py build` doesn't compile any of it.
 
@@ -157,10 +160,12 @@ python3 tools/qemu/walk.py --out /tmp/walk   # build, flash, ABS server, walk, t
 
 `walk.py` starts the throwaway ABS container (`tools/abs_live_server.sh`) with three generated
 books (one PNG-sourced cover, so the built-in fallback JPEG decoder runs; two JPEG covers
-for the ROM decoder), builds and boots the emulator, drives it over its serial console and
+for the ROM decoder; one is marked as started on the server, so the home screen's Reading tab
+lists it before anything is downloaded), builds and boots the emulator, drives it over its serial console and
 saves every screen as a PNG made from the firmware's own framebuffer, `01-boot.png` to
-`17-continued-same-page.png` (after the wake it goes back to the library, `16-library-continue.png`,
-and opens the book again from the Continue reading panel). It checks the pushed position on the server, moves it there with
+`17-continued-same-page.png`. It finds the book to download with Search
+(`02b-search-results.png`); after the wake it goes back home, `16-home-continue.png`, and
+opens the book again from the Continue reading panel. It checks the pushed position on the server, moves it there with
 `PATCH /api/me/progress` and checks that the device offers the jump. It exits non-zero if a
 step fails and removes both containers and the server's data at the end (`--keep` leaves
 them running). The steps by hand:
@@ -201,7 +206,7 @@ the EXT0 wake, the front light, SNTP, and HTTPS to a real server.
 
 ```sh
 python3 tools/qemu/scenarios.py --out /tmp/scen     # build, flash, server, all scenarios, tear down
-python3 tools/qemu/scenarios.py --no-build --only sort_spam,chunked
+python3 tools/qemu/scenarios.py --no-build --only reading,chunked
 ```
 
 `scenarios.py` reuses `walk.py`'s set-up, but the device reaches the server through
@@ -212,26 +217,27 @@ one with no cover and awkward chapters under a title with accents, CJK and an em
 chapter, one long paragraph with a 420-letter word and a long URL, a table, nested lists,
 non-Latin text; `abs_live_epub.py --edge`), one with a very long title and author, a
 DRM-marked EPUB (`--drm`), a PDF and 55 small fillers, in a "Books" library behind an empty
-"Audio" library that is the account's default. `config.json` names "Books" and carries an
-unknown field. Every scenario saves its screens as `<scenario>-<what>.png`; one failing
+"Audio" library that is the account's default, so Search has to look past it. `config.json`
+carries an unknown field. Books are opened the way the reader offers them: Search for a word
+of the title, or the Reading tab. Every scenario saves its screens as `<scenario>-<what>.png`; one failing
 doesn't stop the others. The console has a `heap` command (free internal RAM and PSRAM,
 the tasks' stack high-water marks) for the leak check.
 
 | Scenario | Checks |
 |---|---|
-| `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in; the library config.json names opens, not the account's default |
-| `paging` | 62 items: the second chunk loads while paging, the last page, a swipe past it does nothing |
-| `sort_spam` | Sort tapped twice while the first list is still loading (slow server): the list ends in the order the label says |
-| `search` | Search typed on the keyboard: "filler" lists many (a second page, one opened and Back to the results), nonsense lists none, the server down shows a message and Retry finds the book once it is back |
+| `down_at_boot` | server unreachable at the first boot: "Sign-in failed", Retry signs in; the home screen syncs and asks for no library's item list |
+| `reading` | three books started on the server, none on the card: the panel is the one read last, the Reading row under it the next, each opens its book's screen |
+| `search` | Search typed on the keyboard: "filler" lists many from both book libraries (the empty default one and "Books"), a second page, one opened and Back to the results; nonsense lists none; the server down shows a message and Retry finds the book once it is back |
 | `card_sort` | On this reader: four Sort presses go round Recent, title, author, newest and back, with no list request to the server |
 | `card_grid` | On this reader as a grid of covers: the button left of Sort switches to the grid and back, a cell opens its book's screen |
-| `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh each show a message; a clean Refresh recovers |
+| `server_errors` | HTTP 500, non-JSON and a dropped connection on Refresh (the sync's `/api/me`) each show a message; a clean Refresh recovers |
 | `detail_edge` | the no-cover, non-ASCII book's screen; a download cut short is an error and leaves no `book.epub`; the retry works |
-| `chunked` | a chunked list and a whole chunked download work; one cut before its last chunk is an error |
+| `chunked` | a chunked sync answer and a whole chunked download work; one cut before its last chunk is an error |
 | `drm_book` | a DRM-marked EPUB downloads and is refused with the converter's reason, not an SD card error |
 | `leave_during_download` | leaving the book screen mid-download and opening it again shows the download, and only one download runs |
 | `reader_edges` | before the first page stays; the empty chapter is skipped both ways; the end asks once; Go to 0 % and 100 % |
 | `text_extremes` | every text setting at both ends and back: after each relayout the page still starts at or before the first word |
+| `dictionary` | a word held on a plain page opens its definition (the log's `define: <word> -> <headword>` is checked against the scenario dictionary built by `make_dict.py`: inflections found, other words "Not in the dictionary"), Close and a tap outside close it and the page turns again, a press in the margin opens the menu; after a wake without the `.rdx`, "Preparing the dictionary" and the index built on the card; after a wake with no dictionary, the panel downloads one from the update server: none published (how to add one), one file damaged (refused, nothing kept, the reason shown), then a good one (the panel while it downloads; a sync meanwhile, which the download steps aside for and then continues with a `Range` request; every missing file fetched, the one already on the card not; the word looked up) |
 | `offline_then_sync` | Sync with the server gone says so; the position lands after it is back |
 | `server_conflicts` | marked finished on the server: the device asks, Stay pushes its page; progress deleted on the server: pushed again |
 | `heap` | free internal RAM and PSRAM over three rounds of page turns and syncs: no steady loss |
@@ -239,7 +245,7 @@ the tasks' stack high-water marks) for the leak check.
 | `sleep_during_download` | sleep while a download runs: no `.part` left |
 | `delete_last_then_sleep` | the last read book deleted: the Asleep screen falls back to text |
 | `key_revoked` | the API key revoked (every `/api/` call answers 401): a message, no refresh tried, the key checked again; after the server accepts it again a restart signs in with the stored key |
-| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; an image whose published `.sha256` doesn't match is refused before it may start; with the right `.sha256` and a `.notes` file, the notes are read and the checksum matches; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the library |
+| `update` | Status > Update against a local update server that answers with a redirect, as GitHub's latest-release links do: a missing image (404) and the same build are told; a damaged image is refused with no restart; *Stop update* halfway keeps the running build; an image whose published `.sha256` doesn't match is refused before it may start; with the right `.sha256` and a `.notes` file, the notes are read and the checksum matches; a good image (`tools/qemu/ota_image.py` stamps it 0.9.2-test) installs into the other slot and the reader restarts into it and opens the home screen |
 
 The update scenario can't test the rollback of a build that fails its first start: the
 bootloader's flash writes hang in Espressif's QEMU, so the emulator build turns rollback off

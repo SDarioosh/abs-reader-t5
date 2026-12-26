@@ -19,6 +19,7 @@
 #include "rd_app.h"
 #include "rd_book.h"
 #include "rd_cover.h"
+#include "rd_dict.h"
 #include "rd_http_esp.h"
 #include "rd_log.h"
 #include "rd_ota_util.h"
@@ -33,7 +34,6 @@ static const char *TAG = "net";
 /* TLS handshakes, cJSON trees and the EPUB converter's tokenizer all run on this stack. */
 #define TASK_STACK 16384
 #define DEFAULT_WIFI_MS 20000
-#define MAX_LIBS 16
 #define PROGRESS_EVERY_MS 600
 /* Covers are a nicety: a short wait for Wi-Fi, and no retry of a known miss. */
 #define COVER_WIFI_MS 8000
@@ -44,9 +44,14 @@ static const char *TAG = "net";
  * "upd_chk"); a failed look tries again a day later. */
 #define UPDATE_EVERY_H (7 * 24)
 #define UPDATE_RETRY_H 24
+/* The dictionary, while the card has none: after a failed try, the next sync tries again
+ * this many hours later (NVS "dict_try"). */
+#define DICT_RETRY_H 12
 
 static QueueHandle_t s_q;
 static volatile bool s_running, s_long, s_cancel;
+static volatile bool s_running_dict; /* the running job is RD_JOB_DICT */
+static volatile bool s_dict_yield;   /* it stopped to let a queued job run: queued again */
 static abs_client_t s_client;
 static rd_push_log_t s_log;
 static char s_log_item[ABS_ID_LEN];
@@ -72,9 +77,9 @@ static abs_err_t cover_big(const char *id);
 const char *rd_job_name(rd_job_kind_t k)
 {
     static const char *const names[RD_JOB_COUNT] = {
-        "sign-in", "libraries", "items", "sync all", "download", "convert", "push", "pull",
+        "sign-in", "sync all", "download", "convert", "push", "pull",
         "sync book", "mark", "covers", "cover", "update check", "update", "wifi scan", "wifi test",
-        "setup start", "setup stop", "search",
+        "setup start", "setup stop", "search", "dictionary",
     };
     return (unsigned)k < RD_JOB_COUNT ? names[k] : "?";
 }
@@ -114,7 +119,6 @@ void rd_net_covers_abandon(void)
 void rd_job_result_free(rd_job_result_t *r)
 {
     if (r) {
-        free(r->libs);
         free(r->items);
         free(r->aps);
         free(r->started);
@@ -232,8 +236,7 @@ static void job_sign_in(rd_job_result_t *r)
         return;
     }
     /* The key was put in NVS over the console (client_prepare loaded it); the server checks it
-     * and names the user. The library list opens the first book library, or the one
-     * config.json names ("library"). */
+     * and names the user. */
     char key[ABS_TOKEN_LEN];
     snprintf(key, sizeof(key), "%s", s_client.tokens.access);
     if (!key[0]) {
@@ -323,43 +326,6 @@ static void job_setup_start(const rd_job_t *j, rd_job_result_t *r)
     r->err = ABS_OK;
 }
 
-static void job_libraries(rd_job_result_t *r)
-{
-    r->libs = calloc(MAX_LIBS, sizeof(abs_library_t));
-    if (!r->libs) {
-        r->err = ABS_ERR_NOMEM;
-        return;
-    }
-    const int n = abs_libraries(&s_client, r->libs, MAX_LIBS);
-    if (n < 0) {
-        fail(r, n, NULL);
-        return;
-    }
-    r->count = n;
-    r->err = ABS_OK;
-}
-
-static void job_items(const rd_job_t *j, rd_job_result_t *r)
-{
-    const int limit = j->limit > 0 ? j->limit : 20;
-    r->items = calloc((size_t)limit, sizeof(abs_item_t));
-    if (!r->items) {
-        r->err = ABS_ERR_NOMEM;
-        return;
-    }
-    int total = 0;
-    const int n = abs_library_items(&s_client, j->id, j->page, limit, (abs_sort_t)j->sort, j->desc,
-                                    r->items, limit, &total);
-    if (n < 0) {
-        fail(r, n, NULL);
-        return;
-    }
-    r->count = n;
-    r->total = total;
-    r->page = j->page;
-    r->err = ABS_OK;
-}
-
 static void job_search(const rd_job_t *j, rd_job_result_t *r)
 {
     r->items = calloc(SEARCH_LIMIT, sizeof(abs_item_t));
@@ -367,7 +333,7 @@ static void job_search(const rd_job_t *j, rd_job_result_t *r)
         r->err = ABS_ERR_NOMEM;
         return;
     }
-    const int n = abs_search(&s_client, j->id, j->text, SEARCH_LIMIT, r->items, SEARCH_LIMIT);
+    const int n = abs_search_all(&s_client, j->text, SEARCH_LIMIT, r->items, SEARCH_LIMIT);
     if (n < 0) {
         fail(r, n, NULL);
         return;
@@ -422,6 +388,22 @@ static void convert(rd_job_kind_t kind, const char *item_id, rd_job_result_t *r)
     ESP_LOGI(TAG, "converted in %lld ms%s%s", (long long)(mono_ms() - t0), err[0] ? ": " : "", err);
     r->err = ABS_OK;
     snprintf(r->detail, sizeof(r->detail), "%s", err); /* a chapter left empty, if any */
+}
+
+/* The link dropped under a job (the router restarted, the reader was carried out of range
+ * for a moment): wait for it to come back, by itself or by joining a saved network again,
+ * before the job tries once more. The job's own hold stays; this one is nested. */
+static bool link_back(void)
+{
+    if (rd_wifi_state() == RD_WIFI_UP) {
+        return true;
+    }
+    if (!rd_wifi_acquire(DEFAULT_WIFI_MS)) {
+        ESP_LOGW(TAG, "Wi-Fi didn't come back: %s", rd_wifi_last_error());
+        return false;
+    }
+    rd_wifi_release();
+    return true;
 }
 
 static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
@@ -484,6 +466,9 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
             unlink(part);
             e = ABS_ERR_CANCELLED;
             break;
+        }
+        if (!link_back()) {
+            break; /* the .part stays: a later download goes on from it */
         }
     }
     if (e != ABS_OK) {
@@ -799,6 +784,7 @@ static void find_started(const rd_sync_t *s, rd_job_result_t *r)
         }
         if (it && strcasecmp(it->ebook_format, "epub") == 0) {
             r->started[r->nstarted].item = *it;
+            r->started[r->nstarted].read_at = s->started[i].last_update;
             r->started[r->nstarted++].progress = s->started[i].progress;
         }
     }
@@ -849,7 +835,145 @@ static void job_mark_remote(const rd_job_t *j, rd_job_result_t *r)
 
 static bool is_long(rd_job_kind_t k)
 {
-    return k == RD_JOB_DOWNLOAD || k == RD_JOB_CONVERT || k == RD_JOB_UPDATE;
+    return k == RD_JOB_DOWNLOAD || k == RD_JOB_CONVERT || k == RD_JOB_UPDATE || k == RD_JOB_DICT;
+}
+
+/* ---- the dictionary (rd_ota_dict_install) ---- */
+
+static volatile int s_dict_state = RD_DICT_IDLE;
+static volatile int64_t s_dict_done;
+static char s_dict_err[96];
+static portMUX_TYPE s_dict_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_dict_tried_boot; /* no clock yet: one automatic try per start */
+static bool s_dict_wifi_failed; /* the last try failed for want of Wi-Fi: no 12 h wait */
+
+static bool dict_progress(int64_t done, int64_t total, void *arg)
+{
+    (void)arg;
+    s_dict_done = done;
+    post_progress(RD_JOB_DICT, 1, (int)(done / 1024), total > 0 ? (int)(total / 1024) : -1, false);
+    if (s_cancel) {
+        return false; /* going to sleep (or cancelled): not a step aside to come back from */
+    }
+    if (s_q && uxQueueMessagesWaiting(s_q) > 0) {
+        s_dict_yield = true; /* another job waits: it goes first, the download goes on after it */
+        return false;
+    }
+    return !s_cancel;
+}
+
+bool rd_net_dict_fetch(void)
+{
+    if (rd_net_has_job("", RD_JOB_DICT)) {
+        return true;
+    }
+    const rd_job_t j = {.kind = RD_JOB_DICT};
+    if (!rd_net_submit(&j)) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_dict_mux);
+    s_dict_state = RD_DICT_BUSY;
+    s_dict_done = 0;
+    portEXIT_CRITICAL(&s_dict_mux);
+    return true;
+}
+
+rd_dict_fetch_t rd_net_dict_state(int64_t *done, char *err, size_t err_len)
+{
+    /* dropped from the queue unrun (going to sleep): no longer busy */
+    const bool listed = rd_net_has_job("", RD_JOB_DICT);
+    portENTER_CRITICAL(&s_dict_mux);
+    rd_dict_fetch_t st = (rd_dict_fetch_t)s_dict_state;
+    if (st == RD_DICT_BUSY && !listed) {
+        st = RD_DICT_IDLE;
+    }
+    if (done) {
+        *done = s_dict_done;
+    }
+    if (err && err_len) {
+        snprintf(err, err_len, "%s", s_dict_err);
+    }
+    portEXIT_CRITICAL(&s_dict_mux);
+    return st;
+}
+
+static void dict_finished(rd_dict_fetch_t st, const char *why)
+{
+    portENTER_CRITICAL(&s_dict_mux);
+    s_dict_state = st;
+    snprintf(s_dict_err, sizeof(s_dict_err), "%s", why ? why : "");
+    portEXIT_CRITICAL(&s_dict_mux);
+}
+
+static void job_dict(rd_job_result_t *r)
+{
+    if (rd_dict_present(RD_DICT_DIR)) {
+        ESP_LOGI(TAG, "dictionary: already on the card");
+        return;
+    }
+    if (s_q && uxQueueMessagesWaiting(s_q) > 0) {
+        s_dict_yield = true;
+        r->err = ABS_ERR_CANCELLED;
+        snprintf(r->detail, sizeof(r->detail), "stepped aside");
+        return;
+    }
+    post_progress(RD_JOB_DICT, 1, 0, -1, true);
+    int rc = -1;
+    for (int attempt = 0;; attempt++) {
+        rc = rd_ota_dict_install(rd_app()->cfg.update_url, RD_DICT_DIR, dict_progress, NULL,
+                                 r->detail, sizeof(r->detail));
+        /* the link dropped mid-download: wait for it and go on (the files already checked
+         * stay, and the one in progress continues from its .part), twice at most */
+        if (rc != -1 || s_cancel || s_dict_yield || attempt >= 2 || rd_wifi_state() == RD_WIFI_UP) {
+            break;
+        }
+        ESP_LOGW(TAG, "dictionary download dropped: trying again in 3 s (%s)", r->detail);
+        for (int t = 0; t < 30 && !s_cancel; t++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (s_cancel || !link_back()) {
+            break;
+        }
+    }
+    if (rc == -1 && rd_wifi_state() != RD_WIFI_UP) {
+        s_dict_wifi_failed = true; /* the Wi-Fi's doing, not the update server's */
+        char why[sizeof(r->detail)];
+        snprintf(why, sizeof(why), "%s", r->detail);
+        snprintf(r->detail, sizeof(r->detail), "Wi-Fi dropped (%.*s)", (int)sizeof(r->detail) - 17, why);
+    }
+    if (rc == -2) {
+        r->err = ABS_ERR_CANCELLED;
+        snprintf(r->detail, sizeof(r->detail), "cancelled");
+    } else if (rc < 0) {
+        r->err = ABS_ERR_NETWORK;
+    } else if (rc == 1) {
+        snprintf(r->detail, sizeof(r->detail), "the update server has no dictionary");
+    } else {
+        r->count = 1;
+    }
+}
+
+/* After a sync with Wi-Fi up: while the card has no dictionary, get the release's (queued,
+ * so the sync's result isn't held up). A failed try waits DICT_RETRY_H hours. */
+static void dict_after_sync(void)
+{
+    if (!rd_ota_has_source(rd_app()->cfg.update_url) || rd_dict_present(RD_DICT_DIR) ||
+        rd_net_has_job("", RD_JOB_DICT)) {
+        return;
+    }
+    const time_t now = time(NULL);
+    if (rd_time_is_plausible((int64_t)now)) {
+        const int hours = (int)(now / 3600);
+        const int next = rd_settings_get_int("dict_try", 0);
+        if (next > hours && next - hours <= DICT_RETRY_H) {
+            return;
+        }
+    } else if (s_dict_tried_boot) {
+        return;
+    }
+    s_dict_tried_boot = true;
+    ESP_LOGI(TAG, "dictionary: none on the card, getting the release's");
+    rd_net_dict_fetch();
 }
 
 /* ---- firmware updates (rd_ota.h) ---- */
@@ -1022,6 +1146,7 @@ static void run(const rd_job_t *j)
     if (needs_wifi(j->kind)) {
         const bool own_server = j->kind != RD_JOB_SIGN_IN && j->kind != RD_JOB_UPDATE_CHECK &&
                                 j->kind != RD_JOB_UPDATE && /* updates don't need the ABS account */
+                                j->kind != RD_JOB_DICT &&   /* nor does the dictionary */
                                 j->kind != RD_JOB_SETUP_START; /* nor does setting it up */
         if (!rd_app()->signed_in && own_server) {
             r->err = ABS_ERR_UNAUTHORIZED;
@@ -1044,8 +1169,6 @@ static void run(const rd_job_t *j)
     }
     switch (j->kind) {
     case RD_JOB_SIGN_IN: job_sign_in(r); break;
-    case RD_JOB_LIBRARIES: job_libraries(r); break;
-    case RD_JOB_ITEMS: job_items(j, r); break;
     case RD_JOB_SYNC_ALL: job_sync_all(r); break;
     case RD_JOB_DOWNLOAD: job_download(j, r, &held); break;
     case RD_JOB_CONVERT: convert(RD_JOB_CONVERT, j->id, r); break;
@@ -1062,6 +1185,7 @@ static void run(const rd_job_t *j)
     case RD_JOB_SETUP_START: job_setup_start(j, r); break;
     case RD_JOB_SETUP_STOP: setup_stop(); r->err = ABS_OK; break;
     case RD_JOB_SEARCH: job_search(j, r); break;
+    case RD_JOB_DICT: job_dict(r); break;
     default: r->err = ABS_ERR_HTTP; break;
     }
     if (held && r->err == ABS_OK) {
@@ -1074,6 +1198,29 @@ static void run(const rd_job_t *j)
         }
     }
 done:
+    if (j->kind == RD_JOB_DICT) {
+        /* before the job leaves the list, so the state never reads idle while it ends */
+        const bool failed = r->err != ABS_OK && r->err != ABS_ERR_CANCELLED;
+        const rd_job_t again = {.kind = RD_JOB_DICT};
+        /* a step aside for another job comes back; a cancel (going to sleep) doesn't */
+        if (s_dict_yield && !s_cancel && r->err == ABS_ERR_CANCELLED && rd_net_submit(&again)) {
+            /* queued behind the job that came in: still busy, the .part goes on from where it is */
+            ESP_LOGI(TAG, "dictionary: after the next job");
+        } else {
+            dict_finished(failed ? RD_DICT_FAILED : RD_DICT_IDLE, failed ? r->detail : NULL);
+        }
+        s_dict_yield = false;
+        /* A failure of the update server waits DICT_RETRY_H hours; no Wi-Fi doesn't: the next
+         * sync with Wi-Fi up tries again (without a clock, the one try per start is spent). */
+        const bool wifi_failed = !held || s_dict_wifi_failed;
+        s_dict_wifi_failed = false;
+        const time_t now = time(NULL);
+        if (failed && !wifi_failed && rd_time_is_plausible((int64_t)now)) {
+            rd_settings_set_int("dict_try", (int)(now / 3600) + DICT_RETRY_H);
+        } else if (failed && wifi_failed && !rd_time_is_plausible((int64_t)now)) {
+            s_dict_tried_boot = false;
+        }
+    }
     s_long = false;
     portENTER_CRITICAL(&s_longs_mux);
     s_cur_long = -1;
@@ -1099,6 +1246,7 @@ done:
     }
     if (update_look) {
         weekly_update_check();
+        dict_after_sync();
     }
     if (held) {
         rd_wifi_release();
@@ -1115,9 +1263,11 @@ static void net_task(void *arg)
         /* Wake only when the radio's linger ends (or a job comes), not every second: with
          * Wi-Fi off this task sleeps through whole pages of reading. */
         if (xQueueReceive(s_q, &j, pdMS_TO_TICKS(rd_wifi_idle_wait_ms())) == pdTRUE) {
+            s_running_dict = j.kind == RD_JOB_DICT;
             s_running = true;
             run(&j);
             s_running = false;
+            s_running_dict = false;
             memset(j.wifi_pw, 0, sizeof(j.wifi_pw)); /* a Wi-Fi password doesn't linger on the stack */
         } else {
             rd_wifi_poll_idle();
@@ -1220,6 +1370,15 @@ void rd_net_drop_queued(void)
 bool rd_net_busy(void)
 {
     return s_running || (s_q && uxQueueMessagesWaiting(s_q) > 0);
+}
+
+bool rd_net_busy_but_dict(void)
+{
+    int waiting = s_q ? (int)uxQueueMessagesWaiting(s_q) : 0;
+    if (!s_running_dict && rd_net_has_job("", RD_JOB_DICT)) {
+        waiting--; /* the dictionary queued, not started: it steps aside too */
+    }
+    return (s_running && !s_running_dict) || waiting > 0;
 }
 
 bool rd_net_long_job(void)

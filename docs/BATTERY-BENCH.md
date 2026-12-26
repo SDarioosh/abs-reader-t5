@@ -174,8 +174,8 @@ around conversion was noise), M4 (modem sleep and TX cap, done).
 | Side button (PCA9535 over I2C) | read 10 times a second | PCA9535 INT (GPIO38) and BOOT (GPIO0) as low-level interrupts that also wake light sleep; one safety-net read every 2 s once INT has proved itself; back to 100 ms polling if INT misses a press, storms or stays low |
 | USB power check | every second | with the button safety net, every 2 s |
 | Network task | every second, Wi-Fi off or not | when the radio's 15 s linger ends, or every 15 s while it is off |
-| UI tick | every second (CPU at 40 MHz, see below) | unchanged; the battery is read from it once a minute |
-| Touch safety net | 1 s once INT is trusted (earlier work) | unchanged |
+| UI tick | every second (CPU at 40 MHz, see below) | unchanged; the battery is read from it once a minute (since slowed, see "Fewer idle wake-ups") |
+| Touch safety net | 1 s once INT is trusted (earlier work) | unchanged (since slowed, see "Fewer idle wake-ups") |
 
 That is about 13 wakes a second before (ten of them with an I2C transfer, which holds light
 sleep off while it runs) and about 2 to 3 after.
@@ -246,7 +246,8 @@ sleep off while it runs) and about 2 to 3 after.
 - The reader's background push (`push_now()`, every 5 minutes while pages turn) gives Wi-Fi
   the default 20 s; 8 s would be plenty for a known network and halves the worst case when
   one is out of range (the backoff above now bounds the repeats).
-- The reader's per-second tick only checks timers; nothing in it refreshes the panel.
+- The reader's per-second tick only checks timers; nothing in it refreshes the panel (it
+  now runs every 5 s, see "Fewer idle wake-ups").
 
 ### What to measure on the T5
 
@@ -272,3 +273,64 @@ All on battery, USB unplugged (USB holds light sleep off), meter in series with 
 | Reading, light off (mA) | | |
 | Reading, light 50 % (mA) | | |
 | BOOT wake to page (s) | | |
+
+## Glyphs unpacked once (perf-glyph-cache)
+
+Every letter on a page used to be unzipped from the compressed font each time it was drawn
+(docs/DESIGN.md "Drawing text"). Now each glyph is unzipped once into PSRAM and reused. The
+pixels drawn are identical (ctest `font_cache` checks every font). What the T5 should show:
+
+1. `power` on the console after 20 page turns: the new `draw:` line gives the last screen's
+   draw time in ms (before the panel update) and the cache's size. Compare the draw time with
+   main, where it isn't printed: on main, time a turn from tap to the panel starting to change.
+2. The `epd:` line (panel update times) should be unchanged; the panel's own refresh is not
+   touched here.
+3. `heap` after a few chapters and menus: internal free and largest block steady, PSRAM lower
+   by the cache's size (a few hundred KB) and then flat.
+4. A book with Greek or Cyrillic text, and the menus' arrows and check marks: they look as on
+   main.
+5. Reading current over 10 minutes with a turn every 30 s: page turns spend less time at
+   240 MHz, so the average should drop a little; the idle current between turns is unchanged.
+
+| | main | perf-glyph-cache |
+|---|---|---|
+| `draw:` time, reader page (ms) | n/a | |
+| Tap to page change (s) | | |
+| Reading, a turn every 30 s (mA) | | |
+
+## Fewer idle wake-ups (perf-idle-wakes)
+
+Two regular wakes were left while a page sits on screen: the UI tick (every second) and the
+touch safety net. Nothing in either refreshes the panel; each wake only takes the chip out of
+light sleep, and the touch one also reads the GT911 over I2C, which holds light sleep off
+while it runs.
+
+| Source | Before | After |
+|---|---|---|
+| UI tick (`ui_tick.h`) | every second on every screen | every 5 s on the reader, the library and menus; every second on Status, setup and phone setup, and while a toast is showing |
+| Touch safety net, INT trusted | every second | every 3 s (`TOUCH_IDLE_TRUSTED_MS`) |
+| Touch safety net after a wake | 250 ms until 3 touches came by INT again | the trust (or a missed INT) is kept in RTC memory, so it carries on at 3 s; a power cut starts it again |
+
+While reading with INT trusted that is about 2.2 wakes a second less than before (1 tick and
+1 safety-net read becoming 0.2 and 0.33), and in the first minutes after every wake about 4.
+
+What it costs: idle sleep can come up to 5 s late; a tap that the touch INT ever missed
+would wait up to 3 s once (it then falls back to 250 ms polling for good, as before). The
+position is still saved every 10 s at most, the battery read once a minute, and the
+background push still runs every 5 minutes.
+
+### What to measure on the T5
+
+1. `power` on the console: "ui tick: every 5000 ms" with a page on screen, "every 1000 ms"
+   on Status; the touch line shows INT trusted and a 3000 ms net.
+2. Reading current, light off, a page on screen, 1 minute, INT trusted (a few taps first):
+   main vs this branch.
+3. Sleep, wake with BOOT, and read the touch line at once: it should still say trusted.
+4. 30 taps and 20 page turns: every one must register at once. If the log ever says a touch
+   was found by a poll, report it.
+5. Leave it on the reader past the sleep time: it should sleep within 5 s of it.
+
+| State | main | perf-idle-wakes |
+|---|---|---|
+| Reading, light off (mA) | | |
+| Reading right after a wake (mA) | | |

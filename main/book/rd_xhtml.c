@@ -585,6 +585,10 @@ static void push(ctx_t *x, rd_xml_t *t, const char *local, const tag_info_t *inf
         }
         return;
     }
+    if (e->block) {
+        /* first, so an id on this element names its own block, not the text before it */
+        end_block(x);
+    }
     char v[256];
     if (x->nids > 0 && rd_xml_attr(t, "id", v, sizeof(v))) {
         for (int i = 0; i < x->nids; i++) {
@@ -629,9 +633,6 @@ static void push(ctx_t *x, rd_xml_t *t, const char *local, const tag_info_t *inf
     }
     if (e->style) {
         recompute_style(x);
-    }
-    if (e->block) {
-        end_block(x);
     }
     switch (e->tag) {
     case T_OL:
@@ -765,6 +766,18 @@ int rd_xhtml_convert(const char *doc, size_t len, rd_chapter_build_t *out, const
         rd_xml_local_name(&t, local, sizeof(local));
         const tag_info_t *info = lookup(local);
         if (tok == RX_START || tok == RX_EMPTY) {
+            if (info && info->tag == T_BODY) {
+                /* a <head> left open (HTML lets its end tag out) ends here, or the whole
+                 * body would be skipped with it */
+                for (int i = x->depth; i >= 1; i--) {
+                    if (strcmp(x->st[i].name, "head") == 0) {
+                        while (x->depth >= i) {
+                            pop(x);
+                        }
+                        break;
+                    }
+                }
+            }
             push(x, &t, local, info);
             if (tok == RX_EMPTY || is_void(local, info)) {
                 /* empty element: nothing inside; <p/> or <div/> just ends the block */
