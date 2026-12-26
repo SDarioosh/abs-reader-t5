@@ -560,6 +560,42 @@ def three_chapter_epub(bad=None, huge=None):
     return zip_bytes(parts)
 
 
+def toc_epub():
+    """TOC entries that land inside chapters: one file with more sections than a small table
+    holds, a heading right after text written directly in a div, a fragment written with
+    percent escapes, and an HTML chapter whose <head> is never closed."""
+    opf = """<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Signposts</dc:title></metadata>
+  <manifest><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+    <item id="many" href="many.xhtml" media-type="application/xhtml+xml"/>
+    <item id="div" href="div.xhtml" media-type="application/xhtml+xml"/>
+    <item id="loose" href="loose.html" media-type="text/html"/></manifest>
+  <spine><itemref idref="many"/><itemref idref="div"/><itemref idref="loose"/></spine>
+</package>
+"""
+    many = "\n".join(f'<h2 id="s{i}">Milestone {i}</h2>\n<p>The road past milestone {i} bends east.</p>'
+                     for i in range(90))
+    many += '\n<h2 id="caf\u00e9">The Caf\u00e9</h2>\n<p>Tea at the end of the road.</p>'
+    div = ('<div>A note written straight into the div.<h2 id="two">The Second Part</h2>'
+           '<p>After the heading.</p></div>')
+    loose = ("<html><head><title>Loose</title>\n<body><p>Text after a head that is never closed.</p>"
+             "</body></html>")
+    links = "".join(f'<li><a href="many.xhtml#s{i}">Milestone {i}</a></li>' for i in range(90))
+    links += '<li><a href="many.xhtml#caf%C3%A9">The Caf\u00e9</a></li>'
+    links += '<li><a href="div.xhtml">Div</a><ol><li><a href="div.xhtml#two">The Second Part</a></li></ol></li>'
+    links += '<li><a href="loose.html">Loose</a></li>'
+    nav = ('<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>'
+           f'<nav epub:type="toc"><ol>{links}</ol></nav></body></html>')
+    return zip_bytes([entry("mimetype", "application/epub+zip", method=0),
+                      entry("META-INF/container.xml", CONTAINER.format(opf="content.opf")),
+                      entry("content.opf", opf),
+                      entry("nav.xhtml", nav),
+                      entry("many.xhtml", xhtml("Many", many)),
+                      entry("div.xhtml", xhtml("Div", div)),
+                      entry("loose.html", loose)])
+
+
 def encryption(uri, algo):
     return f"""<?xml version="1.0"?>
 <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"
@@ -719,6 +755,8 @@ def main():
         "big-chapter.epub": big_chapter_epub(),
         "one-bad-chapter.epub": three_chapter_epub(bad="c2.xhtml"),
         "one-huge-chapter.epub": three_chapter_epub(huge="c2.xhtml"),
+        "bad-then-huge.epub": three_chapter_epub(bad="c1.xhtml", huge="c2.xhtml"),
+        "toc.epub": toc_epub(),
         "images.epub": images_epub(),
         "malformed.epub": b"PK\x03\x04 this is not really a zip file" + bytes(range(256)) * 4,
     }
