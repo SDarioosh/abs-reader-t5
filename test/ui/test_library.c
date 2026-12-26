@@ -81,6 +81,52 @@ void ui_progress_bar(EpdRect r, long done, long total)
     (void)total;
 }
 
+/* Every string the screens draw (gfx's text calls, wrapped by the linker: -Wl,--wrap), for
+ * checks of what a screen says. */
+static char g_text[64][200];
+static int g_ntext;
+
+static void note_text(const char *s)
+{
+    if (s && g_ntext < 64) {
+        snprintf(g_text[g_ntext++], sizeof(g_text[0]), "%s", s);
+    }
+}
+
+static bool drew(const char *s)
+{
+    for (int i = 0; i < g_ntext; i++) {
+        if (strcmp(g_text[i], s) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int __real_gfx_text(const EpdFont *f, int x, int y, const char *s, uint8_t color);
+int __real_gfx_text_fit(const EpdFont *f, int x, int y, int max_w, const char *s, uint8_t color);
+int __real_gfx_wrap(const EpdFont *f, int x, int y, int w, const char *s, uint8_t color, int skip_lines,
+                    int max_lines);
+
+int __wrap_gfx_text(const EpdFont *f, int x, int y, const char *s, uint8_t color)
+{
+    note_text(s);
+    return __real_gfx_text(f, x, y, s, color);
+}
+
+int __wrap_gfx_text_fit(const EpdFont *f, int x, int y, int max_w, const char *s, uint8_t color)
+{
+    note_text(s);
+    return __real_gfx_text_fit(f, x, y, max_w, s, color);
+}
+
+int __wrap_gfx_wrap(const EpdFont *f, int x, int y, int w, const char *s, uint8_t color, int skip_lines,
+                    int max_lines)
+{
+    note_text(s);
+    return __real_gfx_wrap(f, x, y, w, s, color, skip_lines, max_lines);
+}
+
 /* ---- the screen stack (ui_main.c's, reduced) ---- */
 
 static const ui_screen_t *g_stack[8];
@@ -542,6 +588,7 @@ static void clear_card(void)
 static void draw(void)
 {
     g_nhits = 0;
+    g_ntext = 0;
     g_page = g_pages = -1;
     gfx_begin(g_fb);
     memset(g_fb, 255, sizeof(g_fb));
@@ -783,6 +830,25 @@ static void test_removed_then_download_failed(void)
     CHECK_EQ_STR(g_opened, "detail keep1");
 }
 
+/* A book's page says how far it is read as every other place does (rounded down): on the last
+ * page of a long book, 99%, never 100% before it is finished. */
+static void test_detail_percent(void)
+{
+    clear_card();
+    memset(g_nvs, 0, sizeof(g_nvs));
+    add_book("long", "Long Book", 100, 0.997, 900, false);
+    g_app.signed_in = false;
+    ui_library_show(true);
+    draw();
+    CHECK(drew("Downloaded \xc2\xb7 99% read"));
+    CHECK(tap_stay(A_ROW, 0));
+    CHECK_EQ_STR(g_opened, "detail long");
+    draw();
+    CHECK(drew("Read: 99%"));
+    CHECK(!drew("Read: 100%"));
+    ui_pop();
+}
+
 int main(int argc, char **argv)
 {
     const char *work = argc > 1 ? argv[1] : "work";
@@ -793,6 +859,7 @@ int main(int argc, char **argv)
     test_reading_list();
     test_search_pages();
     test_removed_then_download_failed();
+    test_detail_percent();
     rm_rf(g_books);
     if (check_failures) {
         fprintf(stderr, "%d check(s) failed\n", check_failures);

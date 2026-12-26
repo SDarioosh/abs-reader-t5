@@ -112,7 +112,8 @@ static void det_draw(void)
         if (D.p.is_finished) {
             snprintf(line, sizeof(line), "Finished");
         } else {
-            snprintf(line, sizeof(line), "Read: %d%%%s", (int)(D.p.progress * 100 + 0.5),
+            /* rounded down, as the library and the footer say it: never 100% before the end */
+            snprintf(line, sizeof(line), "Read: %d%%%s", (int)(D.p.progress * 100.0 + 1e-6),
                      D.p.dirty ? ", not synced" : "");
         }
         gfx_text_fit(TEXT, COL_X, y + 20, COL_W, line, GFX_INK);
