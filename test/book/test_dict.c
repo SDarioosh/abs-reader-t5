@@ -331,6 +331,20 @@ static void test_formats(void)
         CHECK_EQ_STR(text, "/\xCB\x88h\xC9\x9bl\xC9\x99u/\na greeting\nsaid on meeting");
         rd_dict_close(d);
     }
+    /* capitals beyond Latin-1 (a word that starts a sentence, or set in capitals) */
+    d = rd_dict_open(dir_of("intl"), err, sizeof err);
+    CHECK(d != NULL);
+    if (d) {
+        EXPECT_HEAD(d, "\xC5\x81\xC4\x85ka", "\xC5\x82\xC4\x85ka");             /* Łąka */
+        EXPECT_HEAD(d, "\xC5\x81\xC4\x84KA", "\xC5\x82\xC4\x85ka");             /* ŁĄKA */
+        EXPECT_HEAD(d, "\xD0\xA1\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE", "\xD1\x81\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE"); /* Слово */
+        EXPECT_HEAD(d, "\xD0\xA1\xD0\x9B\xD0\x9E\xD0\x92\xD0\x9E", "\xD1\x81\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE"); /* СЛОВО */
+        EXPECT_HEAD(d, "\xD0\x81\xD0\xBB\xD0\xBA\xD0\xB0", "\xD1\x91\xD0\xBB\xD0\xBA\xD0\xB0"); /* Ёлка */
+        EXPECT_HEAD(d, "\xCE\x9B\xCF\x8C\xCE\xB3\xCE\xBF\xCF\x82", "\xCE\xBB\xCF\x8C\xCE\xB3\xCE\xBF\xCF\x82"); /* Λόγος */
+        EXPECT_HEAD(d, "\xCE\x9B\xCE\x8C\xCE\x93\xCE\x9F\xCE\xA3", "\xCE\xBB\xCF\x8C\xCE\xB3\xCE\xBF\xCF\x82"); /* ΛΌΓΟΣ */
+        EXPECT_HEAD(d, "\xC5\x92UVRE", "\xC5\x93uvre");                         /* ŒUVRE */
+        rd_dict_close(d);
+    }
     d = rd_dict_open(dir_of("long"), err, sizeof err);
     CHECK(d != NULL);
     if (d) {

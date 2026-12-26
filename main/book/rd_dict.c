@@ -1410,25 +1410,76 @@ void rd_dict_clean_word(const char *in, size_t len, char *out, size_t cap)
     out[b - a] = 0;
 }
 
+/* The small letter of a capital that is two bytes in UTF-8 and stays two: Latin-1, Latin
+ * Extended-A (Ł, Ő, Œ ...), Greek and Cyrillic; cp itself for anything else. last: cp ends
+ * the word (Greek's final sigma). */
+static uint32_t lower_cp(uint32_t cp, bool last)
+{
+    if (cp == 0x3A3) {
+        return last ? 0x3C2 : 0x3C3; /* Σ: ς or σ */
+    }
+    if ((cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) || (cp >= 0x391 && cp <= 0x3AB && cp != 0x3A2) ||
+        (cp >= 0x410 && cp <= 0x42F)) {
+        return cp + 0x20;
+    }
+    if (cp >= 0x400 && cp <= 0x40F) {
+        return cp + 0x50; /* Ѐ..Џ (Ё) */
+    }
+    if (cp >= 0x100 && cp <= 0x17F) {
+        if (cp == 0x130 || cp == 0x138 || cp == 0x149 || cp == 0x17F) {
+            return cp; /* İ (whose small letter is one byte), ĸ, ŉ, ſ */
+        }
+        if (cp == 0x178) {
+            return 0xFF; /* Ÿ */
+        }
+        if ((cp >= 0x139 && cp <= 0x148) || (cp >= 0x179 && cp <= 0x17E)) {
+            return (cp & 1) ? cp + 1 : cp; /* capitals on odd code points */
+        }
+        return (cp & 1) ? cp : cp + 1;
+    }
+    switch (cp) { /* Greek capitals with tonos */
+    case 0x386:
+        return 0x3AC;
+    case 0x388:
+    case 0x389:
+    case 0x38A:
+        return cp + 0x25;
+    case 0x38C:
+        return 0x3CC;
+    case 0x38E:
+    case 0x38F:
+        return cp + 0x3F;
+    default:
+        return cp;
+    }
+}
+
+/* in in small letters, the same length in bytes (rd_dict_candidates cuts a possessive from
+ * the word as written by the lowered one's length). */
 static void lower(const char *in, char *out, size_t cap)
 {
+    const unsigned char *s = (const unsigned char *)in;
+    const size_t len = strlen(in);
     size_t n = 0;
-    for (size_t i = 0; in[i] && n + 1 < cap; i++) {
-        unsigned char c = (unsigned char)in[i];
-        if (c >= 'A' && c <= 'Z') {
-            c += 32;
-        } else if (c == 0xC3 && in[i + 1] && n + 2 < cap) {
-            /* Latin-1 capitals À..Þ (not ×) */
-            unsigned char c2 = (unsigned char)in[i + 1];
-            if (c2 >= 0x80 && c2 <= 0x9E && c2 != 0x97) {
-                c2 += 0x20;
-            }
-            out[n++] = (char)c;
-            out[n++] = (char)c2;
-            i++;
+    for (size_t i = 0; i < len;) {
+        const size_t at = i;
+        const uint32_t cp = utf8_next(s, len, &i);
+        const size_t k = i - at;
+        if (n + k >= cap) {
+            break;
+        }
+        if (cp >= 'A' && cp <= 'Z') {
+            out[n++] = (char)(cp + 32);
             continue;
         }
-        out[n++] = (char)c;
+        const uint32_t lc = k == 2 ? lower_cp(cp, i == len) : cp;
+        if (lc != cp && lc >= 0x80 && lc < 0x800) {
+            out[n++] = (char)(0xC0 | lc >> 6);
+            out[n++] = (char)(0x80 | (lc & 0x3F));
+            continue;
+        }
+        memcpy(out + n, in + at, k);
+        n += k;
     }
     out[n] = 0;
 }
