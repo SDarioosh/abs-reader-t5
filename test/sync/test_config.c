@@ -166,14 +166,19 @@ static void wifi_lists(void)
     CHECK_EQ_STR(l[3].password, ""); /* nothing left behind */
     CHECK_EQ_INT(rd_wifilist_remove(l, n, "nope"), 3);
 
-    /* merge: the saved ones first, config.json's after, a name once (the saved one wins) */
+    /* merge: the saved ones first, config.json's after; the same name and password once, the
+     * same name with another password twice (the router's new password may be in either) */
     rd_wifi_net_t cfg[2] = {net("C", "from-config"), net("Home", "h")};
     rd_wifi_net_t all[RD_WIFI_MAX];
     const int m = rd_wifilist_merge(all, RD_WIFI_MAX, l, n, cfg, 2);
-    CHECK_EQ_INT(m, 4);
+    CHECK_EQ_INT(m, 5);
     CHECK_EQ_STR(all[2].ssid, "C");
     CHECK_EQ_STR(all[2].password, "pc");
-    CHECK_EQ_STR(all[3].ssid, "Home");
+    CHECK_EQ_STR(all[3].ssid, "C");
+    CHECK_EQ_STR(all[3].password, "from-config");
+    CHECK_EQ_STR(all[4].ssid, "Home");
+    rd_wifi_net_t same[1] = {net("C", "pc")};
+    CHECK_EQ_INT(rd_wifilist_merge(all, RD_WIFI_MAX, l, n, same, 1), 3);
     CHECK_EQ_INT(rd_wifilist_merge(all, 2, l, n, cfg, 2), 2); /* limited by max */
     CHECK_EQ_INT(rd_wifilist_merge(all, RD_WIFI_MAX, NULL, 0, cfg, 2), 2);
     CHECK_EQ_INT(rd_wifilist_merge(all, RD_WIFI_MAX, NULL, 0, NULL, 0), 0);
