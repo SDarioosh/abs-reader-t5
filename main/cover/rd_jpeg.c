@@ -530,6 +530,11 @@ static int decode_scan(dec_t *d, sink_t *k)
                 put_block(d, k, mx, my, coef, ac);
             }
             mcus++;
+            if (d->phantom * 8 - d->nbits > 0) {
+                /* the data ended (or a marker came) inside this MCU: a whole file never reads
+                 * past it, and the rest of the frame would be decoded from zero bits */
+                return RD_JPEG_E_FORMAT;
+            }
         }
     }
     if (d->phantom * 8 - d->nbits > 0) {

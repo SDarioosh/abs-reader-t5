@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../sync/check.h"
 #include "rd_jpeg.h"
@@ -55,8 +56,10 @@ static void pad(buf_t *o)
     }
 }
 
-/* DC table 0: the 12 categories as 4-bit codes 0..11. AC table 0: end of block alone, "0". */
-static void dc_term(buf_t *o, int diff)
+/* DC table 0: the 12 categories as 4-bit codes 0..11. AC table 0: end of block alone, "0",
+ * or (zero_ac) "00" for a term of size 1 (as in the usual tables, where zero bits are never an
+ * end of block) and "01" for the end of block. */
+static void dc_term(buf_t *o, int diff, bool zero_ac)
 {
     int s = 0;
     for (int a = diff < 0 ? -diff : diff; a; a >>= 1) {
@@ -66,7 +69,11 @@ static void dc_term(buf_t *o, int diff)
     if (s) {
         bits(o, (uint32_t)(diff < 0 ? diff - 1 : diff) & ((1u << s) - 1), s);
     }
-    bits(o, 0, 1); /* end of block */
+    if (zero_ac) {
+        bits(o, 1, 2);
+    } else {
+        bits(o, 0, 1); /* end of block */
+    }
 }
 
 typedef struct {
@@ -74,6 +81,7 @@ typedef struct {
     uint8_t sampling[3]; /* H << 4 | V */
     int restart;         /* MCUs per interval, 0 none */
     uint8_t q0;          /* the DC quantiser (the AC ones are 1) */
+    bool zero_ac;        /* AC table: zero bits decode as a term, not an end of block */
     /* the first component's DC term (quantised) for its block bx, by */
     int (*luma)(int bx, int by, void *arg);
     void *arg;
@@ -108,9 +116,13 @@ static uint8_t *make_jpeg(const jgen_t *g, size_t *len)
     for (int s = 0; s < 12; s++) {
         put(&o, (uint8_t)s);
     }
-    put(&o, 0xFF), put(&o, 0xC4), put16(&o, 2 + 17 + 1), put(&o, 0x10);
+    const int nac = g->zero_ac ? 2 : 1;
+    put(&o, 0xFF), put(&o, 0xC4), put16(&o, (unsigned)(2 + 17 + nac)), put(&o, 0x10);
     for (int l = 1; l <= 16; l++) {
-        put(&o, l == 1 ? 1 : 0);
+        put(&o, l == nac ? (uint8_t)nac : 0);
+    }
+    if (g->zero_ac) {
+        put(&o, 0x01);
     }
     put(&o, 0x00);
     if (g->restart) {
@@ -137,7 +149,7 @@ static uint8_t *make_jpeg(const jgen_t *g, size_t *len)
                 for (int by = 0; by < cv; by++) {
                     for (int bx = 0; bx < ch; bx++) {
                         const int dc = c == 0 ? g->luma(mx * ch + bx, my * cv + by, g->arg) : 0;
-                        dc_term(&o, dc - pred[c]);
+                        dc_term(&o, dc - pred[c], g->zero_ac);
                         pred[c] = dc;
                     }
                 }
@@ -242,6 +254,47 @@ static void test_dc_overflow(void)
     free(jpg);
 }
 
+/* ---- data that ends early ------------------------------------------------------------------ */
+
+static int luma_grey(int bx, int by, void *arg)
+{
+    (void)bx, (void)by, (void)arg;
+    return dc_for(100);
+}
+
+/* A picture cut short after its headers: the decoder used to go on through every block of
+ * the frame on zero bits (with the usual tables each one a block of terms to transform) before
+ * saying so, about half a second on
+ * the host for 8192 x 8192 and many seconds on the device, while a book converts. */
+static void test_cut_short(void)
+{
+    const jgen_t g = {.w = 8192, .h = 8192, .ncomp = 1, .sampling = {0x11}, .q0 = 1, .zero_ac = true,
+                      .luma = luma_grey};
+    size_t len;
+    uint8_t *jpg = make_jpeg(&g, &len);
+    size_t sos = 2;
+    while (sos + 1 < len && !(jpg[sos] == 0xFF && jpg[sos + 1] == 0xDA)) {
+        sos++;
+    }
+    const size_t cuts[] = {sos + 2 + 8 + 3, sos + 2 + 8 + 200, len / 2};
+    for (size_t i = 0; i < sizeof(cuts) / sizeof(cuts[0]); i++) {
+        rd_grey_t out;
+        const clock_t t0 = clock();
+        CHECK_EQ_INT(rd_jpeg_decode_builtin(jpg, cuts[i], 508, 904, &out), RD_JPEG_E_FORMAT);
+        const double s = (double)(clock() - t0) / CLOCKS_PER_SEC;
+        CHECK(out.px == NULL);
+        if (i < 2 && s > 0.3) {
+            fprintf(stderr, "cut at %zu: %.2f s to refuse\n", cuts[i], s);
+            CHECK(s <= 0.3);
+        }
+    }
+    rd_grey_t out;
+    CHECK_EQ_INT(rd_jpeg_decode_builtin(jpg, len, 508, 904, &out), RD_JPEG_OK); /* whole: fine */
+    CHECK(out.px && out.px[0] == 100);
+    rd_grey_free(&out);
+    free(jpg);
+}
+
 /* ---- the writer itself, on a layout every decoder takes ----------------------------------- */
 
 static int luma_pattern(int bx, int by, void *arg)
@@ -277,5 +330,6 @@ int main(void)
     test_plain();
     test_coarse_luma();
     test_dc_overflow();
+    test_cut_short();
     CHECK_DONE();
 }
