@@ -38,7 +38,8 @@ typedef struct {
 void rd_ota_small_add(rd_ota_small_t *b, const char *data, size_t n);
 /* The answer is complete with HTTP status `status`; suffix says which file it is. Returns its
  * length (buf NUL-terminated), 0 when the server has none (404: an older release), -1 when it
- * can't be used. */
+ * can't be used. A file that didn't fit is -1, except the release notes: their start, up to
+ * the last whole line that fitted. */
 int rd_ota_small_end(rd_ota_small_t *b, int status, const char *suffix);
 
 /* A CHANGELOG section (Markdown bullets) as one short plain paragraph for the dialog: the first

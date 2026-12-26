@@ -172,6 +172,29 @@ static void small_files(void)
     CHECK_EQ_INT(rd_ota_small_end(&big, 200, RD_OTA_DICT_SUFFIX), -1);
 }
 
+/* Release notes longer than the reader's buffer (0.3.0's were 8141 bytes of 8191): the Install
+ * dialog still gets what's new from their start, and the start is cut at a line end. */
+static void big_notes(void)
+{
+    enum { CAP = 8192 };
+    static char md[CAP], out[400];
+    rd_ota_small_t b = {.buf = md, .cap = CAP};
+    const char *first = "- Pages turn faster. Other text.\n";
+    rd_ota_small_add(&b, first, strlen(first));
+    char line[64];
+    snprintf(line, sizeof(line), "- Another change of the release, with words \xc3\xa9.\n");
+    for (int i = 0; i < 400; i++) { /* about 20 KB in pieces, as the HTTP client hands them */
+        rd_ota_small_add(&b, line, strlen(line));
+    }
+    const int n = rd_ota_small_end(&b, 200, RD_OTA_NOTES_SUFFIX);
+    CHECK(n > 0);
+    CHECK(n < CAP);
+    CHECK(n > 0 && md[n - 1] == '\n'); /* whole lines only */
+    CHECK_EQ_INT(strlen(md), n);
+    CHECK(rd_ota_notes_shorten(md, (size_t)(n > 0 ? n : 0), out, sizeof(out), 150) > 0);
+    CHECK(strncmp(out, "Pages turn faster.", 18) == 0);
+}
+
 /* ---- the log ---- */
 
 static void levels(void)
@@ -294,6 +317,7 @@ int main(void)
     RUN(versions);
     RUN(prerelease_versions);
     RUN(small_files);
+    RUN(big_notes);
     RUN(dict_lists);
     RUN(levels);
     RUN(scrub);
