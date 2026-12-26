@@ -134,6 +134,13 @@ static void test_wordnet(const char *name, int built)
     EXPECT_HEAD(d, "A", "a");
     EXPECT_HEAD(d, "caf\xC3\xA9", "caf\xC3\xA9");
     EXPECT_HEAD(d, "CAF\xC3\x89", "caf\xC3\xA9");
+    /* the ligatures \xC5\x93 and \xC3\xA6 of older and British books, spelt out in the dictionary */
+    EXPECT_HEAD(d, "\xC5\x93uvre", "oeuvre");
+    EXPECT_HEAD(d, "\xC5\x92uvre", "oeuvre");
+    EXPECT_HEAD(d, "\xC5\x93uvres", "oeuvre");
+    EXPECT_HEAD(d, "Encyclop\xC3\xA6" "dia", "encyclopaedia");
+    EXPECT_HEAD(d, "encyclop\xC3\xA6" "dia\xE2\x80\x99s", "encyclopaedia");
+    EXPECT_HEAD(d, "ENCYCLOP\xC3\x86" "DIAS", "encyclopaedia");
     /* "saw": its own entry and the verb it's a form of */
     CHECK_EQ_INT(look(d, "saw", &r), 1);
     CHECK_EQ_STR(r.head, "saw");

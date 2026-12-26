@@ -53,6 +53,7 @@ WORDS = [
     ("noun", "box", [("a container", "")], []),
     ("noun", "a", [("the first letter", "")], []),
     ("noun", "oeuvre", [("the works of an artist", "")], []),
+    ("noun", "encyclopaedia", [("a book of facts on many subjects", "")], []),
     ("noun", "caf\u00e9", [("a small restaurant", "")], []),
 ]
 EXC = {

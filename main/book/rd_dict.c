@@ -1459,32 +1459,33 @@ static bool ends(const char *s, size_t n, const char *suf)
     return n > k && !memcmp(s + n - k, suf, k);
 }
 
-int rd_dict_candidates(const char *word, char out[][RD_DICT_WORD_MAX], int max, int *own)
+/* æ and œ spelt out (ae, oe), as English dictionaries have them: "encyclopædia", "œuvre". The
+ * same length in bytes. */
+static void spell_ligatures(const char *in, char *out, size_t cap)
 {
-    int n = 0;
-    char low[RD_DICT_WORD_MAX];
-    lower(word, low, sizeof low);
-    const size_t wl = strlen(word), ll = strlen(low);
-    n = add_cand(out, n, max, word, wl, 1);
-    n = add_cand(out, n, max, low, ll, 1);
-    /* a possessive: John's, James' */
-    char base[RD_DICT_WORD_MAX];
-    snprintf(base, sizeof base, "%s", low);
-    size_t bl = ll;
-    if (bl > 2 && !strcmp(base + bl - 2, "'s")) {
-        bl -= 2;
-        n = add_cand(out, n, max, word, wl - 2, 1);
-    } else if (bl > 2 && base[bl - 1] == '\'' && base[bl - 2] == 's') {
-        bl -= 1;
-        n = add_cand(out, n, max, word, wl - 1, 1);
+    size_t n = 0;
+    for (size_t i = 0; in[i] && n + 1 < cap; i++) {
+        const unsigned char c = (unsigned char)in[i], c2 = (unsigned char)in[i + 1];
+        const char *rep = c == 0xC3 && c2 == 0xA6   ? "ae"
+                          : c == 0xC3 && c2 == 0x86 ? "Ae"
+                          : c == 0xC5 && c2 == 0x93 ? "oe"
+                          : c == 0xC5 && c2 == 0x92 ? "Oe"
+                                                    : NULL;
+        if (rep && n + 2 < cap) {
+            out[n++] = rep[0];
+            out[n++] = rep[1];
+            i++;
+            continue;
+        }
+        out[n++] = (char)c;
     }
-    base[bl] = 0;
-    n = add_cand(out, n, max, base, bl, 1);
-    if (own) {
-        *own = n;
-    }
-    /* inflections undone: WordNet's morphy rules (noun, verb, adjective; a stem + e before the
-     * bare stem: finest -> fine, not fin), then a few more */
+    out[n] = 0;
+}
+
+/* Inflections of base undone: WordNet's morphy rules (noun, verb, adjective; a stem + e before
+ * the bare stem: finest -> fine, not fin), then a few more. */
+static int undo_inflections(const char *base, size_t bl, char out[][RD_DICT_WORD_MAX], int n, int max)
+{
     static const char *const rules[][2] = {
         {"s", ""},     {"ses", "s"},  {"xes", "x"},  {"zes", "z"},  {"ches", "ch"}, {"shes", "sh"},
         {"men", "man"}, {"ies", "y"},  {"es", "e"},   {"es", ""},   {"ed", "e"},    {"ed", ""},
@@ -1512,6 +1513,44 @@ int rd_dict_candidates(const char *word, char out[][RD_DICT_WORD_MAX], int max, 
             isalpha((unsigned char)base[stem - 1])) {
             n = add_cand(out, n, max, base, stem - 1, 2);
         }
+    }
+    return n;
+}
+
+int rd_dict_candidates(const char *word, char out[][RD_DICT_WORD_MAX], int max, int *own)
+{
+    int n = 0;
+    char low[RD_DICT_WORD_MAX];
+    lower(word, low, sizeof low);
+    const size_t wl = strlen(word), ll = strlen(low);
+    n = add_cand(out, n, max, word, wl, 1);
+    n = add_cand(out, n, max, low, ll, 1);
+    /* a possessive: John's, James' */
+    char base[RD_DICT_WORD_MAX];
+    snprintf(base, sizeof base, "%s", low);
+    size_t bl = ll;
+    if (bl > 2 && !strcmp(base + bl - 2, "'s")) {
+        bl -= 2;
+        n = add_cand(out, n, max, word, wl - 2, 1);
+    } else if (bl > 2 && base[bl - 1] == '\'' && base[bl - 2] == 's') {
+        bl -= 1;
+        n = add_cand(out, n, max, word, wl - 1, 1);
+    }
+    base[bl] = 0;
+    n = add_cand(out, n, max, base, bl, 1);
+    /* with æ and œ spelt out (the lookup ignores ASCII case, so the base is enough) */
+    char spelt[RD_DICT_WORD_MAX];
+    spell_ligatures(base, spelt, sizeof spelt);
+    const bool lig = strcmp(spelt, base) != 0;
+    if (lig) {
+        n = add_cand(out, n, max, spelt, bl, 1);
+    }
+    if (own) {
+        *own = n;
+    }
+    n = undo_inflections(base, bl, out, n, max);
+    if (lig) {
+        n = undo_inflections(spelt, bl, out, n, max);
     }
     return n;
 }

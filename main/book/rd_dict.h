@@ -72,7 +72,7 @@ int rd_dict_lookup_exact(rd_dict_t *d, const char *key, char *text, size_t text_
 void rd_dict_clean_word(const char *in, size_t len, char *out, size_t cap);
 
 /* The forms of a cleaned word to try, in order: itself, lower case, without a possessive 's,
- * then English inflections undone (WordNet's morphy rules: houses -> house, carried -> carry,
+ * with æ and œ spelt out (ae, oe: "œuvre" -> oeuvre), then English inflections undone (WordNet's morphy rules: houses -> house, carried -> carry,
  * running -> run, bigger -> big, happily -> happy ...). Returns how many (at most max), no
  * form twice; *own (may be NULL) gets how many of them are the word's own forms (the rest are
  * inflections undone). */
