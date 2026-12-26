@@ -55,7 +55,7 @@ void ui_reader_sync_now(void);
 void ui_reader_close(void);
 double ui_reader_progress(void);
 int ui_reader_toc(const rd_toc_entry_t **out); /* the open book's contents */
-int ui_reader_spine(void);                      /* current chapter, -1 none */
+int ui_reader_toc_here(void);                   /* the contents entry of the page, -1 none */
 /* "Back to where I was" after a jump: the place's percent while it is offered, else -1; and
  * going there. */
 int ui_reader_back_pct(void);

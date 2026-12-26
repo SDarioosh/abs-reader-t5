@@ -92,3 +92,12 @@ if(RD_REAL_EPUB)
     add_test(NAME book_real COMMAND test_book_real ${RD_REAL_EPUB} ${CMAKE_CURRENT_BINARY_DIR}/work-real
                                     ${CMAKE_CURRENT_BINARY_DIR}/render-real)
 endif()
+
+# The reading screen (main/ui/ui_reader.c) compiled into its test with stand-ins for the board,
+# network, settings and other screens (reader_host/ holds the few ESP-IDF headers it names).
+add_executable(test_book_reader_ui test_reader_ui.c)
+target_include_directories(test_book_reader_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/reader_host
+    ${FW}/ui ${FW}/board ${FW}/app ${FW}/abs ${FW}/sync ${FW}/net ${FW}/storage)
+target_link_libraries(test_book_reader_ui PRIVATE rd_book_testutil)
+add_dependencies(test_book_reader_ui rd_test_epubs)
+add_test(NAME book_reader_ui COMMAND test_book_reader_ui ${EPUBS} ${CMAKE_CURRENT_BINARY_DIR}/work-reader-ui)
