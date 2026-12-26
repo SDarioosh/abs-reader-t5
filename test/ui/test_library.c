@@ -1003,6 +1003,44 @@ static void test_panel_cover_after_page(void)
     CHECK_EQ_INT(g_image_w[0], RD_MEDIUM_W);
 }
 
+/* The cover grid: the panel takes the first row of the first page, nine cells on each later
+ * page, and each cell opens the book under it, in the sort order shown. */
+static void test_grid_pages(void)
+{
+    clear_card();
+    memset(g_nvs, 0, sizeof(g_nvs));
+    char id[16], title[32];
+    for (int i = 0; i < 16; i++) { /* the panel's book and 15 more: 6 + 9 + 1 cells */
+        snprintf(id, sizeof(id), "g%02d", i);
+        snprintf(title, sizeof(title), "Grid %02d", i);
+        add_book(id, title, 100 + i, i == 0 ? 0.5 : 0, i == 0 ? 5000 : 0, false);
+    }
+    g_app.signed_in = false;
+    ui_library_show(true);
+    draw();
+    CHECK(tap(A_SORT, 0)); /* By title */
+    CHECK(tap(A_VIEW, 0)); /* the grid */
+    draw();
+    CHECK_EQ_INT(count_hits(A_CONTINUE), 1);
+    CHECK_EQ_INT(count_hits(A_ROW), 6);
+    CHECK_EQ_INT(g_pages, 3);
+    CHECK(tap(A_ROW, 0));
+    CHECK_EQ_STR(g_opened, "detail g00"); /* the panel's book is in the grid too */
+    swipe(GESTURE_SWIPE_UP);
+    draw();
+    CHECK_EQ_INT(count_hits(A_ROW), 9);
+    CHECK(tap(A_ROW, 0));
+    CHECK_EQ_STR(g_opened, "detail g06");
+    CHECK(tap(A_ROW, 8));
+    CHECK_EQ_STR(g_opened, "detail g14");
+    swipe(GESTURE_SWIPE_UP);
+    draw();
+    CHECK_EQ_INT(count_hits(A_ROW), 1);
+    CHECK(tap(A_ROW, 0));
+    CHECK_EQ_STR(g_opened, "detail g15");
+    CHECK(tap(A_VIEW, 0)); /* back to the list for the other tests */
+}
+
 int main(int argc, char **argv)
 {
     const char *work = argc > 1 ? argv[1] : "work";
@@ -1018,6 +1056,7 @@ int main(int argc, char **argv)
     test_long_utf8_names();
     test_mark_leaves_reading();
     test_panel_cover_after_page();
+    test_grid_pages();
     rm_rf(g_books);
     rm_rf(g_covers);
     if (check_failures) {
