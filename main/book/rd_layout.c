@@ -28,8 +28,9 @@
 #include "rd_layout.h"
 #include "rd_layout_internal.h"
 
-/* 3: pictures (2: hyphenation, widow/orphan and heading rules, blank paragraphs at a page top) */
-#define LAYOUT_VERSION 3
+/* 4: hyphens and ligatures the fonts lack measured as their lookalike letters (3: pictures;
+ * 2: hyphenation, widow/orphan and heading rules, blank paragraphs at a page top) */
+#define LAYOUT_VERSION 4
 #define PG_MAGIC "RDPG"
 
 /* ---- glyph advances ------------------------------------------------------------------------- */
@@ -51,6 +52,34 @@ static bool space_like(uint32_t cp)
     return cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F;
 }
 
+/* Characters books use that the fonts have no glyph for, and the letters that look the same:
+ * the hyphen U+2010 (Fira Sans lacks it), the non-breaking hyphen U+2011 (both fonts lack it;
+ * InDesign writes one for every non-breaking hyphen) and the Latin ligatures of books made
+ * from PDFs. Measured and drawn as those letters, not as the "?" fallback. NULL: none. */
+static const char *lookalike(uint32_t cp)
+{
+    switch (cp) {
+    case 0x2010:
+    case 0x2011:
+        return "-";
+    case 0xFB00:
+        return "ff";
+    case 0xFB01:
+        return "fi";
+    case 0xFB02:
+        return "fl";
+    case 0xFB03:
+        return "ffi";
+    case 0xFB04:
+        return "ffl";
+    case 0xFB05:
+    case 0xFB06:
+        return "st";
+    default:
+        return NULL;
+    }
+}
+
 static int glyph_adv(const EpdFont *f, uint32_t cp, int space, int fallback)
 {
     if (cp == 0xAD || cp == 0x200B) {
@@ -60,7 +89,34 @@ static int glyph_adv(const EpdFont *f, uint32_t cp, int space, int fallback)
     if (g) {
         return g->advance_x;
     }
+    const char *alike = lookalike(cp);
+    if (alike) {
+        int w = 0;
+        for (; *alike; alike++) {
+            g = epd_get_glyph(f, (uint8_t)*alike);
+            w += g ? g->advance_x : fallback;
+        }
+        return w;
+    }
     return space_like(cp) ? space : fallback;
+}
+
+/* The bytes to draw for code point cp (n bytes at src) in font f: itself when the font has
+ * it, else its lookalike letters, else the "?" fallback, which glyph_adv measured. Returns
+ * the length written to out (at most 4). */
+static size_t shown_bytes(const EpdFont *f, uint32_t cp, const char *src, uint32_t n, char *out)
+{
+    if (epd_get_glyph(f, cp)) {
+        memcpy(out, src, n);
+        return n;
+    }
+    const char *alike = lookalike(cp);
+    if (!alike) {
+        alike = "?";
+    }
+    const size_t len = strlen(alike);
+    memcpy(out, alike, len);
+    return len;
 }
 
 /* Metrics of a font, made once (fonts are static data, so the table never goes stale). */
@@ -625,7 +681,7 @@ static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, int hr
  * break_line needs to go on from there. */
 static int hyphen_run_at(bstyle_t *bs, const rd_block_t *b, uint32_t off)
 {
-    if (!bs->hyph || off == 0) {
+    if (!bs->hyph || off == 0 || off > b->text_len) {
         return 0;
     }
     /* the line before can only have ended with a hyphen if off is inside a word or right after
@@ -877,6 +933,43 @@ static bool pg_load(const char *path, uint32_t key, int spine, int nblocks, rd_c
     return ok;
 }
 
+/* A loaded table that can't be this chapter's (a damaged file on the card): page starts not
+ * in order, or past their block's text, would send the drawing outside the text. Block sizes
+ * come from book.idx, so this works without the chapter file; a non-linear chapter's last
+ * block has no size there and is checked when a page is drawn. */
+static bool pg_sane(rd_book_t *b, int spine, const rd_chapter_pages_t *p)
+{
+    int n = 0;
+    const uint32_t *starts = rd_book_block_starts(b, spine, &n);
+    const uint32_t size = rd_book_spine_size(b, spine); /* 0: not linear (or no text) */
+    if (p->starts[0].block != 0 || p->starts[0].offset != 0) {
+        return false;
+    }
+    for (int i = 0; i < p->npages; i++) {
+        const rd_pos_t *q = &p->starts[i];
+        if (i > 0 && (q->block < p->starts[i - 1].block ||
+                      (q->block == p->starts[i - 1].block && q->offset <= p->starts[i - 1].offset))) {
+            return false;
+        }
+        if (n <= 0 || !starts) {
+            if (q->block != 0 || q->offset != 0) {
+                return false;
+            }
+            continue;
+        }
+        const bool last = q->block + 1 >= n;
+        if (last && !size) {
+            continue;
+        }
+        const uint32_t end = last ? size : starts[q->block + 1];
+        const uint32_t len = end > starts[q->block] ? end - starts[q->block] : 0;
+        if (q->offset >= (len ? len : 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void pg_save(const char *path, uint32_t key, int spine, int nblocks, const rd_chapter_pages_t *p)
 {
     rd_buf_t b = {0};
@@ -914,7 +1007,10 @@ int rd_layout_chapter(rd_book_t *b, const char *cache_dir, int spine, const rd_l
     const char *dir = cache_dir ? cache_dir : rd_book_cache_dir(b);
     pg_path(path, sizeof(path), dir, key, spine);
     if (pg_load(path, key, spine, nblocks, out)) {
-        return 0;
+        if (pg_sane(b, spine, out)) {
+            return 0;
+        }
+        rd_layout_pages_free(out); /* laid out again, and saved over it */
     }
     const rd_chapter_t *ch = rd_book_chapter(b, spine);
     if (!ch) {
@@ -1024,21 +1120,16 @@ static void draw_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, const line_t
             fx = x;
             continue;
         }
-        if (fl && (st != fst || fl + n + 1 >= sizeof(frag))) {
+        if (fl && (st != fst || fl + 4 + 1 >= sizeof(frag))) {
             FLUSH();
         }
         if (!fl) {
             fx = x;
             fst = st;
         }
-        if (!epd_get_glyph(font_of(bs, st), cp)) {
-            /* not in the font: the fallback glyph, which the advance table measured */
-            cp = '?';
-            frag[fl++] = '?';
-        } else {
-            memcpy(frag + fl, b->text + i, n);
-            fl += n;
-        }
+        /* not in the font: its lookalike letters or the fallback glyph, as the advance table
+         * measured them */
+        fl += shown_bytes(font_of(bs, st), cp, b->text + i, n, frag + fl);
         x += adv(m, cp);
     }
     FLUSH();
@@ -1083,12 +1174,11 @@ static void draw_footer(draw_t *d, const lctx_t *c, const char *footer)
     for (uint32_t i = 0; i < llen; i += n) {
         uint32_t cp = utf8_at(footer, i, (uint32_t)llen, &n);
         int cw = adv(m, cp);
-        if (w + cw > room || o + n + 4 >= sizeof(buf)) {
+        if (w + cw > room || o + 4 + 4 >= sizeof(buf)) {
             cut = true;
             break;
         }
-        memcpy(buf + o, footer + i, n);
-        o += n;
+        o += shown_bytes(f, cp, footer + i, n, buf + o);
         w += cw;
     }
     if (cut) {
@@ -1233,7 +1323,6 @@ static void hit_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, int block, co
     const int x0 = x;
     for (uint32_t i = ln->start; i < ln->end; i += n) {
         uint32_t cp = utf8_at(b->text, i, b->text_len, &n);
-        const uint32_t orig = cp;
         uint8_t st = style_at(b, &ri, i);
         const fmet_t *m = met(bs, st);
         int w;
@@ -1244,12 +1333,9 @@ static void hit_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, int block, co
                 sp_i++;
             }
         } else {
-            if (!epd_get_glyph(font_of(bs, st), cp)) {
-                cp = '?';
-            }
-            w = adv(m, cp);
+            w = adv(m, cp); /* a missing glyph's lookalike or fallback, as drawn */
         }
-        if (word_letter(orig)) {
+        if (word_letter(cp)) {
             const int dist = d->hx < x ? x - d->hx : d->hx >= x + w ? d->hx - (x + w) + 1 : 0;
             if (dist < best) {
                 best = dist;
@@ -1285,7 +1371,7 @@ static void hit_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, int block, co
                 sp_i++;
             }
         } else {
-            w = adv(m, epd_get_glyph(font_of(bs, st), cp) ? cp : '?');
+            w = adv(m, cp);
         }
         if (i >= h->start && i < h->end) {
             if (bx0 < 0) {
@@ -1313,6 +1399,9 @@ static int walk_blocks(rd_book_t *bk, const lctx_t *c, const rd_block_t *blocks,
 {
     int y = 0, prev_after = 0;
     bool top = true;
+    if (from->block < 0 || (from->block < nblocks && from->offset > blocks[from->block].text_len)) {
+        return -1; /* a page start this chapter can't have (a damaged page table) */
+    }
     for (int i = from->block; i < nblocks; i++) {
         const rd_block_t *blk = &blocks[i];
         if (to && i > to->block) {
