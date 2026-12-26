@@ -190,8 +190,59 @@ static void test_cache(const char *dir)
     CHECK_EQ_INT(rd_layout_chapter(b, NULL, 2, &s, &g, &p2), 0);
     CHECK(p2.npages == p1.npages && memcmp(p1.starts, p2.starts, (size_t)p1.npages * sizeof(rd_pos_t)) == 0);
     rd_layout_pages_free(&p2);
+
+    /* a page table damaged inside (a flipped bit on the card): a page start past its block's
+     * text, or out of order, is not used either; the chapter is laid out again, same result */
+    for (int k = 0; k < 2; k++) {
+        FILE *ls = NULL;
+        char cmd[800], path[800] = "";
+        snprintf(cmd, sizeof(cmd), "ls %s/pages-*-0002.pg", dir);
+        ls = popen(cmd, "r");
+        CHECK(ls != NULL);
+        if (!ls || !fgets(path, sizeof(path), ls)) {
+            if (ls) {
+                pclose(ls);
+            }
+            break;
+        }
+        pclose(ls);
+        path[strcspn(path, "\n")] = 0;
+        FILE *f = fopen(path, "r+b");
+        CHECK(f != NULL && p1.npages > 3);
+        if (!f || p1.npages <= 3) {
+            if (f) {
+                fclose(f);
+            }
+            break;
+        }
+        /* page 2's entry: u32 block, u32 offset after the 24-byte header */
+        const uint32_t blk = k ? (uint32_t)p1.starts[0].block : (uint32_t)p1.starts[2].block,
+                       off = k ? 0u : 0x40000000u;
+        const uint8_t le[8] = {(uint8_t)blk, (uint8_t)(blk >> 8), (uint8_t)(blk >> 16), (uint8_t)(blk >> 24),
+                               (uint8_t)off, (uint8_t)(off >> 8), (uint8_t)(off >> 16), (uint8_t)(off >> 24)};
+        CHECK(fseek(f, 24 + 8 * (k ? 3 : 2), SEEK_SET) == 0 && fwrite(le, 1, 8, f) == 8);
+        fclose(f);
+        CHECK_EQ_INT(rd_layout_chapter(b, NULL, 2, &s, &g, &p2), 0);
+        CHECK(p2.npages == p1.npages && memcmp(p1.starts, p2.starts, (size_t)p1.npages * sizeof(rd_pos_t)) == 0);
+        static uint8_t fb[HOST_FB_W * HOST_FB_H];
+        for (int p = 0; p < p2.npages; p++) {
+            CHECK_EQ_INT(rd_layout_render(b, &p2, 2, p, &s, &g, fb, NULL), 0);
+        }
+        rd_layout_pages_free(&p2);
+    }
     rd_layout_pages_free(&p1);
     rd_book_close(b);
+
+    /* where book.idx can't tell (a non-linear chapter's last block), drawing a start past the
+     * text is an error, not a read outside it */
+    static const char text[] = "Short words in a paragraph";
+    static const rd_run_t run0[1] = {{0, 0}};
+    const rd_block_t blk = {.kind = RD_BLK_PARA, .text = text, .text_len = sizeof(text) - 1, .runs = run0,
+                            .nruns = 1, .cfi_path = ""};
+    rd_pos_t bad[2] = {{0, 0, 0}, {0, 0, 0x40000000u}};
+    const rd_chapter_pages_t bp = {bad, 2};
+    CHECK_EQ_INT(rd_layout_walk_blocks(&blk, 1, &bp, 1, &s, &g, "en", NULL, NULL, NULL), -1);
+    CHECK_EQ_INT(rd_layout_walk_blocks(&blk, 1, &bp, 0, &s, &g, "en", NULL, NULL, NULL), 0);
 }
 
 /* Ink stays in the text column and above the footer, and every character has a glyph. */

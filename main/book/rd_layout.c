@@ -681,7 +681,7 @@ static void break_line(bstyle_t *bs, const rd_block_t *b, uint32_t start, int hr
  * break_line needs to go on from there. */
 static int hyphen_run_at(bstyle_t *bs, const rd_block_t *b, uint32_t off)
 {
-    if (!bs->hyph || off == 0) {
+    if (!bs->hyph || off == 0 || off > b->text_len) {
         return 0;
     }
     /* the line before can only have ended with a hyphen if off is inside a word or right after
@@ -933,6 +933,43 @@ static bool pg_load(const char *path, uint32_t key, int spine, int nblocks, rd_c
     return ok;
 }
 
+/* A loaded table that can't be this chapter's (a damaged file on the card): page starts not
+ * in order, or past their block's text, would send the drawing outside the text. Block sizes
+ * come from book.idx, so this works without the chapter file; a non-linear chapter's last
+ * block has no size there and is checked when a page is drawn. */
+static bool pg_sane(rd_book_t *b, int spine, const rd_chapter_pages_t *p)
+{
+    int n = 0;
+    const uint32_t *starts = rd_book_block_starts(b, spine, &n);
+    const uint32_t size = rd_book_spine_size(b, spine); /* 0: not linear (or no text) */
+    if (p->starts[0].block != 0 || p->starts[0].offset != 0) {
+        return false;
+    }
+    for (int i = 0; i < p->npages; i++) {
+        const rd_pos_t *q = &p->starts[i];
+        if (i > 0 && (q->block < p->starts[i - 1].block ||
+                      (q->block == p->starts[i - 1].block && q->offset <= p->starts[i - 1].offset))) {
+            return false;
+        }
+        if (n <= 0 || !starts) {
+            if (q->block != 0 || q->offset != 0) {
+                return false;
+            }
+            continue;
+        }
+        const bool last = q->block + 1 >= n;
+        if (last && !size) {
+            continue;
+        }
+        const uint32_t end = last ? size : starts[q->block + 1];
+        const uint32_t len = end > starts[q->block] ? end - starts[q->block] : 0;
+        if (q->offset >= (len ? len : 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void pg_save(const char *path, uint32_t key, int spine, int nblocks, const rd_chapter_pages_t *p)
 {
     rd_buf_t b = {0};
@@ -970,7 +1007,10 @@ int rd_layout_chapter(rd_book_t *b, const char *cache_dir, int spine, const rd_l
     const char *dir = cache_dir ? cache_dir : rd_book_cache_dir(b);
     pg_path(path, sizeof(path), dir, key, spine);
     if (pg_load(path, key, spine, nblocks, out)) {
-        return 0;
+        if (pg_sane(b, spine, out)) {
+            return 0;
+        }
+        rd_layout_pages_free(out); /* laid out again, and saved over it */
     }
     const rd_chapter_t *ch = rd_book_chapter(b, spine);
     if (!ch) {
@@ -1359,6 +1399,9 @@ static int walk_blocks(rd_book_t *bk, const lctx_t *c, const rd_block_t *blocks,
 {
     int y = 0, prev_after = 0;
     bool top = true;
+    if (from->block < 0 || (from->block < nblocks && from->offset > blocks[from->block].text_len)) {
+        return -1; /* a page start this chapter can't have (a damaged page table) */
+    }
     for (int i = from->block; i < nblocks; i++) {
         const rd_block_t *blk = &blocks[i];
         if (to && i > to->block) {
