@@ -1373,6 +1373,10 @@ void rd_dict_clean_word(const char *in, size_t len, char *out, size_t cap)
         case 0x2032:
             put_word(&o, "'", 1);
             break;
+        case 0x2010:
+        case 0x2011:
+            put_word(&o, "-", 1); /* the hyphens rd_layout_word_at joins a compound across */
+            break;
         case 0x00AD:
         case 0x200B:
         case 0x200C:
