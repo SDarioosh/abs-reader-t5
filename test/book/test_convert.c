@@ -299,6 +299,19 @@ static void test_unclosed_head(void)
     rd_book_close(b);
 }
 
+static void test_toc_percent_fragment(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    /* href="many.xhtml#caf%C3%A9" is the element with id="café" */
+    CHECK_EQ_STR(toc_text(b, toc_entry(b, "The Caf\xC3\xA9")), "The Caf\xC3\xA9");
+    rd_book_close(b);
+}
+
 static void expect_error(const char *name, const char *want)
 {
     char dir[512], err[128] = "";
@@ -614,5 +627,6 @@ int main(int argc, char **argv)
     test_toc_after_div_text();
     test_bad_then_huge();
     test_unclosed_head();
+    test_toc_percent_fragment();
     T_DONE();
 }

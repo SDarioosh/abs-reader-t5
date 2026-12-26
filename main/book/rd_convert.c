@@ -129,7 +129,17 @@ static void resolve(const char *base_file, const char *href, char *out, size_t c
     rel[n] = 0;
     const char *hash = strchr(href, '#');
     if (hash && frag && fcap) {
-        snprintf(frag, fcap, "%s", hash + 1);
+        /* percent-decoded like the path: "#caf%C3%A9" is the element with id="café" */
+        size_t k = 0;
+        for (const char *f = hash + 1; *f && k < fcap - 1;) {
+            if (*f == '%' && hexv(f[1]) >= 0 && hexv(f[2]) >= 0) {
+                frag[k++] = (char)(hexv(f[1]) * 16 + hexv(f[2]));
+                f += 3;
+            } else {
+                frag[k++] = *f++;
+            }
+        }
+        frag[k] = 0;
     }
     char joined[768];
     if (rel[0] == '/') {
