@@ -766,6 +766,18 @@ int rd_xhtml_convert(const char *doc, size_t len, rd_chapter_build_t *out, const
         rd_xml_local_name(&t, local, sizeof(local));
         const tag_info_t *info = lookup(local);
         if (tok == RX_START || tok == RX_EMPTY) {
+            if (info && info->tag == T_BODY) {
+                /* a <head> left open (HTML lets its end tag out) ends here, or the whole
+                 * body would be skipped with it */
+                for (int i = x->depth; i >= 1; i--) {
+                    if (strcmp(x->st[i].name, "head") == 0) {
+                        while (x->depth >= i) {
+                            pop(x);
+                        }
+                        break;
+                    }
+                }
+            }
             push(x, &t, local, info);
             if (tok == RX_EMPTY || is_void(local, info)) {
                 /* empty element: nothing inside; <p/> or <div/> just ends the block */

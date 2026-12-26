@@ -279,6 +279,26 @@ static void test_bad_then_huge(void)
     rd_book_close(b);
 }
 
+static void test_unclosed_head(void)
+{
+    char dir[512];
+    rd_book_t *b = t_open("toc.epub", dir, sizeof(dir));
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    /* <head> never closed (HTML lets the end tag out): <body> still starts the text, as an
+     * HTML parser reads it (a sibling of <head>, so /4) */
+    const rd_block_t *bl;
+    const int n = rd_book_load_chapter(b, 2, &bl);
+    CHECK_EQ_INT(n, 1);
+    if (n == 1) {
+        check_block(bl, n, 0, RD_BLK_PARA, "Text after a head that is never closed.", "/4/2");
+    }
+    CHECK(rd_book_spine_size(b, 2) > 0);
+    rd_book_close(b);
+}
+
 static void expect_error(const char *name, const char *want)
 {
     char dir[512], err[128] = "";
@@ -593,5 +613,6 @@ int main(int argc, char **argv)
     test_toc_many();
     test_toc_after_div_text();
     test_bad_then_huge();
+    test_unclosed_head();
     T_DONE();
 }
