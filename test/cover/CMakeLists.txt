@@ -26,3 +26,9 @@ find_package(ZLIB REQUIRED)
 add_executable(test_png test_png.c)
 target_link_libraries(test_png PRIVATE rd_cover_core PNG::PNG ZLIB::ZLIB)
 add_test(NAME cover_png COMMAND test_png)
+
+# The built-in JPEG decoder (main/cover/rd_jpeg.c) on flat-block files written by the test
+# itself, so it needs no libjpeg: unusual sampling factors, restart intervals, extreme terms.
+add_executable(test_jpeg_builtin test_jpeg_builtin.c)
+target_link_libraries(test_jpeg_builtin PRIVATE rd_cover_core)
+add_test(NAME cover_jpeg_builtin COMMAND test_jpeg_builtin)

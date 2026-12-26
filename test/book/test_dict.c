@@ -48,6 +48,8 @@ static void test_words(void)
     CHECK_EQ_STR(out, "finest");
     rd_dict_clean_word("hy\xC2\xADphen\xE2\x80\x8B", 11, out, sizeof out);
     CHECK_EQ_STR(out, "hyphen");
+    rd_dict_clean_word("well\xE2\x80\x91known", 12, out, sizeof out);
+    CHECK_EQ_STR(out, "well-known");
     rd_dict_clean_word("'tis.", 5, out, sizeof out);
     CHECK_EQ_STR(out, "tis");
     rd_dict_clean_word("Ma\xC3\xAFt\xC3\xA9", 7, out, sizeof out);
@@ -130,10 +132,22 @@ static void test_wordnet(const char *name, int built)
     EXPECT_HEAD(d, "happily", "happy");
     EXPECT_HEAD(d, "boxes", "box");
     EXPECT_HEAD(d, "well-known", "well-known");
+    EXPECT_HEAD(d, "well\xE2\x80\x90known", "well-known"); /* U+2010 hyphen, as typeset books have it */
+    EXPECT_HEAD(d, "Well\xE2\x80\x91known", "well-known"); /* U+2011 non-breaking hyphen */
+    /* a compound the dictionary has open, as books often hyphenate it */
+    EXPECT_HEAD(d, "ice-cream", "ice cream");
+    EXPECT_HEAD(d, "Ice\xE2\x80\x91" "creams", "ice cream");
     EXPECT_HEAD(d, "paris", "Paris");
     EXPECT_HEAD(d, "A", "a");
     EXPECT_HEAD(d, "caf\xC3\xA9", "caf\xC3\xA9");
     EXPECT_HEAD(d, "CAF\xC3\x89", "caf\xC3\xA9");
+    /* the ligatures \xC5\x93 and \xC3\xA6 of older and British books, spelt out in the dictionary */
+    EXPECT_HEAD(d, "\xC5\x93uvre", "oeuvre");
+    EXPECT_HEAD(d, "\xC5\x92uvre", "oeuvre");
+    EXPECT_HEAD(d, "\xC5\x93uvres", "oeuvre");
+    EXPECT_HEAD(d, "Encyclop\xC3\xA6" "dia", "encyclopaedia");
+    EXPECT_HEAD(d, "encyclop\xC3\xA6" "dia\xE2\x80\x99s", "encyclopaedia");
+    EXPECT_HEAD(d, "ENCYCLOP\xC3\x86" "DIAS", "encyclopaedia");
     /* "saw": its own entry and the verb it's a form of */
     CHECK_EQ_INT(look(d, "saw", &r), 1);
     CHECK_EQ_STR(r.head, "saw");
@@ -322,6 +336,20 @@ static void test_formats(void)
     if (d) {
         CHECK_EQ_INT(look(d, "Hello", &r), 1);
         CHECK_EQ_STR(text, "/\xCB\x88h\xC9\x9bl\xC9\x99u/\na greeting\nsaid on meeting");
+        rd_dict_close(d);
+    }
+    /* capitals beyond Latin-1 (a word that starts a sentence, or set in capitals) */
+    d = rd_dict_open(dir_of("intl"), err, sizeof err);
+    CHECK(d != NULL);
+    if (d) {
+        EXPECT_HEAD(d, "\xC5\x81\xC4\x85ka", "\xC5\x82\xC4\x85ka");             /* Łąka */
+        EXPECT_HEAD(d, "\xC5\x81\xC4\x84KA", "\xC5\x82\xC4\x85ka");             /* ŁĄKA */
+        EXPECT_HEAD(d, "\xD0\xA1\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE", "\xD1\x81\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE"); /* Слово */
+        EXPECT_HEAD(d, "\xD0\xA1\xD0\x9B\xD0\x9E\xD0\x92\xD0\x9E", "\xD1\x81\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE"); /* СЛОВО */
+        EXPECT_HEAD(d, "\xD0\x81\xD0\xBB\xD0\xBA\xD0\xB0", "\xD1\x91\xD0\xBB\xD0\xBA\xD0\xB0"); /* Ёлка */
+        EXPECT_HEAD(d, "\xCE\x9B\xCF\x8C\xCE\xB3\xCE\xBF\xCF\x82", "\xCE\xBB\xCF\x8C\xCE\xB3\xCE\xBF\xCF\x82"); /* Λόγος */
+        EXPECT_HEAD(d, "\xCE\x9B\xCE\x8C\xCE\x93\xCE\x9F\xCE\xA3", "\xCE\xBB\xCF\x8C\xCE\xB3\xCE\xBF\xCF\x82"); /* ΛΌΓΟΣ */
+        EXPECT_HEAD(d, "\xC5\x92UVRE", "\xC5\x93uvre");                         /* ŒUVRE */
         rd_dict_close(d);
     }
     d = rd_dict_open(dir_of("long"), err, sizeof err);

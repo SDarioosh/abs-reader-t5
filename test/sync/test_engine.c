@@ -222,6 +222,18 @@ static void late_echo_of_a_page_we_turned_back_from_is_not_another_device(void)
     CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_OK);
     CHECK_EQ_STR(fake_abs_find(&e.srv, "x")->loc, page_back);
     CHECK(!p.dirty);
+
+    /* The same, but nothing pulls and the reader's next push comes 5 minutes later: the
+     * late echo is still ours, so the turn back is pushed. */
+    rd_sync_local_change(&e.sync, &p, "5:10:0", page_n, 0.42, false);
+    e.srv.during_patch = turn_back_during_patch;
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_OK);
+    CHECK(p.dirty);
+    CHECK_EQ_STR(fake_abs_find(&e.srv, "x")->loc, page_n);
+    dev_ms += 5 * 60000;
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_OK);
+    CHECK_EQ_STR(fake_abs_find(&e.srv, "x")->loc, page_back);
+    CHECK(!p.dirty);
     rm_book("x");
 }
 
@@ -421,6 +433,79 @@ static void failed_push_stays_dirty(void)
     rm_book("x");
 }
 
+/* Read here offline, then read further on the phone: the page queued here is older than the
+ * phone's, so when the T5 is back online it must not overwrite the phone's position. */
+static void a_queued_offline_page_does_not_overwrite_a_newer_one_from_another_device(void)
+{
+    env_t e;
+    env_init(&e, 0);
+    add_book("x");
+    rd_progress_t p = load(&e, "x");
+    rd_push_log_t log = {0};
+    rd_sync_local_change(&e.sync, &p, "1:0:0", "epubcfi(/6/4!/4)", 0.1, false);
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_OK);
+
+    /* On the train: pages turned, the push on close finds no network. */
+    dev_ms += 60000;
+    rd_sync_local_change(&e.sync, &p, "3:0:0", "epubcfi(/6/8!/4)", 0.3, false);
+    e.http.down = true;
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_ERR_NETWORK);
+    CHECK_EQ_INT(rd_sync_save(&e.sync, &p), 0);
+    e.http.down = false;
+
+    /* An hour later the phone reads on from there. */
+    dev_ms += 60 * 60000LL;
+    fake_abs_put(&e.srv, "x", "epubcfi(/6/14!/4)", 0.6, false, 0);
+
+    /* Home again, the T5 syncs its library: the phone's place stays, and is taken here. */
+    dev_ms += 60 * 60000LL;
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK);
+    CHECK_EQ_STR(fake_abs_find(&e.srv, "x")->loc, "epubcfi(/6/14!/4)");
+    CHECK_NEAR(fake_abs_find(&e.srv, "x")->prog, 0.6, 0);
+    rd_progress_t f = load(&e, "x");
+    CHECK_EQ_STR(f.ebook_location, "epubcfi(/6/14!/4)");
+    CHECK(!f.dirty);
+
+    /* The same with the book still open (the push before sleep, then "Sync now"): the push
+     * leaves the server alone and the pull that follows offers the phone's place. */
+    dev_ms += 60000;
+    p = load(&e, "x");
+    rd_sync_local_change(&e.sync, &p, "5:0:0", "epubcfi(/6/10!/4)", 0.5, false);
+    p.local_updated_at = fake_abs_find(&e.srv, "x")->last_update - 60000; /* read before the phone */
+    fake_abs_put(&e.srv, "x", "epubcfi(/6/16!/4)", 0.7, false, 0);
+    dev_ms += 10 * 60000LL;
+    int patches = e.srv.npatch;
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_OK);
+    CHECK_EQ_INT(e.srv.npatch, patches);
+    CHECK_EQ_STR(fake_abs_find(&e.srv, "x")->loc, "epubcfi(/6/16!/4)");
+    CHECK(p.dirty); /* unchanged: the pull decides */
+    bool changed = false;
+    CHECK_EQ_INT(rd_sync_pull(&e.sync, &p, &log, &changed), ABS_OK);
+    CHECK(changed);
+    CHECK_EQ_STR(p.ebook_location, "epubcfi(/6/16!/4)");
+
+    /* A check that can't reach the server (offline, a revoked key) keeps the page queued. */
+    rd_sync_local_change(&e.sync, &p, "8:0:0", "epubcfi(/6/18!/4)", 0.8, false);
+    dev_ms += 10 * 60000LL;
+    e.http.down = true;
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_ERR_NETWORK);
+    CHECK(p.dirty);
+    e.http.down = false;
+    strcpy(e.client.tokens.access, "revoked");
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_ERR_UNAUTHORIZED);
+    CHECK(p.dirty);
+    strcpy(e.client.tokens.access, "t");
+
+    /* A page turned here after the phone's save is still pushed. */
+    dev_ms += 10 * 60000LL;
+    rd_sync_local_change(&e.sync, &p, "9:0:0", "epubcfi(/6/20!/4)", 0.9, false);
+    dev_ms += 10 * 60000LL;
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_OK);
+    CHECK(!p.dirty);
+    CHECK_EQ_STR(fake_abs_find(&e.srv, "x")->loc, "epubcfi(/6/20!/4)");
+    rm_book("x");
+}
+
 static void clock_skew_learned_from_date_headers(void)
 {
     /* The device runs 10 minutes fast. Without the offset, another device's save made 2
@@ -591,6 +676,7 @@ int main(void)
     RUN(mark_unread_deletes_the_server_record_by_its_id);
     RUN(reading_elsewhere_after_marking_unread_wins_over_the_delete);
     RUN(failed_push_stays_dirty);
+    RUN(a_queued_offline_page_does_not_overwrite_a_newer_one_from_another_device);
     RUN(clock_skew_learned_from_date_headers);
     RUN(sync_all_pushes_pulls_and_resets);
     RUN(sync_all_keeps_a_record_pushed_just_before_the_list);

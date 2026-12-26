@@ -66,13 +66,14 @@ int rd_dict_lookup(rd_dict_t *d, const char *word, char *text, size_t text_cap, 
 int rd_dict_lookup_exact(rd_dict_t *d, const char *key, char *text, size_t text_cap, rd_dict_result_t *out,
                          char *err, size_t err_len);
 
-/* A word from a book's text, ready to look up: curly apostrophes become ', soft hyphens and
- * zero-width characters go, ligatures (U+FB00..FB04) are spelt out, leading and trailing
- * apostrophes and dots are dropped. len bytes of in; out gets at most cap-1 bytes. */
+/* A word from a book's text, ready to look up: curly apostrophes become ', the hyphens U+2010
+ * and U+2011 become -, soft hyphens and zero-width characters go, ligatures (U+FB00..FB04)
+ * are spelt out, leading and trailing apostrophes and dots are dropped. len bytes of in; out gets at most cap-1 bytes. */
 void rd_dict_clean_word(const char *in, size_t len, char *out, size_t cap);
 
 /* The forms of a cleaned word to try, in order: itself, lower case, without a possessive 's,
- * then English inflections undone (WordNet's morphy rules: houses -> house, carried -> carry,
+ * with æ and œ spelt out (ae, oe: "œuvre" -> oeuvre), a hyphenated compound open ("ice-cream"
+ * -> ice cream), then English inflections undone (WordNet's morphy rules: houses -> house, carried -> carry,
  * running -> run, bigger -> big, happily -> happy ...). Returns how many (at most max), no
  * form twice; *own (may be NULL) gets how many of them are the word's own forms (the rest are
  * inflections undone). */

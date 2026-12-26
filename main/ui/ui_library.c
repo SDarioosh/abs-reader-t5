@@ -510,6 +510,20 @@ void ui_library_card_changed(void)
     L.dl_stale = true;
 }
 
+/* A rescan only reads progress.json again for a book it knows, so a removed book is forgotten
+ * here: its folder may come back before the next rescan without book.epub (Download again on
+ * its page, then a dropped connection keeps the .part), and it would still be listed as on
+ * the card, and missing from Reading as a book started elsewhere. */
+void ui_library_book_removed(const char *item_id)
+{
+    const int k = find_dl_index(item_id);
+    if (k >= 0) {
+        memmove(&L.dl[k], &L.dl[k + 1], (size_t)(L.ndl - k - 1) * sizeof(dl_t));
+        L.ndl--;
+    }
+    L.dl_stale = true;
+}
+
 void ui_library_sleep_book(const char *item_id, const char *title, ui_sleep_book_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -942,10 +956,16 @@ static void lib_draw(void)
     }
     memset(L.row_missing, 0, sizeof(L.row_missing));
     draw_tabs();
+    /* The page left last may be past the end now (its books deleted, finished, or moved into
+     * the panel): the last page that has books, before anything of it is drawn. */
+    const int pages = L.tab == 0 ? (R.n == 0 && !panel_shown() ? 1 : tab_pages(R.n))
+                                 : (L.ndl == 0 ? 1 : tab_pages(L.ndl));
+    if (L.page[L.tab] >= pages) {
+        L.page[L.tab] = pages - 1;
+    }
     if (L.page[L.tab] == 0 && lead()) {
         note_row(0, draw_panel());
     }
-    int pages = 1;
     if (L.tab == 0) {
         if (R.n == 0 && !panel_shown()) {
             if (!online()) {
@@ -960,7 +980,6 @@ static void lib_draw(void)
                 draw_message("Nothing in progress. Tap Search to find a book, or open one under On this reader.");
             }
         } else {
-            pages = tab_pages(R.n);
             for (int i = 0; i < ROWS; i++) {
                 const int k = slot_item(L.page[0], i);
                 if (k >= R.n) {
@@ -978,7 +997,6 @@ static void lib_draw(void)
                              ? "Nothing downloaded yet. Search for a book and tap Download on its page."
                              : rd_sd_state_text(rd_sd_state()));
         } else {
-            pages = tab_pages(L.ndl);
             for (int i = 0; i < per_page(); i++) {
                 const int k = slot_item(L.page[1], i);
                 if (k >= L.ndl) {
@@ -990,9 +1008,6 @@ static void lib_draw(void)
                 }
             }
         }
-    }
-    if (L.page[L.tab] >= pages) {
-        L.page[L.tab] = pages - 1;
     }
     const int bw = 140, bh = ROW_H - 8;
     ui_button((EpdRect){MARGIN, ROW_Y, bw, bh}, "Settings", A_STATUS, 0, false);
@@ -1175,6 +1190,14 @@ static void lib_job(const rd_job_result_t *r)
         break;
     case RD_JOB_DOWNLOAD:
         L.dl_stale = true;
+        break;
+    case RD_JOB_COVER:
+        /* a book's page fetched its big cover: the panel and the grid had noted it missing
+         * (the library hears it whether or not the page is still open) */
+        if (r->count <= 0) {
+            return;
+        }
+        ui_cover_forget_misses();
         break;
     case RD_JOB_SIGN_IN:
         /* a background sign-in (woke offline into a book, or the server signed us out) */

@@ -120,14 +120,10 @@ static void toc_draw(void)
     const rd_toc_entry_t *toc = NULL;
     const int n = ui_reader_toc(&toc);
     const int pages = n > 0 ? (n + TOC_ROWS - 1) / TOC_ROWS : 1;
+    const int here = ui_reader_toc_here(); /* the entry the page on screen is in */
     if (s_toc_page < 0) {
         /* open on the page holding the current chapter */
-        const int spine = ui_reader_spine();
-        int cur = 0;
-        for (int i = 0; i < n && toc[i].spine_index <= spine; i++) {
-            cur = i;
-        }
-        s_toc_page = cur / TOC_ROWS;
+        s_toc_page = (here > 0 ? here : 0) / TOC_ROWS;
     }
     if (s_toc_page >= pages) {
         s_toc_page = pages - 1;
@@ -136,13 +132,10 @@ static void toc_draw(void)
     if (n == 0) {
         ui_paragraph(TEXT, TOP + 50, "This book has no table of contents. Use Jump to a place instead.", 4);
     }
-    const int spine = ui_reader_spine();
     int y = TOP + 10;
     for (int i = s_toc_page * TOC_ROWS; i < n && i < (s_toc_page + 1) * TOC_ROWS; i++) {
         const int indent = (toc[i].level > 3 ? 3 : toc[i].level) * 28;
-        const bool here = toc[i].spine_index == spine &&
-                          (i + 1 >= n || toc[i + 1].spine_index != spine);
-        gfx_text_fit(here ? TEXT_B : TEXT, MARGIN + indent, y + 42, LIST_W - indent, toc[i].title, GFX_INK);
+        gfx_text_fit(i == here ? TEXT_B : TEXT, MARGIN + indent, y + 42, LIST_W - indent, toc[i].title, GFX_INK);
         gfx_hline(MARGIN, y + TOC_ROW - 1, LIST_W, 0x00);
         ui_hit((EpdRect){0, y, W, TOC_ROW}, A_TOC, i, true);
         y += TOC_ROW;

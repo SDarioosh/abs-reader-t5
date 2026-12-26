@@ -2,6 +2,7 @@
  * where I was" offer after a jump and when it goes stale, which pages hold a picture, and when
  * a page turn flashes clean. */
 #include "epdiy.h"
+#include "rd_bookinfo.h"
 #include "rd_reading.h"
 #include "testutil.h"
 
@@ -102,6 +103,22 @@ static void test_footer_text(void)
     char tiny[8];
     rd_footer_text(RD_FOOTER_SPLIT, &in, tiny, sizeof(tiny));
     CHECK(strlen(tiny) < sizeof(tiny));
+    /* a page exactly 29 % into the book (29,000 of 100,000 bytes, which is 28.999... in
+     * floating point) reads 29 %, as the Continue reading panel says it, never one less */
+    in.chapter = "The Storm";
+    in.progress = 29000.0 / 100000.0;
+    rd_footer_text(RD_FOOTER_CHAPTER, &in, s, sizeof(s));
+    CHECK_EQ_STR(s, "The Storm\t29%");
+    char panel[64];
+    rd_bookinfo_progress_text(in.progress, false, 0, panel, sizeof(panel));
+    CHECK_EQ_STR(panel, "29% read");
+    in.progress = 57.0 / 100.0;
+    rd_footer_text(RD_FOOTER_SPLIT, &in, s, sizeof(s));
+    CHECK_CONTAINS(s, "\t57%");
+    /* ... and still never 100 % before the end */
+    in.progress = 0.9996;
+    rd_footer_text(RD_FOOTER_CHAPTER, &in, s, sizeof(s));
+    CHECK_EQ_STR(s, "The Storm\t99%");
 }
 
 static void test_back(void)
@@ -115,6 +132,13 @@ static void test_back(void)
     rd_back_jumped(&b, P(3, 4, 120), 0.347, P(9, 0, 0));
     CHECK(rd_back_live(&b));
     CHECK_EQ_INT(b.pct, 34);
+    {
+        /* the chip's percent is the page's, as the footer shows it (0.57 is 56.99... * 100) */
+        rd_back_t b2;
+        rd_back_clear(&b2);
+        rd_back_jumped(&b2, P(3, 4, 120), 57.0 / 100.0, P(9, 0, 0));
+        CHECK_EQ_INT(b2.pct, 57);
+    }
     /* a few pages read around the new place keep it ... */
     for (int i = 0; i < RD_BACK_TURNS - 1; i++) {
         rd_back_turned(&b);

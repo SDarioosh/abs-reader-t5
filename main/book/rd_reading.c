@@ -41,6 +41,15 @@ const char *rd_footer_name(int f)
     return f >= 0 && f < RD_FOOTER_COUNT ? NAMES[f] : NAMES[RD_FOOTER_CHAPTER];
 }
 
+/* The book's percent as the reader shows it everywhere (rd_bookinfo_progress_text too):
+ * rounded down, so 99.6 % is never 100 % before the end, but 0.29 (28.999... * 100 in
+ * floating point) is 29. */
+static int percent(double progress)
+{
+    const int pct = (int)(progress * 100.0 + 1e-6);
+    return pct < 0 ? 0 : pct > 100 ? 100 : pct;
+}
+
 /* The right-hand part of a text footer for choice f. */
 static void right_part(int f, const rd_footer_in_t *in, char *out, size_t len)
 {
@@ -61,7 +70,7 @@ static void right_part(int f, const rd_footer_in_t *in, char *out, size_t len)
     case RD_FOOTER_NONE:
         break;
     default: /* chapter and %, time left and %, and the bar when the Back chip replaces it */
-        snprintf(out, len, "%d%%", (int)(in->progress * 100));
+        snprintf(out, len, "%d%%", percent(in->progress));
         break;
     }
 }
@@ -133,7 +142,7 @@ void rd_back_jumped(rd_back_t *b, rd_pos_t from, double from_progress, rd_pos_t 
     }
     b->live = true;
     b->pos = from;
-    b->pct = (int)(from_progress * 100);
+    b->pct = percent(from_progress);
     b->turns = 0;
 }
 

@@ -30,6 +30,9 @@ extern const ui_screen_t ui_library_screen;
 void ui_library_show(bool offline);
 /* A book was downloaded or deleted: rescan the card on the next draw. */
 void ui_library_card_changed(void);
+/* A book's folder was removed from the card (its page's Remove): forgotten at once, and the
+ * card rescanned on the next draw. */
+void ui_library_book_removed(const char *item_id);
 
 /* ui_detail.c: from a server listing, or a downloaded book's meta.json. */
 void ui_detail_open(const abs_item_t *item);
@@ -55,7 +58,7 @@ void ui_reader_sync_now(void);
 void ui_reader_close(void);
 double ui_reader_progress(void);
 int ui_reader_toc(const rd_toc_entry_t **out); /* the open book's contents */
-int ui_reader_spine(void);                      /* current chapter, -1 none */
+int ui_reader_toc_here(void);                   /* the contents entry of the page, -1 none */
 /* "Back to where I was" after a jump: the place's percent while it is offered, else -1; and
  * going there. */
 int ui_reader_back_pct(void);

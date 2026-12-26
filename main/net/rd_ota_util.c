@@ -75,6 +75,51 @@ void rd_ota_sha_hex(const uint8_t h[32], char out[65])
     out[64] = '\0';
 }
 
+/* ---- the small files next to the image ---- */
+
+void rd_ota_small_add(rd_ota_small_t *b, const char *data, size_t n)
+{
+    if (!b || !b->buf || !data) {
+        return;
+    }
+    size_t take = n;
+    if (b->len + n >= b->cap) {
+        b->too_big = true;
+        take = b->cap > b->len + 1 ? b->cap - 1 - b->len : 0; /* the start is kept */
+    }
+    memcpy(b->buf + b->len, data, take);
+    b->len += take;
+}
+
+int rd_ota_small_end(rd_ota_small_t *b, int status, const char *suffix)
+{
+    if (!b || !b->buf || b->cap == 0) {
+        return -1;
+    }
+    if (status == 404) {
+        return 0;
+    }
+    if (status < 200 || status >= 300) {
+        return -1;
+    }
+    if (b->too_big) {
+        /* Release notes longer than the buffer still have their start, which is all the
+         * Install dialog shows: kept up to the last whole line. A checksum or a file list cut
+         * short is damaged. */
+        if (!suffix || strcmp(suffix, RD_OTA_NOTES_SUFFIX) != 0) {
+            return -1;
+        }
+        while (b->len > 0 && b->buf[b->len - 1] != '\n') {
+            b->len--;
+        }
+        if (b->len == 0) {
+            return -1;
+        }
+    }
+    b->buf[b->len] = '\0';
+    return (int)b->len;
+}
+
 /* ---- the dictionary next to the image ---- */
 
 static bool dict_name_ok(const char *n, size_t len)
@@ -457,6 +502,30 @@ int rd_ota_version_cmp(const char *a, const char *b)
     if (sa != sb) {
         return sa ? -1 : 1;
     }
-    const int c = strcmp(a, b);
-    return c > 0 ? 1 : c < 0 ? -1 : 0;
+    /* two suffixes: as text, but a run of digits as its number ("-rc10" after "-rc9") */
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            while (*a == '0' && isdigit((unsigned char)a[1])) a++;
+            while (*b == '0' && isdigit((unsigned char)b[1])) b++;
+            size_t la = 0, lb = 0;
+            while (isdigit((unsigned char)a[la])) la++;
+            while (isdigit((unsigned char)b[lb])) lb++;
+            if (la != lb) {
+                return la > lb ? 1 : -1; /* more digits (no leading zeros): the bigger number */
+            }
+            const int c = strncmp(a, b, la);
+            if (c != 0) {
+                return c > 0 ? 1 : -1;
+            }
+            a += la;
+            b += lb;
+            continue;
+        }
+        if (*a != *b) {
+            return (unsigned char)*a > (unsigned char)*b ? 1 : -1;
+        }
+        a++;
+        b++;
+    }
+    return *a ? 1 : *b ? -1 : 0;
 }
