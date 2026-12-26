@@ -457,6 +457,30 @@ int rd_ota_version_cmp(const char *a, const char *b)
     if (sa != sb) {
         return sa ? -1 : 1;
     }
-    const int c = strcmp(a, b);
-    return c > 0 ? 1 : c < 0 ? -1 : 0;
+    /* two suffixes: as text, but a run of digits as its number ("-rc10" after "-rc9") */
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            while (*a == '0' && isdigit((unsigned char)a[1])) a++;
+            while (*b == '0' && isdigit((unsigned char)b[1])) b++;
+            size_t la = 0, lb = 0;
+            while (isdigit((unsigned char)a[la])) la++;
+            while (isdigit((unsigned char)b[lb])) lb++;
+            if (la != lb) {
+                return la > lb ? 1 : -1; /* more digits (no leading zeros): the bigger number */
+            }
+            const int c = strncmp(a, b, la);
+            if (c != 0) {
+                return c > 0 ? 1 : -1;
+            }
+            a += la;
+            b += lb;
+            continue;
+        }
+        if (*a != *b) {
+            return (unsigned char)*a > (unsigned char)*b ? 1 : -1;
+        }
+        a++;
+        b++;
+    }
+    return *a ? 1 : *b ? -1 : 0;
 }

@@ -36,7 +36,8 @@ size_t rd_ota_notes_shorten(const char *md, size_t md_len, char *out, size_t out
 
 /* Dotted versions ("0.2.10", "v0.3.0", "0.3.0-test"): > 0 when a is newer than b, < 0 when
  * older, 0 when the same. Numbers compare as numbers; a suffix after the numbers ("-test",
- * "-rc1") makes a version older than the same numbers without one. */
+ * "-rc1") makes a version older than the same numbers without one; two suffixes compare as
+ * text with their digit runs as numbers ("-rc10" is newer than "-rc9"). */
 int rd_ota_version_cmp(const char *a, const char *b);
 
 /* ---- the dictionary published next to the image (rd_ota_dict_install) ----

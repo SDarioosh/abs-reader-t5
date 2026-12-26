@@ -128,6 +128,22 @@ static void versions(void)
     CHECK(rd_ota_version_cmp("dev", "dev") == 0);
 }
 
+/* Pre-release numbers count as numbers too: a reader on rc10 isn't offered rc9 as an update,
+ * and one on rc9 is offered rc10. */
+static void prerelease_versions(void)
+{
+    CHECK(rd_ota_version_cmp("0.5.0-rc10", "0.5.0-rc9") > 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc9", "0.5.0-rc10") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.10", "0.5.0-rc.9") > 0);
+    CHECK(rd_ota_version_cmp("v0.5.0-beta.2", "0.5.0-beta.11") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.2", "0.5.0-rc.2") == 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.02", "0.5.0-rc.2") == 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc.1", "0.5.0-rc.1.1") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc1", "0.5.0-beta1") > 0);
+    CHECK(rd_ota_version_cmp("0.5.0-rc10", "0.5.0") < 0);
+    CHECK(rd_ota_version_cmp("0.5.0-test", "0.5.0-test") == 0);
+}
+
 /* ---- the log ---- */
 
 static void levels(void)
@@ -248,6 +264,7 @@ int main(void)
     RUN(sha_files);
     RUN(notes);
     RUN(versions);
+    RUN(prerelease_versions);
     RUN(dict_lists);
     RUN(levels);
     RUN(scrub);
