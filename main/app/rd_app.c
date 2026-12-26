@@ -244,19 +244,26 @@ rd_clock_t *rd_app_clock_ptr(void)
 
 void rd_app_clock_record(int64_t server_ms, int64_t local_ms)
 {
+    /* A device clock that was never set (no RTC time, no SNTP yet) is put right from the
+     * server's Date header: file times and the Status screen's clock read sensibly. The
+     * offset is then measured against the clock as set (rd_clock_observe), and the clock is
+     * set under the lock so no reader pairs the new offset with the old clock. */
+    const bool local_ok = rd_time_is_plausible(local_ms / 1000);
+    const bool server_ok = rd_time_is_plausible(server_ms / 1000);
     xSemaphoreTake(s_clock_lock, portMAX_DELAY);
-    const bool moved = rd_clock_record(&s_clock, server_ms, local_ms);
+    const rd_clock_step_t step = rd_clock_observe(&s_clock, server_ms, local_ms, local_ok,
+                                                  server_ok);
+    if (step.set_device) {
+        const struct timeval tv = {.tv_sec = (time_t)step.device_s};
+        settimeofday(&tv, NULL);
+    }
     const rd_clock_t c = s_clock;
     xSemaphoreGive(s_clock_lock);
-    if (moved) {
+    if (step.save) {
         rd_settings_save_clock(&c);
     }
-    /* A device clock that was never set (no RTC time, no SNTP yet) is put right from the
-     * server's Date header: file times and the Status screen's clock read sensibly. */
-    if (!rd_time_is_plausible(local_ms / 1000) && rd_time_is_plausible(server_ms / 1000)) {
-        const struct timeval tv = {.tv_sec = (time_t)(server_ms / 1000)};
-        settimeofday(&tv, NULL);
-        t5_rtc_set(server_ms / 1000);
+    if (step.set_device) {
+        t5_rtc_set(step.device_s);
         ESP_LOGI(TAG, "clock set from the server's Date header");
     }
 }

@@ -29,6 +29,20 @@ typedef struct {
 bool rd_clock_record(rd_clock_t *c, int64_t server_ms, int64_t local_ms);
 int64_t rd_clock_to_server(const rd_clock_t *c, int64_t local_ms);
 
+/* What one Date header asks of the app. */
+typedef struct {
+    bool save;       /* the offset moved: persist it */
+    bool set_device; /* the device clock was never set: set it to device_s */
+    int64_t device_s;
+} rd_clock_step_t;
+
+/* rd_clock_record for a Date header, plus the step for a device clock that was never set
+ * (local_plausible false) when the server's time looks right (server_plausible). The
+ * offset is then measured again against the clock as set, so stamps taken after
+ * settimeofday stay on the server's time instead of decades ahead. */
+rd_clock_step_t rd_clock_observe(rd_clock_t *c, int64_t server_ms, int64_t local_ms,
+                                 bool local_plausible, bool server_plausible);
+
 /* ---- one book's local record (books/<itemId>/progress.json) -------------------------- */
 
 #define RD_LOCATOR_LEN 48
