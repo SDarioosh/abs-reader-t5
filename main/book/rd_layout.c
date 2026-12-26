@@ -28,8 +28,9 @@
 #include "rd_layout.h"
 #include "rd_layout_internal.h"
 
-/* 3: pictures (2: hyphenation, widow/orphan and heading rules, blank paragraphs at a page top) */
-#define LAYOUT_VERSION 3
+/* 4: hyphens and ligatures the fonts lack measured as their lookalike letters (3: pictures;
+ * 2: hyphenation, widow/orphan and heading rules, blank paragraphs at a page top) */
+#define LAYOUT_VERSION 4
 #define PG_MAGIC "RDPG"
 
 /* ---- glyph advances ------------------------------------------------------------------------- */
@@ -51,6 +52,34 @@ static bool space_like(uint32_t cp)
     return cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F;
 }
 
+/* Characters books use that the fonts have no glyph for, and the letters that look the same:
+ * the hyphen U+2010 (Fira Sans lacks it), the non-breaking hyphen U+2011 (both fonts lack it;
+ * InDesign writes one for every non-breaking hyphen) and the Latin ligatures of books made
+ * from PDFs. Measured and drawn as those letters, not as the "?" fallback. NULL: none. */
+static const char *lookalike(uint32_t cp)
+{
+    switch (cp) {
+    case 0x2010:
+    case 0x2011:
+        return "-";
+    case 0xFB00:
+        return "ff";
+    case 0xFB01:
+        return "fi";
+    case 0xFB02:
+        return "fl";
+    case 0xFB03:
+        return "ffi";
+    case 0xFB04:
+        return "ffl";
+    case 0xFB05:
+    case 0xFB06:
+        return "st";
+    default:
+        return NULL;
+    }
+}
+
 static int glyph_adv(const EpdFont *f, uint32_t cp, int space, int fallback)
 {
     if (cp == 0xAD || cp == 0x200B) {
@@ -60,7 +89,34 @@ static int glyph_adv(const EpdFont *f, uint32_t cp, int space, int fallback)
     if (g) {
         return g->advance_x;
     }
+    const char *alike = lookalike(cp);
+    if (alike) {
+        int w = 0;
+        for (; *alike; alike++) {
+            g = epd_get_glyph(f, (uint8_t)*alike);
+            w += g ? g->advance_x : fallback;
+        }
+        return w;
+    }
     return space_like(cp) ? space : fallback;
+}
+
+/* The bytes to draw for code point cp (n bytes at src) in font f: itself when the font has
+ * it, else its lookalike letters, else the "?" fallback, which glyph_adv measured. Returns
+ * the length written to out (at most 4). */
+static size_t shown_bytes(const EpdFont *f, uint32_t cp, const char *src, uint32_t n, char *out)
+{
+    if (epd_get_glyph(f, cp)) {
+        memcpy(out, src, n);
+        return n;
+    }
+    const char *alike = lookalike(cp);
+    if (!alike) {
+        alike = "?";
+    }
+    const size_t len = strlen(alike);
+    memcpy(out, alike, len);
+    return len;
 }
 
 /* Metrics of a font, made once (fonts are static data, so the table never goes stale). */
@@ -1024,21 +1080,16 @@ static void draw_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, const line_t
             fx = x;
             continue;
         }
-        if (fl && (st != fst || fl + n + 1 >= sizeof(frag))) {
+        if (fl && (st != fst || fl + 4 + 1 >= sizeof(frag))) {
             FLUSH();
         }
         if (!fl) {
             fx = x;
             fst = st;
         }
-        if (!epd_get_glyph(font_of(bs, st), cp)) {
-            /* not in the font: the fallback glyph, which the advance table measured */
-            cp = '?';
-            frag[fl++] = '?';
-        } else {
-            memcpy(frag + fl, b->text + i, n);
-            fl += n;
-        }
+        /* not in the font: its lookalike letters or the fallback glyph, as the advance table
+         * measured them */
+        fl += shown_bytes(font_of(bs, st), cp, b->text + i, n, frag + fl);
         x += adv(m, cp);
     }
     FLUSH();
@@ -1083,12 +1134,11 @@ static void draw_footer(draw_t *d, const lctx_t *c, const char *footer)
     for (uint32_t i = 0; i < llen; i += n) {
         uint32_t cp = utf8_at(footer, i, (uint32_t)llen, &n);
         int cw = adv(m, cp);
-        if (w + cw > room || o + n + 4 >= sizeof(buf)) {
+        if (w + cw > room || o + 4 + 4 >= sizeof(buf)) {
             cut = true;
             break;
         }
-        memcpy(buf + o, footer + i, n);
-        o += n;
+        o += shown_bytes(f, cp, footer + i, n, buf + o);
         w += cw;
     }
     if (cut) {
@@ -1233,7 +1283,6 @@ static void hit_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, int block, co
     const int x0 = x;
     for (uint32_t i = ln->start; i < ln->end; i += n) {
         uint32_t cp = utf8_at(b->text, i, b->text_len, &n);
-        const uint32_t orig = cp;
         uint8_t st = style_at(b, &ri, i);
         const fmet_t *m = met(bs, st);
         int w;
@@ -1244,12 +1293,9 @@ static void hit_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, int block, co
                 sp_i++;
             }
         } else {
-            if (!epd_get_glyph(font_of(bs, st), cp)) {
-                cp = '?';
-            }
-            w = adv(m, cp);
+            w = adv(m, cp); /* a missing glyph's lookalike or fallback, as drawn */
         }
-        if (word_letter(orig)) {
+        if (word_letter(cp)) {
             const int dist = d->hx < x ? x - d->hx : d->hx >= x + w ? d->hx - (x + w) + 1 : 0;
             if (dist < best) {
                 best = dist;
@@ -1285,7 +1331,7 @@ static void hit_line(draw_t *d, bstyle_t *bs, const rd_block_t *b, int block, co
                 sp_i++;
             }
         } else {
-            w = adv(m, epd_get_glyph(font_of(bs, st), cp) ? cp : '?');
+            w = adv(m, cp);
         }
         if (i >= h->start && i < h->end) {
             if (bx0 < 0) {

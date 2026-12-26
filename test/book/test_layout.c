@@ -847,10 +847,74 @@ static void test_fonts(void)
     CHECK(rd_layout_settings_hash(&a) != rd_layout_settings_hash(&c));
 }
 
+/* Characters books use that the fonts lack a glyph for, drawn with the letters they look like
+ * instead of the "?" fallback: the hyphens U+2010 (Fira Sans has none) and U+2011 (neither
+ * font: InDesign writes it for a non-breaking hyphen), and the f-ligatures of books made from
+ * PDFs. Each line must draw, and place its words, exactly like the same line written with the
+ * plain letters. */
+static void test_lookalikes(void)
+{
+    static const struct {
+        const char *text, *plain;
+        uint32_t cp;
+    } cases[] = {
+        {"Write to my e\xe2\x80\x91mail address now", "Write to my e-mail address now", 0x2011},
+        {"A well\xe2\x80\x90known face in town", "A well-known face in town", 0x2010},
+        {"We could \xef\xac\x81nd the \xef\xac\x82ower and the o\xef\xac\x83" "ce", "We could find the flower and the office",
+         0xFB01},
+    };
+    static uint8_t fa[HOST_FB_W * HOST_FB_H], fb[HOST_FB_W * HOST_FB_H];
+    const rd_page_geom_t g = t_geom();
+    int compared = 0;
+    for (int fam = 0; fam < 2; fam++) {
+        for (int size = 0; size < RD_FONT_SIZES; size += 2) {
+            rd_layout_settings_t s = settings(fam, size, 130, 1, false, false, true);
+            for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+                if (epd_get_glyph(rd_reader_fonts((uint8_t)fam, (uint8_t)size)->regular, cases[k].cp)) {
+                    continue; /* this font draws it itself */
+                }
+                const rd_block_t ba = {.kind = RD_BLK_PARA, .flags = RD_BLKF_NO_INDENT, .text = cases[k].text,
+                                       .text_len = (uint32_t)strlen(cases[k].text), .runs = RUN0, .nruns = 1,
+                                       .cfi_path = ""};
+                rd_block_t bb = ba;
+                bb.text = cases[k].plain;
+                bb.text_len = (uint32_t)strlen(cases[k].plain);
+                rd_chapter_pages_t pa, pb;
+                CHECK_EQ_INT(rd_layout_paginate_blocks(&ba, 1, &s, &g, "en", &pa), 0);
+                CHECK_EQ_INT(rd_layout_paginate_blocks(&bb, 1, &s, &g, "en", &pb), 0);
+                memset(fa, 255, sizeof(fa));
+                memset(fb, 255, sizeof(fb));
+                CHECK_EQ_INT(rd_layout_walk_blocks(&ba, 1, &pa, 0, &s, &g, "en", fa, NULL, NULL), 0);
+                CHECK_EQ_INT(rd_layout_walk_blocks(&bb, 1, &pb, 0, &s, &g, "en", fb, NULL, NULL), 0);
+                if (memcmp(fa, fb, sizeof(fa)) != 0) {
+                    fprintf(stderr, "U+%04X in family %d size %d isn't drawn like \"%s\"\n", (unsigned)cases[k].cp,
+                            fam, size, cases[k].plain);
+                    t_failures++;
+                }
+                /* the last word's box is where the plain line has it */
+                const int x = 540 - 40, y = 32 + 10;
+                rd_word_hit_t ha, hb;
+                const int ra = rd_layout_word_at_blocks(&ba, 1, &pa, 0, &s, &g, "en", x, y, &ha);
+                const int rb = rd_layout_word_at_blocks(&bb, 1, &pb, 0, &s, &g, "en", x, y, &hb);
+                CHECK_EQ_INT(ra, rb);
+                if (ra == 1 && rb == 1) {
+                    CHECK_EQ_INT(ha.x, hb.x);
+                    CHECK_EQ_INT(ha.w, hb.w);
+                }
+                compared++;
+                rd_layout_pages_free(&pa);
+                rd_layout_pages_free(&pb);
+            }
+        }
+    }
+    CHECK(compared >= 9);
+}
+
 int main(int argc, char **argv)
 {
     t_setup(argc, argv);
     test_fonts();
+    test_lookalikes();
     test_page_rules();
     test_hyphen_exclusions();
     test_preview_and_bar();
