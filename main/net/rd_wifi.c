@@ -24,8 +24,15 @@ static const char *TAG = "wifi";
 
 #define BIT_GOT_IP BIT0
 #define BIT_FAILED BIT1
-/* One network gets at most this long before the next is tried. */
+#define BIT_JOINED BIT2 /* associated (STA_CONNECTED), the address not yet given */
+/* One network gets at most this long before the next is tried, and, while others are left
+ * to try, a fair share of what's left of the caller's time, but no less than MIN_TRY_MS. */
 #define PER_NET_MS 12000
+#define MIN_TRY_MS 5000
+/* How long the driver may take to finish leaving a network (its DISCONNECTED event), and
+ * to stop refusing a new connect or config while it does ("sta is connecting"). */
+#define SETTLE_MS 1500
+#define BUSY_RETRY_MS 100
 
 static rd_wifi_net_t s_nets[RD_WIFI_MAX];
 static int s_nnets;
@@ -36,7 +43,16 @@ static bool s_inited, s_started, s_sntp;
 static volatile rd_wifi_state_t s_state = RD_WIFI_OFF;
 static int s_holders;
 static int64_t s_idle_since_ms;
-static char s_ssid[33];
+static char s_ssid[33]; /* the network being joined or joined */
+static volatile bool s_trying; /* a connect attempt runs (try_network) */
+static bool s_offlist;         /* joined by rd_wifi_try to a network not in s_nets */
+/* The link dropped while work held it (out of range for a moment, the router restarted):
+ * the event handler rejoins the same network by itself, this many times at most before the
+ * next acquire takes over (the driver never rejoins on its own). */
+#define REJOIN_MAX 3
+#define REJOIN_WAIT_MS 6000
+static volatile int s_rejoins;
+static volatile bool s_rejoining;
 static char s_err[160] = "";
 static volatile bool s_synced;
 static int s_last_reason;
@@ -55,14 +71,40 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = data;
+        /* The driver reports a network it was told to leave a little later: by then the next
+         * one may be being joined, and that one's attempt mustn't read it as its own failure. */
+        if (d && d->ssid_len && (d->ssid_len != strnlen(s_ssid, sizeof(s_ssid)) ||
+                                 memcmp(d->ssid, s_ssid, d->ssid_len) != 0)) {
+            return;
+        }
         s_last_reason = d ? d->reason : 0;
-        xEventGroupClearBits(s_ev, BIT_GOT_IP);
+        xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_JOINED);
         xEventGroupSetBits(s_ev, BIT_FAILED);
+        const bool was_up = s_state == RD_WIFI_UP || s_rejoining;
         if (s_state == RD_WIFI_UP) {
             s_state = RD_WIFI_CONNECTING; /* the next acquire reconnects */
         }
+        s_rejoining = false;
+        /* Lost while work holds it, not because the reader left: rejoin now, so a download's
+         * retry finds the link back. ASSOC_LEAVE is the reader's own disconnect or stop. */
+        if (was_up && !s_trying && s_holders > 0 && s_last_reason != WIFI_REASON_ASSOC_LEAVE &&
+            s_rejoins < REJOIN_MAX) {
+            s_rejoins++;
+            if (esp_wifi_connect() == ESP_OK) {
+                s_rejoining = true;
+                xEventGroupClearBits(s_ev, BIT_FAILED); /* not over yet: the rejoin decides */
+                ESP_LOGW(TAG, "\"%s\" dropped (%d): rejoining", s_ssid, s_last_reason);
+            }
+        }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        xEventGroupSetBits(s_ev, BIT_JOINED);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         xEventGroupSetBits(s_ev, BIT_GOT_IP);
+        if (s_rejoining) {
+            s_rejoining = false;
+            s_state = RD_WIFI_UP;
+            ESP_LOGI(TAG, "\"%s\" back", s_ssid);
+        }
     }
 }
 
@@ -120,11 +162,36 @@ void rd_wifi_init(void)
     s_inited = true;
 }
 
+static bool in_list_locked(const char *ssid)
+{
+    for (int i = 0; i < s_nnets; i++) {
+        if (strcmp(s_nets[i].ssid, ssid) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void stop_locked(void);
+
 void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n)
 {
+    if (!s_lock) {
+        return;
+    }
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
     s_nnets = n < 0 ? 0 : n > RD_WIFI_MAX ? RD_WIFI_MAX : n;
     memcpy(s_nets, nets, sizeof(rd_wifi_net_t) * (size_t)s_nnets);
+    /* A new list may have a network in range: automatic work tries again at once. */
+    rd_wifi_backoff_ok(&s_backoff);
+    /* Joined to a network that is no longer on the list (just forgotten): leave it, unless
+     * work is using it right now; then the next acquire moves to a saved one. */
+    if (s_state != RD_WIFI_OFF && !in_list_locked(s_ssid)) {
+        s_offlist = true;
+        if (s_holders == 0) {
+            stop_locked();
+        }
+    }
     xSemaphoreGiveRecursive(s_lock);
 }
 
@@ -133,16 +200,72 @@ static const char *reason_text(int r)
     switch (r) {
     case WIFI_REASON_NO_AP_FOUND:
         return "not found. Check the name; this reader needs a 2.4 GHz network";
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+        return "its security isn't supported (the reader needs WPA2 or WPA3)";
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return "signal too weak";
     case WIFI_REASON_AUTH_FAIL:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_HANDSHAKE_TIMEOUT: return "password refused (it may have changed)";
     case WIFI_REASON_ASSOC_FAIL: return "the router didn't let the reader join";
+    case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_ASSOC_EXPIRE:
+    case WIFI_REASON_CONNECTION_FAIL:
+    case WIFI_REASON_BEACON_TIMEOUT: return "the router stopped answering (too far away?)";
     default: return "disconnected";
     }
 }
 
-static bool try_network(const rd_wifi_net_t *n, int timeout_ms)
+/* The driver refuses a new config or connect while it is still busy with the last one
+ * ("sta is connecting"): wait for it, briefly, instead of giving up on the network. */
+static esp_err_t when_idle(esp_err_t (*op)(void *), void *arg)
 {
+    esp_err_t err = op(arg);
+    for (int waited = 0; (err == ESP_ERR_WIFI_CONN || err == ESP_ERR_WIFI_STATE) && waited < SETTLE_MS;
+         waited += BUSY_RETRY_MS) {
+        vTaskDelay(pdMS_TO_TICKS(BUSY_RETRY_MS));
+        err = op(arg);
+    }
+    return err;
+}
+
+static esp_err_t op_set_config(void *wc)
+{
+    return esp_wifi_set_config(WIFI_IF_STA, wc);
+}
+
+static esp_err_t op_connect(void *unused)
+{
+    (void)unused;
+    return esp_wifi_connect();
+}
+
+static esp_err_t op_scan(void *sc)
+{
+    return esp_wifi_scan_start(sc, true);
+}
+
+/* A blocking scan; the driver refuses one while it is still leaving a network. */
+static esp_err_t scan_start(const wifi_scan_config_t *sc)
+{
+    return when_idle(op_scan, (void *)sc);
+}
+
+/* Leave the network being joined or joined, and let the driver's DISCONNECTED for it pass
+ * (lock held). */
+static void leave_locked(void)
+{
+    xEventGroupClearBits(s_ev, BIT_FAILED);
+    if (esp_wifi_disconnect() == ESP_OK) {
+        xEventGroupWaitBits(s_ev, BIT_FAILED, pdTRUE, pdFALSE, pdMS_TO_TICKS(SETTLE_MS));
+    }
+    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_JOINED | BIT_FAILED);
+}
+
+/* One network, on `channel` (from a scan; 0: the driver scans every channel). */
+static bool try_network(const rd_wifi_net_t *n, int channel, int timeout_ms)
+{
+    const int64_t t0 = now_ms();
     wifi_config_t wc = {0};
     /* Byte arrays, not strings: a 32-byte SSID or a 64-character key fills them with no NUL. */
     memcpy(wc.sta.ssid, n->ssid, strnlen(n->ssid, sizeof(wc.sta.ssid)));
@@ -151,23 +274,43 @@ static bool try_network(const rd_wifi_net_t *n, int timeout_ms)
     wc.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
     wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    esp_wifi_set_config(WIFI_IF_STA, &wc);
-    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_FAILED);
-    s_last_reason = 0;
+    /* Heard on this channel just now: look only there, and take its strongest AP. */
+    wc.sta.channel = (uint8_t)(channel > 0 && channel <= 14 ? channel : 0);
+    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     snprintf(s_ssid, sizeof(s_ssid), "%s", n->ssid);
     s_state = RD_WIFI_CONNECTING;
-    ESP_LOGI(TAG, "connecting to \"%s\"", n->ssid);
-    if (esp_wifi_connect() != ESP_OK) {
+    s_trying = true;
+    ESP_LOGI(TAG, "connecting to \"%s\"%s", n->ssid, wc.sta.channel ? " (heard)" : "");
+    esp_err_t err = when_idle(op_set_config, &wc);
+    if (err == ESP_OK) {
+        xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_JOINED | BIT_FAILED);
+        s_last_reason = 0;
+        err = when_idle(op_connect, NULL);
+    }
+    memset(&wc, 0, sizeof(wc)); /* the password doesn't linger on the stack */
+    if (err != ESP_OK) {
+        snprintf(s_err, sizeof(s_err), "\"%s\": the reader couldn't start joining (%s)", n->ssid,
+                 esp_err_to_name(err));
+        s_trying = false;
         return false;
     }
+    const int left = timeout_ms - (int)(now_ms() - t0);
     const EventBits_t b = xEventGroupWaitBits(s_ev, BIT_GOT_IP | BIT_FAILED, pdFALSE, pdFALSE,
-                                              pdMS_TO_TICKS(timeout_ms));
+                                              pdMS_TO_TICKS(left > 0 ? left : 1));
+    s_trying = false;
     if (b & BIT_GOT_IP) {
         return true;
     }
-    snprintf(s_err, sizeof(s_err), "\"%s\": %s", n->ssid,
-             (b & BIT_FAILED) ? reason_text(s_last_reason) : "no answer (too far from the router?)");
-    esp_wifi_disconnect();
+    if (b & BIT_FAILED) {
+        /* the driver gave up by itself and is idle: nothing to leave */
+        snprintf(s_err, sizeof(s_err), "\"%s\": %s", n->ssid, reason_text(s_last_reason));
+    } else {
+        snprintf(s_err, sizeof(s_err), "\"%s\": %s", n->ssid,
+                 (b & BIT_JOINED) ? "joined, but the router gave the reader no address"
+                                  : "no answer (too far from the router?)");
+        leave_locked();
+    }
     return false;
 }
 
@@ -184,122 +327,27 @@ static void start_sntp(void)
 }
 
 /* Battery: sleep the modem between beacons while associated and idle (the linger after a job),
- * and cap TX power at 15 dBm (units of 0.25 dBm), plenty for a reader used next to its router. */
+ * and cap TX power at 15 dBm (units of 0.25 dBm), plenty for a reader used next to its router.
+ * While work holds the radio, wake for every beacon (the driver's default, MIN_MODEM): with
+ * MAX_MODEM a download or a TLS handshake waits several beacons for each burst of data. */
 static void radio_tune(void)
 {
-    esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+    esp_wifi_set_ps(s_holders > 0 ? WIFI_PS_MIN_MODEM : WIFI_PS_MAX_MODEM);
     esp_wifi_set_max_tx_power(60);
 }
 
-/* Radio off now: a try that joined nothing must not leave it searching for the idle time
- * (lock held, nothing holding it). */
-static void stop_locked(void)
+/* The CPU up and out of light sleep, and the modem awake, while anything holds the radio
+ * (lock held). */
+static void hold_locked(void)
 {
-    if (s_started) {
-        esp_wifi_disconnect();
-        esp_wifi_stop();
-        s_started = false;
-        ESP_LOGI(TAG, "off");
-    }
-    s_state = RD_WIFI_OFF;
-    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_FAILED);
-}
-
-static bool acquire(int timeout_ms, bool automatic)
-{
-    if (!s_inited) {
-        if (!s_err[0]) {
-            snprintf(s_err, sizeof(s_err), "Wi-Fi not initialised");
-        }
-        return false;
-    }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    const bool up = s_state == RD_WIFI_UP && (xEventGroupGetBits(s_ev) & BIT_GOT_IP);
-    if (automatic && !up && rd_wifi_backoff_skip(&s_backoff, now_ms())) {
-        const int64_t left = (s_backoff.until_ms - now_ms() + 59999) / 60000;
-        snprintf(s_err, sizeof(s_err), "no saved Wi-Fi network answered; trying again in %d min",
-                 (int)left);
-        xSemaphoreGiveRecursive(s_lock);
-        return false;
-    }
     if (s_holders++ == 0) {
         if (s_pm_cpu) {
             esp_pm_lock_acquire(s_pm_cpu);
             esp_pm_lock_acquire(s_pm_nosleep);
         }
-    }
-    bool ok = s_state == RD_WIFI_UP && (xEventGroupGetBits(s_ev) & BIT_GOT_IP);
-    if (!ok) {
-        if (s_nnets == 0) {
-            snprintf(s_err, sizeof(s_err), "no Wi-Fi network saved (Settings > Wi-Fi adds one)");
-        } else {
-            if (!s_started) {
-                if (esp_wifi_start() == ESP_OK) {
-                    s_started = true;
-                    radio_tune();
-                }
-            }
-            const int64_t deadline = now_ms() + timeout_ms;
-            for (int i = 0; i < s_nnets && !ok; i++) {
-                const int64_t left = deadline - now_ms();
-                if (left <= 300) {
-                    if (!s_err[0] || i == 0) {
-                        snprintf(s_err, sizeof(s_err), "Wi-Fi timed out");
-                    }
-                    break;
-                }
-                ok = try_network(&s_nets[i], (int)(left < PER_NET_MS ? left : PER_NET_MS));
-            }
+        if (s_started) {
+            esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
         }
-        if (ok) {
-            s_state = RD_WIFI_UP;
-            s_err[0] = '\0';
-            rd_wifi_backoff_ok(&s_backoff);
-            esp_netif_ip_info_t ip;
-            if (esp_netif_get_ip_info(s_netif, &ip) == ESP_OK) {
-                ESP_LOGI(TAG, "up: \"%s\", " IPSTR, s_ssid, IP2STR(&ip.ip));
-            }
-            start_sntp();
-        } else {
-            s_state = s_started ? RD_WIFI_CONNECTING : RD_WIFI_OFF;
-            if (s_nnets > 0) {
-                rd_wifi_backoff_failed(&s_backoff, now_ms());
-            }
-            ESP_LOGW(TAG, "no network: %s (automatic work waits %lld min)", s_err,
-                     (long long)(rd_wifi_backoff_wait_ms(s_backoff.fails) / 60000));
-        }
-    }
-    if (!ok) {
-        /* not held: the caller gets false and doesn't release */
-        if (--s_holders == 0) {
-            s_idle_since_ms = now_ms();
-            if (s_pm_cpu) {
-                esp_pm_lock_release(s_pm_cpu);
-                esp_pm_lock_release(s_pm_nosleep);
-            }
-            stop_locked();
-        }
-    }
-    xSemaphoreGiveRecursive(s_lock);
-    return ok;
-}
-
-bool rd_wifi_acquire(int timeout_ms)
-{
-    return acquire(timeout_ms, false);
-}
-
-bool rd_wifi_acquire_auto(int timeout_ms)
-{
-    return acquire(timeout_ms, true);
-}
-
-/* Keep the CPU up and out of light sleep while a scan or a trial runs (lock held). */
-static void hold_locked(void)
-{
-    if (s_holders++ == 0 && s_pm_cpu) {
-        esp_pm_lock_acquire(s_pm_cpu);
-        esp_pm_lock_acquire(s_pm_nosleep);
     }
 }
 
@@ -310,6 +358,9 @@ static void unhold_locked(void)
         if (s_pm_cpu) {
             esp_pm_lock_release(s_pm_cpu);
             esp_pm_lock_release(s_pm_nosleep);
+        }
+        if (s_started) {
+            esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
         }
     }
 }
@@ -328,6 +379,233 @@ static bool start_radio_locked(void)
     return true;
 }
 
+/* Radio off now: a try that joined nothing must not leave it searching for the idle time
+ * (lock held, nothing holding it). */
+static void stop_locked(void)
+{
+    if (s_started) {
+        const bool linked = s_state != RD_WIFI_OFF &&
+                            (s_trying || (xEventGroupGetBits(s_ev) & (BIT_GOT_IP | BIT_JOINED)));
+        xEventGroupClearBits(s_ev, BIT_FAILED);
+        esp_wifi_disconnect();
+        esp_wifi_stop();
+        s_started = false;
+        if (linked) {
+            /* its DISCONNECTED comes a moment later: let it pass now, not into the next try */
+            xEventGroupWaitBits(s_ev, BIT_FAILED, pdTRUE, pdFALSE, pdMS_TO_TICKS(300));
+        }
+        ESP_LOGI(TAG, "off");
+    }
+    s_state = RD_WIFI_OFF;
+    s_offlist = false;
+    s_rejoining = false;
+    xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_JOINED | BIT_FAILED);
+}
+
+/* The order to try the networks in: a scan first, then the saved networks it heard, strongest
+ * first, each on the channel it was heard on; then, only if the scan heard a network that
+ * hides its name, the ones it didn't hear (they may be hidden). Without a scan, the list's
+ * order. Returns how many to try (lock held, radio on). */
+typedef struct {
+    int idx;
+    int rssi;    /* -128: not heard */
+    int channel; /* 0: not heard */
+} rd_wifi_plan_t;
+
+static int plan_locked(rd_wifi_plan_t *plan, int *heard)
+{
+    *heard = 0;
+    wifi_ap_record_t *recs = calloc(32, sizeof(*recs));
+    uint16_t take = 0;
+    bool scanned = false;
+    if (recs) {
+        const wifi_scan_config_t sc = {.show_hidden = true};
+        const esp_err_t err = scan_start(&sc);
+        if (err == ESP_OK) {
+            uint16_t found = 0;
+            esp_wifi_scan_get_ap_num(&found);
+            take = found > 32 ? 32 : found;
+            esp_wifi_scan_get_ap_records(&take, recs);
+            scanned = true;
+        } else {
+            ESP_LOGW(TAG, "scan before joining failed (%s): trying the list in order",
+                     esp_err_to_name(err));
+        }
+    }
+    bool hidden_heard = false;
+    for (int k = 0; k < take; k++) {
+        hidden_heard |= recs[k].ssid[0] == 0;
+    }
+    int n = 0;
+    for (int i = 0; i < s_nnets; i++) {
+        rd_wifi_plan_t p = {.idx = i, .rssi = -128, .channel = 0};
+        for (int k = 0; k < take; k++) {
+            if (strncmp((const char *)recs[k].ssid, s_nets[i].ssid, sizeof(recs[k].ssid)) == 0 &&
+                recs[k].rssi > p.rssi) {
+                p.rssi = recs[k].rssi;
+                p.channel = recs[k].primary;
+            }
+        }
+        if (p.channel) {
+            (*heard)++;
+        } else if (scanned && !hidden_heard) {
+            continue; /* not in range: skip it rather than scan for it again */
+        }
+        /* insertion by signal, stable: equal ones keep the list's order */
+        int at = n;
+        while (at > 0 && plan[at - 1].rssi < p.rssi) {
+            plan[at] = plan[at - 1];
+            at--;
+        }
+        plan[at] = p;
+        n++;
+    }
+    if (scanned) {
+        ESP_LOGI(TAG, "scan: %d network(s) heard, %d saved one(s) among them", (int)take, *heard);
+    }
+    free(recs);
+    return n;
+}
+
+static bool up_locked(void)
+{
+    return s_state == RD_WIFI_UP && (xEventGroupGetBits(s_ev) & BIT_GOT_IP);
+}
+
+/* Try the saved networks (lock held, radio on): the plan's order, each with a fair share of
+ * the time left. On failure s_err says why, naming the network most worth naming. */
+static bool join_saved_locked(int timeout_ms)
+{
+    const int64_t deadline = now_ms() + timeout_ms;
+    rd_wifi_plan_t plan[RD_WIFI_MAX];
+    int heard = 0;
+    const int n = plan_locked(plan, &heard);
+    if (n == 0) {
+        snprintf(s_err, sizeof(s_err), "none of the saved Wi-Fi networks is in range");
+        return false;
+    }
+    char heard_err[sizeof(s_err)] = "";
+    for (int i = 0; i < n; i++) {
+        const int64_t left = deadline - now_ms();
+        if (left <= 300) {
+            if (!heard_err[0] && !s_err[0]) {
+                snprintf(s_err, sizeof(s_err), "Wi-Fi timed out");
+            }
+            break;
+        }
+        int share = (int)(left / (n - i));
+        if (share < MIN_TRY_MS) {
+            share = MIN_TRY_MS;
+        }
+        if (share > PER_NET_MS) {
+            share = PER_NET_MS;
+        }
+        if (share > left) {
+            share = (int)left;
+        }
+        if (try_network(&s_nets[plan[i].idx], plan[i].channel, share)) {
+            return true;
+        }
+        if (plan[i].channel && !heard_err[0]) {
+            /* a network in range that refused is what the owner needs to hear about */
+            snprintf(heard_err, sizeof(heard_err), "%s", s_err);
+        }
+    }
+    if (heard_err[0]) {
+        snprintf(s_err, sizeof(s_err), "%s", heard_err);
+    }
+    return false;
+}
+
+static bool acquire(int timeout_ms, bool automatic)
+{
+    if (!s_inited) {
+        if (!s_err[0]) {
+            snprintf(s_err, sizeof(s_err), "Wi-Fi not initialised");
+        }
+        return false;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (automatic && !up_locked() && rd_wifi_backoff_skip(&s_backoff, now_ms())) {
+        const int64_t left = (s_backoff.until_ms - now_ms() + 59999) / 60000;
+        snprintf(s_err, sizeof(s_err), "no saved Wi-Fi network answered; trying again in %d min",
+                 (int)left);
+        xSemaphoreGiveRecursive(s_lock);
+        return false;
+    }
+    /* Joined to a network that isn't saved (a Settings > Wi-Fi trial the owner didn't keep,
+     * or one just forgotten): new work moves to a saved one, unless other work is using the
+     * link right now. */
+    if (up_locked() && s_offlist && s_holders == 0) {
+        ESP_LOGI(TAG, "leaving \"%s\": not a saved network", s_ssid);
+        leave_locked();
+        s_state = RD_WIFI_CONNECTING;
+    }
+    hold_locked();
+    if (s_rejoining) {
+        /* the link dropped under other work and is coming back by itself: wait for it
+         * rather than cut it off to start over */
+        const int w = timeout_ms < REJOIN_WAIT_MS ? timeout_ms : REJOIN_WAIT_MS;
+        xEventGroupWaitBits(s_ev, BIT_GOT_IP | BIT_FAILED, pdFALSE, pdFALSE, pdMS_TO_TICKS(w));
+        if (s_rejoining) {
+            s_rejoining = false;
+            leave_locked();
+        }
+        timeout_ms -= w; /* roughly: the share left for the saved networks */
+        if (timeout_ms < MIN_TRY_MS) {
+            timeout_ms = MIN_TRY_MS;
+        }
+    }
+    bool ok = up_locked();
+    if (!ok) {
+        s_err[0] = '\0';
+        if (s_nnets == 0) {
+            snprintf(s_err, sizeof(s_err), "no Wi-Fi network saved (Settings > Wi-Fi adds one)");
+        } else if (start_radio_locked()) {
+            ok = join_saved_locked(timeout_ms);
+        }
+        if (ok) {
+            s_state = RD_WIFI_UP;
+            s_offlist = false;
+            s_rejoins = 0;
+            s_err[0] = '\0';
+            rd_wifi_backoff_ok(&s_backoff);
+            esp_netif_ip_info_t ip;
+            if (esp_netif_get_ip_info(s_netif, &ip) == ESP_OK) {
+                ESP_LOGI(TAG, "up: \"%s\", " IPSTR, s_ssid, IP2STR(&ip.ip));
+            }
+            start_sntp();
+        } else {
+            s_state = s_started ? RD_WIFI_CONNECTING : RD_WIFI_OFF;
+            if (s_nnets > 0) {
+                rd_wifi_backoff_failed(&s_backoff, now_ms());
+            }
+            ESP_LOGW(TAG, "no network: %s (automatic work waits %lld min)", s_err,
+                     (long long)(rd_wifi_backoff_wait_ms(s_backoff.fails) / 60000));
+        }
+    }
+    if (!ok) {
+        /* not held: the caller gets false and doesn't release; with nothing else holding
+         * the radio it goes off now instead of searching for RD_WIFI_IDLE_MS */
+        unhold_locked();
+        if (s_holders == 0) {
+            stop_locked();
+        }
+    }
+    xSemaphoreGiveRecursive(s_lock);
+    return ok;
+}
+
+bool rd_wifi_acquire(int timeout_ms)
+{
+    return acquire(timeout_ms, false);
+}
+
+bool rd_wifi_acquire_auto(int timeout_ms)
+{
+    return acquire(timeout_ms, true);
+}
+
 int rd_wifi_scan(rd_wifi_ap_t *out, int max)
 {
     if (!s_inited) {
@@ -341,7 +619,7 @@ int rd_wifi_scan(rd_wifi_ap_t *out, int max)
     int n = -1;
     if (start_radio_locked()) {
         const wifi_scan_config_t sc = {0}; /* all channels, visible networks */
-        const esp_err_t err = esp_wifi_scan_start(&sc, true);
+        esp_err_t err = scan_start(&sc);
         if (err != ESP_OK) {
             snprintf(s_err, sizeof(s_err), "Wi-Fi scan failed (%s)", esp_err_to_name(err));
         } else {
@@ -392,17 +670,18 @@ bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
     hold_locked();
     bool ok = false;
     if (start_radio_locked()) {
-        if (s_state == RD_WIFI_UP) {
+        if (s_state != RD_WIFI_OFF) {
             /* joined to another network (or this one): leave it first, and let its
              * disconnect event pass so it can't be taken for this attempt's failure */
-            esp_wifi_disconnect();
-            xEventGroupWaitBits(s_ev, BIT_FAILED, pdTRUE, pdFALSE, pdMS_TO_TICKS(1500));
+            leave_locked();
             s_state = RD_WIFI_CONNECTING;
         }
-        ok = try_network(net, timeout_ms);
+        ok = try_network(net, 0, timeout_ms);
     }
     if (ok) {
         s_state = RD_WIFI_UP;
+        s_offlist = !in_list_locked(net->ssid); /* kept only if the owner saves it */
+        s_rejoins = 0;
         s_err[0] = '\0';
         rd_wifi_backoff_ok(&s_backoff);
         start_sntp();
@@ -411,6 +690,9 @@ bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
         ESP_LOGW(TAG, "trial: %s", s_err);
     }
     unhold_locked();
+    if (!ok && s_holders == 0) {
+        stop_locked(); /* nothing joined: don't leave the radio searching */
+    }
     xSemaphoreGiveRecursive(s_lock);
     return ok;
 }
@@ -418,13 +700,7 @@ bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
 void rd_wifi_release(void)
 {
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    if (s_holders > 0 && --s_holders == 0) {
-        s_idle_since_ms = now_ms();
-        if (s_pm_cpu) {
-            esp_pm_lock_release(s_pm_cpu);
-            esp_pm_lock_release(s_pm_nosleep);
-        }
-    }
+    unhold_locked();
     xSemaphoreGiveRecursive(s_lock);
 }
 
@@ -480,7 +756,11 @@ void rd_wifi_describe(char *out, size_t len)
         return;
     }
     if (st == RD_WIFI_CONNECTING) {
-        snprintf(out, len, "connecting to %s", s_ssid);
+        if (s_trying) {
+            snprintf(out, len, "connecting to %s", s_ssid);
+        } else {
+            snprintf(out, len, "on, not connected"); /* the link dropped; the next job rejoins */
+        }
         return;
     }
     esp_netif_ip_info_t ip = {0};

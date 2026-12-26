@@ -6,6 +6,25 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- Wi-Fi joins the saved network that is in range. The reader used to try its saved networks
+  in order, and when the first one was out of reach or too faint it spent most of the wait on
+  it and then could not start the next one, so a dictionary download (or a sync) failed while
+  another saved network was right there. It now looks first and joins the strongest saved
+  network it hears.
+- When the link drops in the middle of a download, the reader joins again by itself, and the
+  book or the dictionary goes on from where it stopped. A dictionary download that failed for
+  want of Wi-Fi is tried again at the next sync instead of 12 hours later, and going to sleep
+  no longer starts it over on waking.
+- Fixes around Wi-Fi: a network you forget or replace is left at once, a new list of networks
+  is tried at once instead of after the wait for earlier failures, testing a network in
+  Settings > Wi-Fi works while the reader is joined to another, and the radio goes off after a
+  failed test. The power-saving mode no longer slows downloads. Error messages say more
+  ("signal too weak", "the router gave the reader no address", "its security isn't supported").
+- config.json: a network whose password differs from the one saved on the reader is tried
+  too (the router's new password may be in either), and `"wifi": null` counts as no networks
+  instead of making the whole file invalid. Forgetting a network that config.json also names
+  now says that the reader still joins it from the file.
+
 ## 0.4.0 (2026-12-25)
 
 - The home screen no longer loads the whole library. Its first tab, **Reading**, lists the

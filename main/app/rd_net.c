@@ -390,6 +390,22 @@ static void convert(rd_job_kind_t kind, const char *item_id, rd_job_result_t *r)
     snprintf(r->detail, sizeof(r->detail), "%s", err); /* a chapter left empty, if any */
 }
 
+/* The link dropped under a job (the router restarted, the reader was carried out of range
+ * for a moment): wait for it to come back, by itself or by joining a saved network again,
+ * before the job tries once more. The job's own hold stays; this one is nested. */
+static bool link_back(void)
+{
+    if (rd_wifi_state() == RD_WIFI_UP) {
+        return true;
+    }
+    if (!rd_wifi_acquire(DEFAULT_WIFI_MS)) {
+        ESP_LOGW(TAG, "Wi-Fi didn't come back: %s", rd_wifi_last_error());
+        return false;
+    }
+    rd_wifi_release();
+    return true;
+}
+
 static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
 {
     char dir[200], epub[200];
@@ -450,6 +466,9 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
             unlink(part);
             e = ABS_ERR_CANCELLED;
             break;
+        }
+        if (!link_back()) {
+            break; /* the .part stays: a later download goes on from it */
         }
     }
     if (e != ABS_OK) {
@@ -826,12 +845,16 @@ static volatile int64_t s_dict_done;
 static char s_dict_err[96];
 static portMUX_TYPE s_dict_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_dict_tried_boot; /* no clock yet: one automatic try per start */
+static bool s_dict_wifi_failed; /* the last try failed for want of Wi-Fi: no 12 h wait */
 
 static bool dict_progress(int64_t done, int64_t total, void *arg)
 {
     (void)arg;
     s_dict_done = done;
     post_progress(RD_JOB_DICT, 1, (int)(done / 1024), total > 0 ? (int)(total / 1024) : -1, false);
+    if (s_cancel) {
+        return false; /* going to sleep (or cancelled): not a step aside to come back from */
+    }
     if (s_q && uxQueueMessagesWaiting(s_q) > 0) {
         s_dict_yield = true; /* another job waits: it goes first, the download goes on after it */
         return false;
@@ -895,8 +918,29 @@ static void job_dict(rd_job_result_t *r)
         return;
     }
     post_progress(RD_JOB_DICT, 1, 0, -1, true);
-    const int rc = rd_ota_dict_install(rd_app()->cfg.update_url, RD_DICT_DIR, dict_progress, NULL,
-                                       r->detail, sizeof(r->detail));
+    int rc = -1;
+    for (int attempt = 0;; attempt++) {
+        rc = rd_ota_dict_install(rd_app()->cfg.update_url, RD_DICT_DIR, dict_progress, NULL,
+                                 r->detail, sizeof(r->detail));
+        /* the link dropped mid-download: wait for it and go on (the files already checked
+         * stay, and the one in progress continues from its .part), twice at most */
+        if (rc != -1 || s_cancel || s_dict_yield || attempt >= 2 || rd_wifi_state() == RD_WIFI_UP) {
+            break;
+        }
+        ESP_LOGW(TAG, "dictionary download dropped: trying again in 3 s (%s)", r->detail);
+        for (int t = 0; t < 30 && !s_cancel; t++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (s_cancel || !link_back()) {
+            break;
+        }
+    }
+    if (rc == -1 && rd_wifi_state() != RD_WIFI_UP) {
+        s_dict_wifi_failed = true; /* the Wi-Fi's doing, not the update server's */
+        char why[sizeof(r->detail)];
+        snprintf(why, sizeof(why), "%s", r->detail);
+        snprintf(r->detail, sizeof(r->detail), "Wi-Fi dropped (%s)", why);
+    }
     if (rc == -2) {
         r->err = ABS_ERR_CANCELLED;
         snprintf(r->detail, sizeof(r->detail), "cancelled");
@@ -1158,16 +1202,23 @@ done:
         /* before the job leaves the list, so the state never reads idle while it ends */
         const bool failed = r->err != ABS_OK && r->err != ABS_ERR_CANCELLED;
         const rd_job_t again = {.kind = RD_JOB_DICT};
-        if (s_dict_yield && r->err == ABS_ERR_CANCELLED && rd_net_submit(&again)) {
+        /* a step aside for another job comes back; a cancel (going to sleep) doesn't */
+        if (s_dict_yield && !s_cancel && r->err == ABS_ERR_CANCELLED && rd_net_submit(&again)) {
             /* queued behind the job that came in: still busy, the .part goes on from where it is */
             ESP_LOGI(TAG, "dictionary: after the next job");
         } else {
             dict_finished(failed ? RD_DICT_FAILED : RD_DICT_IDLE, failed ? r->detail : NULL);
         }
         s_dict_yield = false;
+        /* A failure of the update server waits DICT_RETRY_H hours; no Wi-Fi doesn't: the next
+         * sync with Wi-Fi up tries again (without a clock, the one try per start is spent). */
+        const bool wifi_failed = !held || s_dict_wifi_failed;
+        s_dict_wifi_failed = false;
         const time_t now = time(NULL);
-        if (failed && rd_time_is_plausible((int64_t)now)) {
+        if (failed && !wifi_failed && rd_time_is_plausible((int64_t)now)) {
             rd_settings_set_int("dict_try", (int)(now / 3600) + DICT_RETRY_H);
+        } else if (failed && wifi_failed && !rd_time_is_plausible((int64_t)now)) {
+            s_dict_tried_boot = false;
         }
     }
     s_long = false;

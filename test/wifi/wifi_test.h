@@ -20,6 +20,7 @@ static int wifi_run(const char *name, wifi_test_fn fn)
     fflush(stderr);
     const pid_t pid = fork();
     if (pid == 0) {
+        check_failures = 0; /* the parent's count isn't this test's */
         fake_reset();
         const char *v = getenv("WIFI_VERBOSE");
         fake_log_verbose = v && v[0] == '1';

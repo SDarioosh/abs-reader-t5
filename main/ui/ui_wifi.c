@@ -50,6 +50,17 @@ static void reload(void)
     WS.nsaved = rd_settings_load_wifi(WS.saved, RD_WIFI_SAVED_MAX);
 }
 
+static bool in_config(const char *ssid)
+{
+    const rd_app_state_t *a = rd_app();
+    for (int i = 0; i < a->cfg.nwifi; i++) {
+        if (strcmp(a->cfg.wifi[i].ssid, ssid) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool is_saved(const char *ssid)
 {
     for (int i = 0; i < WS.nsaved; i++) {
@@ -87,8 +98,8 @@ static void draw_list(void)
                          "The reader knows no network yet. Add yours so it can reach your server.", 3);
         } else {
             ui_paragraph(TEXT, y + 40,
-                         "The reader tries them in this order, and joins one only when it needs the "
-                         "server. Tap a network to forget it.",
+                         "The reader joins the strongest of these in range, and only when it needs "
+                         "the server. Tap a network to forget it.",
                          4);
         }
     }
@@ -286,10 +297,18 @@ static void wifi_hit(int id, int arg, bool lng)
     case A_RESCAN: start_scan(); break;
     case A_NET:
         if (arg >= 0 && arg < WS.nsaved) {
-            char text[160];
+            char text[200];
             snprintf(WS.forget, sizeof(WS.forget), "%s", WS.saved[arg].ssid);
-            snprintf(text, sizeof(text), "\"%.40s\" is removed from this reader. Add it again any time.",
-                     WS.forget);
+            if (in_config(WS.forget)) {
+                /* forgetting here leaves the file's entry, which the reader still uses */
+                snprintf(text, sizeof(text),
+                         "\"%.40s\" is removed from this reader, but config.json on the card names "
+                         "it too, so the reader still joins it. Edit the file to stop that.",
+                         WS.forget);
+            } else {
+                snprintf(text, sizeof(text),
+                         "\"%.40s\" is removed from this reader. Add it again any time.", WS.forget);
+            }
             ui_dialog("Forget this network?", text, "Forget", "Cancel", forget_chosen, NULL);
         }
         break;

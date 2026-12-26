@@ -1,7 +1,8 @@
 /* Wi-Fi station on demand (docs/DESIGN.md "Sync with Audiobookshelf"): switched on only
  * for server work (sign-in, lists, downloads, sync) and off again after RD_WIFI_IDLE_MS
- * without any, so reading stays on battery. The networks come from config.json and are
- * tried in order. The first connection starts SNTP; each time it sets the clock the
+ * without any, so reading stays on battery. The networks come from config.json and the
+ * reader's own list; each connection scans first and joins the saved networks it heard,
+ * strongest first (rd_wifi.c plan_locked). The first connection starts SNTP; each time it sets the clock the
  * PCF8563 RTC is set too, so the clock survives deep sleep and power-off.
  *
  * Only the network task (app/rd_net.c) calls acquire/release/poll; state and the

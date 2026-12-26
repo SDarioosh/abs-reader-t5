@@ -41,6 +41,9 @@ void fake_ap_hidden(const char *ssid, bool hidden); /* left out of scan results 
 void fake_ap_silent(const char *ssid, bool silent); /* heard, never completes a join */
 void fake_ap_no_dhcp(const char *ssid, bool no_dhcp); /* joins, never gets an address */
 void fake_ap_remove(const char *ssid);              /* out of range from now on */
+/* Joining this AP ends with DISCONNECTED <reason> 300 ms after the connect scan (0: off),
+ * e.g. 210/211 for a security mismatch, 205 CONNECTION_FAIL. (test_wifi_core) */
+void fake_ap_fail_reason(const char *ssid, int reason);
 /* The link to the AP drops (beacon timeout), as when walking out of range mid-download. */
 void fake_drop_link(void);
 
@@ -56,5 +59,6 @@ int fake_connect_refused(void);     /* esp_wifi_connect() calls refused (busy, n
 int fake_set_config_refused(void);
 int fake_scans(void);               /* esp_wifi_scan_start() calls that ran */
 int fake_sntp_inits(void);
+int fake_ps_mode(void);             /* last esp_wifi_set_ps() (WIFI_PS_NONE at reset) */
 /* SSIDs esp_wifi_connect() started a connect for, in order (NULL past the end). */
 const char *fake_connect_log(int i);

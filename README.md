@@ -66,7 +66,7 @@ The screen is used in portrait (540 x 960). Rotation (90 or 270 degrees) is in S
 
 | key | |
 |---|---|
-| `wifi` | optional, 1 to 4 networks, tried in this order. You can leave it out and add networks on the reader itself: [Wi-Fi](#wi-fi) below. |
+| `wifi` | optional, 1 to 4 networks; the reader joins the strongest one in range. You can leave it out and add networks on the reader itself: [Wi-Fi](#wi-fi) below. |
 | `server` | the ABS address as you open it in a browser (a sub-path like `https://host/audiobookshelf` works) |
 | `headers` | optional, up to 4 extra HTTP headers sent with every request (for example a reverse proxy's access token) |
 | `timezone` | optional POSIX TZ string for the clock |
@@ -368,8 +368,9 @@ computer, for example after moving house or on a trip:
    *Couldn't join* with the reason and **Save anyway** (a network that is simply out of reach
    right now) or **Try again**.
 
-The reader keeps up to 4 such networks and tries the newest first, then the ones in
-`config.json`. Tap a network in the list to **forget** it. Networks from `config.json` show
+The reader keeps up to 4 such networks. Each time it needs Wi-Fi it listens first and joins
+the strongest of its networks (these and the ones in `config.json`) that it hears; when two
+are equally strong, the newest added here goes first. Tap a network in the list to **forget** it. Networks from `config.json` show
 with a "config.json" tag and are changed in the file, which the reader never rewrites for
 this. The passwords of networks added on the reader are kept in its flash (like the sign-in),
 not on the card.

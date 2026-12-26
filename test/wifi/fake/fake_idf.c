@@ -57,6 +57,7 @@ typedef struct {
     char password[65];
     int rssi, channel;
     bool hidden, silent, no_dhcp, present;
+    int fail_reason;
 } ap_t;
 static ap_t s_aps[FAKE_MAX_APS];
 static int s_naps;
@@ -74,6 +75,7 @@ static int s_nlog;
 static uint16_t s_scan_n;
 static wifi_ap_record_t s_scan_recs[FAKE_MAX_APS];
 static esp_sntp_time_cb_t s_sntp_cb;
+static int s_ps_mode;
 
 typedef struct fake_pm_lock {
     int held;
@@ -98,6 +100,7 @@ void fake_reset(void)
     s_nlog = 0;
     s_scan_n = 0;
     s_sntp_cb = NULL;
+    s_ps_mode = WIFI_PS_NONE;
 }
 
 static void post(int64_t at, esp_event_base_t base, int32_t id, int attempt, int action, uint16_t reason)
@@ -235,6 +238,15 @@ void fake_ap_remove(const char *ssid)
     }
 }
 
+void fake_ap_fail_reason(const char *ssid, int reason)
+{
+    for (int i = 0; i < s_naps; i++) {
+        if (strcmp(s_aps[i].ssid, ssid) == 0) {
+            s_aps[i].fail_reason = reason;
+        }
+    }
+}
+
 void fake_drop_link(void)
 {
     if (s_st == ST_CONNECTED || s_st == ST_CONNECTING) {
@@ -264,6 +276,7 @@ int fake_connect_refused(void) { return s_connect_refused; }
 int fake_set_config_refused(void) { return s_setcfg_refused; }
 int fake_scans(void) { return s_scans; }
 int fake_sntp_inits(void) { return s_sntp_inits; }
+int fake_ps_mode(void) { return s_ps_mode; }
 const char *fake_connect_log(int i) { return i < s_nlog ? s_log[i] : NULL; }
 
 /* ---- esp_timer, FreeRTOS ---- */
@@ -421,7 +434,7 @@ esp_err_t esp_wifi_set_mode(wifi_mode_t m)
 }
 esp_err_t esp_wifi_set_ps(wifi_ps_type_t t)
 {
-    (void)t;
+    s_ps_mode = (int)t;
     return ESP_OK;
 }
 esp_err_t esp_wifi_set_max_tx_power(int8_t p)
@@ -514,6 +527,11 @@ esp_err_t esp_wifi_connect(void)
     s_cur_ap = best;
     if (a->silent) {
         return ESP_OK; /* nothing comes */
+    }
+    if (a->fail_reason) {
+        post(scan_end + 300, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, s_attempt, ACT_IDLE,
+             (uint16_t)a->fail_reason);
+        return ESP_OK;
     }
     char pw[65] = {0};
     memcpy(pw, s_cfg.sta.password, 64);
