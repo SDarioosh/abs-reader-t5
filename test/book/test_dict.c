@@ -134,6 +134,9 @@ static void test_wordnet(const char *name, int built)
     EXPECT_HEAD(d, "well-known", "well-known");
     EXPECT_HEAD(d, "well\xE2\x80\x90known", "well-known"); /* U+2010 hyphen, as typeset books have it */
     EXPECT_HEAD(d, "Well\xE2\x80\x91known", "well-known"); /* U+2011 non-breaking hyphen */
+    /* a compound the dictionary has open, as books often hyphenate it */
+    EXPECT_HEAD(d, "ice-cream", "ice cream");
+    EXPECT_HEAD(d, "Ice\xE2\x80\x91" "creams", "ice cream");
     EXPECT_HEAD(d, "paris", "Paris");
     EXPECT_HEAD(d, "A", "a");
     EXPECT_HEAD(d, "caf\xC3\xA9", "caf\xC3\xA9");

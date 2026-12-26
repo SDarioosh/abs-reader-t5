@@ -1593,19 +1593,29 @@ int rd_dict_candidates(const char *word, char out[][RD_DICT_WORD_MAX], int max, 
     }
     base[bl] = 0;
     n = add_cand(out, n, max, base, bl, 1);
-    /* with æ and œ spelt out (the lookup ignores ASCII case, so the base is enough) */
-    char spelt[RD_DICT_WORD_MAX];
-    spell_ligatures(base, spelt, sizeof spelt);
-    const bool lig = strcmp(spelt, base) != 0;
-    if (lig) {
-        n = add_cand(out, n, max, spelt, bl, 1);
+    /* other spellings of the base (the lookup ignores ASCII case, so the base is enough): æ
+     * and œ spelt out, then a hyphenated compound as the dictionary may have it, open
+     * ("ice-cream" -> ice cream) */
+    char forms[3][RD_DICT_WORD_MAX];
+    int nf = 0;
+    snprintf(forms[nf++], RD_DICT_WORD_MAX, "%s", base);
+    spell_ligatures(base, forms[nf], RD_DICT_WORD_MAX);
+    nf += strcmp(forms[nf], base) != 0;
+    if (strchr(forms[nf - 1], '-')) {
+        memcpy(forms[nf], forms[nf - 1], bl + 1);
+        for (char *p = forms[nf]; (p = strchr(p, '-')) != NULL;) {
+            *p = ' ';
+        }
+        nf++;
+    }
+    for (int i = 1; i < nf; i++) {
+        n = add_cand(out, n, max, forms[i], bl, 1);
     }
     if (own) {
         *own = n;
     }
-    n = undo_inflections(base, bl, out, n, max);
-    if (lig) {
-        n = undo_inflections(spelt, bl, out, n, max);
+    for (int i = 0; i < nf; i++) {
+        n = undo_inflections(forms[i], bl, out, n, max);
     }
     return n;
 }

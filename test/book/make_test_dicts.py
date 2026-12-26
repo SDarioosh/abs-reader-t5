@@ -41,6 +41,7 @@ WORDS = [
     ("noun", "saw", [("a tool with a toothed blade", "")], []),
     ("noun", "goose", [("a large water bird", "")], []),
     ("adj", "well-known", [("known by many people", "")], []),
+    ("noun", "ice cream", [("a frozen sweet", "")], []),
     ("adj", "fine", [("very good", "")], []),
     ("noun", "fin", [("a thin part of a fish", "")], []),
     ("adj", "big", [("large in size", "")], []),
