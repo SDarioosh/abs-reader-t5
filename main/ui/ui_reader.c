@@ -288,8 +288,12 @@ static void save_pace(void)
     }
 }
 
+static void close_book_internals(void);
+
 static void finish_open(void)
 {
+    /* an earlier try that found no text to show left its book open (Retry, a repair) */
+    close_book_internals();
     R.book = rd_book_open(R.cache);
     if (!R.book) {
         snprintf(R.err, sizeof(R.err), "This book's prepared pages can't be read. Delete it from the "

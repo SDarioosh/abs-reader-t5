@@ -366,6 +366,55 @@ static void test_footer_chapter(void)
     CHECK_EQ_INT(s_books_open, 0);
 }
 
+/* Remove a cache's chapter files and page tables, keeping book.idx: every chapter then fails
+ * to load (a damaged card). */
+static void damage_chapters(const char *cache)
+{
+    for (int i = 0; i < 16; i++) {
+        char path[400];
+        snprintf(path, sizeof(path), "%s/ch%04d.blk", cache, i);
+        unlink(path);
+    }
+    char cmd[400];
+    snprintf(cmd, sizeof(cmd), "rm -f %s/pages-*.pg", cache);
+    CHECK_EQ_INT(system(cmd), 0);
+}
+
+/* A book that opens with nothing to show keeps its error and Retry; Retry opens the book
+ * again (here after the conversion repaired it) without losing the first one's memory. */
+static void test_retry_after_no_text(void)
+{
+    char cache[300], err[200];
+    CHECK_EQ_INT(t_convert("basic.epub", cache, sizeof(cache), err, sizeof(err)), 0);
+    damage_chapters(cache);
+    s_toast[0] = '\0';
+    open_book("basic.epub");
+    CHECK(!R.ready);
+    CHECK_EQ_STR(R.err, "This book has no text to show.");
+    CHECK_CONTAINS(s_toast, "couldn't be read");
+
+    /* the repair: converted again, then Retry */
+    CHECK_EQ_INT(t_convert("basic.epub", cache, sizeof(cache), err, sizeof(err)), 0);
+    rd_hit(A_RETRY, 0, false);
+    CHECK(R.ready);
+    CHECK_EQ_INT(s_books_open, 1);
+    ui_reader_close();
+    CHECK_EQ_INT(s_books_open, 0);
+
+    /* Retry on a book that still has nothing to show, a few times */
+    damage_chapters(cache);
+    open_book("basic.epub");
+    for (int i = 0; i < 3; i++) {
+        CHECK_EQ_INT(t_convert("basic.epub", cache, sizeof(cache), err, sizeof(err)), 0);
+        damage_chapters(cache);
+        rd_hit(A_RETRY, 0, false);
+        CHECK(!R.ready);
+    }
+    CHECK(s_books_open <= 1);
+    ui_reader_close();
+    CHECK_EQ_INT(s_books_open, 0);
+}
+
 int main(int argc, char **argv)
 {
     t_setup(argc, argv);
@@ -373,5 +422,6 @@ int main(int argc, char **argv)
     s_app.prefs.footer = RD_FOOTER_CHAPTER;
     s_app.prefs.clean_every = 10;
     test_footer_chapter();
+    test_retry_after_no_text();
     T_DONE();
 }
