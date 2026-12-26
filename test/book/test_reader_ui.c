@@ -2,6 +2,7 @@
  * this test with the board, network, settings and other screens replaced by the stand-ins
  * below, so the turns, taps, footer and opening run as on the T5. The book engine (rd_book,
  * rd_layout, rd_reading, rd_pace) is the real one. */
+#include <dirent.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -370,14 +371,19 @@ static void test_footer_chapter(void)
  * to load (a damaged card). */
 static void damage_chapters(const char *cache)
 {
-    for (int i = 0; i < 16; i++) {
-        char path[400];
-        snprintf(path, sizeof(path), "%s/ch%04d.blk", cache, i);
-        unlink(path);
+    DIR *d = opendir(cache);
+    CHECK(d != NULL);
+    struct dirent *e;
+    while (d && (e = readdir(d)) != NULL) {
+        if (strncmp(e->d_name, "ch", 2) == 0 || strncmp(e->d_name, "pages-", 6) == 0) {
+            char path[600];
+            snprintf(path, sizeof(path), "%s/%s", cache, e->d_name);
+            CHECK_EQ_INT(unlink(path), 0);
+        }
     }
-    char cmd[400];
-    snprintf(cmd, sizeof(cmd), "rm -f %s/pages-*.pg", cache);
-    CHECK_EQ_INT(system(cmd), 0);
+    if (d) {
+        closedir(d);
+    }
 }
 
 /* A book that opens with nothing to show keeps its error and Retry; Retry opens the book
@@ -415,6 +421,72 @@ static void test_retry_after_no_text(void)
     CHECK_EQ_INT(s_books_open, 0);
 }
 
+/* Every page once, forward to the end and back to the start: no page skipped or shown twice,
+ * the end asked about once, nothing past either end. */
+static void walk_book(const char *name)
+{
+    char cache[300], err[200];
+    if (t_convert(name, cache, sizeof(cache), err, sizeof(err)) != 0) {
+        fprintf(stderr, "%s: %s\n", name, err);
+        t_failures++;
+        return;
+    }
+    s_have_record = false;
+    memset(&s_record, 0, sizeof(s_record));
+    open_book(name);
+    CHECK(R.ready);
+    if (!R.ready) {
+        return;
+    }
+    enum { MAX_SEEN = 20000 };
+    rd_pos_t *seen = malloc(MAX_SEEN * sizeof(*seen));
+    int n = 0;
+    s_dialog[0] = '\0';
+    for (int guard = 0; guard < MAX_SEEN; guard++) {
+        const rd_pos_t p = cur_pos();
+        if (n > 0 && rd_pos_same(&seen[n - 1], &p)) {
+            break; /* the turn didn't move: the end */
+        }
+        seen[n++] = p;
+        s_now_us += 20 * 1000000LL;
+        turn(1);
+    }
+    CHECK(n > 1);
+    CHECK_CONTAINS(s_dialog, "Mark this book as finished");
+    s_dialog[0] = '\0';
+    turn(1);
+    CHECK_EQ_STR(s_dialog, ""); /* asked once */
+    for (int i = 1; i < n; i++) {
+        CHECK(seen[i].spine > seen[i - 1].spine ||
+              (seen[i].spine == seen[i - 1].spine && (seen[i].block > seen[i - 1].block ||
+               (seen[i].block == seen[i - 1].block && seen[i].offset > seen[i - 1].offset))));
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        const rd_pos_t p = cur_pos();
+        if (!rd_pos_same(&p, &seen[i])) {
+            fprintf(stderr, "%s: back at %d: %d:%d:%u, forward was %d:%d:%u\n", name, i, p.spine, p.block,
+                    (unsigned)p.offset, seen[i].spine, seen[i].block, (unsigned)seen[i].offset);
+            t_failures++;
+            break;
+        }
+        turn(-1);
+    }
+    const rd_pos_t first = cur_pos();
+    CHECK(rd_pos_same(&first, &seen[0]));
+    free(seen);
+    ui_reader_close();
+    CHECK_EQ_INT(s_books_open, 0);
+}
+
+static void test_walk(void)
+{
+    static const char *const books[] = {"basic.epub", "ncx.epub", "images.epub", "one-bad-chapter.epub",
+                                        "one-huge-chapter.epub", "big-chapter.epub"};
+    for (size_t i = 0; i < sizeof(books) / sizeof(books[0]); i++) {
+        walk_book(books[i]);
+    }
+}
+
 int main(int argc, char **argv)
 {
     t_setup(argc, argv);
@@ -423,5 +495,6 @@ int main(int argc, char **argv)
     s_app.prefs.clean_every = 10;
     test_footer_chapter();
     test_retry_after_no_text();
+    test_walk();
     T_DONE();
 }
