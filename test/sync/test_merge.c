@@ -217,6 +217,45 @@ static void estimates_offset_from_date_headers_and_persists_it(void)
     CHECK(rd_clock_record(&c, 1000000, 1000000 + TEN_MINUTES + 5000));
 }
 
+static void setting_an_unset_device_clock_keeps_later_stamps_on_server_time(void)
+{
+    /* A board with no RTC time boots at 1970; the first server answer sets its clock. */
+    rd_clock_t c = {0};
+    const int64_t server_now = 1797529000000LL; /* Dec 2026, a whole second like Date */
+    const int64_t boot_ms = 42000;               /* the unset clock: 42 s after 1970 */
+    rd_clock_step_t s = rd_clock_observe(&c, server_now, boot_ms, false, true);
+    CHECK(s.set_device);
+    CHECK_EQ_INT(s.device_s, server_now / 1000);
+    CHECK(s.save);
+    /* A page turn a minute later, read off the clock that was just set, is stamped a
+     * minute after server_now, not 56 years later. */
+    const int64_t turn_ms = s.device_s * 1000 + 60000;
+    const int64_t stamp = rd_clock_to_server(&c, turn_ms);
+    CHECK(stamp >= server_now + 60000 - 1000 && stamp <= server_now + 60000 + 1000);
+    /* So another device's position saved an hour later is still taken. */
+    int64_t pushed_at = rd_merge_pushed_remote_updated_at(stamp, 0);
+    rd_progress_t ours = LOCAL(.progress = 0.3, .local_at = stamp, .remote_at = pushed_at);
+    abs_progress_t theirs = REMOTE(.progress = 0.6, .location = "epubcfi(/6/10!/4)",
+                                   .at = server_now + 60 * 60000);
+    CHECK_EQ_INT(rd_merge_decide(&ours, &theirs, NULL, server_now + 60 * 60000),
+                 RD_MERGE_TAKE_REMOTE);
+}
+
+static void a_set_device_clock_is_left_alone(void)
+{
+    rd_clock_t c = {0};
+    const int64_t server_now = 1797529000000LL, device_now = server_now + TEN_MINUTES;
+    rd_clock_step_t s = rd_clock_observe(&c, server_now, device_now, true, true);
+    CHECK(!s.set_device);
+    CHECK(s.save);
+    CHECK_EQ_INT(c.offset_ms, -TEN_MINUTES + 500);
+    /* Nor is an unset one set from a server whose own clock looks wrong. */
+    rd_clock_t d = {0};
+    s = rd_clock_observe(&d, 1000000, 42000, false, false);
+    CHECK(!s.set_device);
+    CHECK_EQ_INT(d.offset_ms, 1000000 + 500 - 42000);
+}
+
 static void phone_running_fast_no_longer_ignores_another_devices_newer_position(void)
 {
     rd_clock_t c = {0};
@@ -353,6 +392,8 @@ int main(void)
     RUN(pushes_are_forgotten_after_a_while);
     RUN(parses_http_dates);
     RUN(estimates_offset_from_date_headers_and_persists_it);
+    RUN(setting_an_unset_device_clock_keeps_later_stamps_on_server_time);
+    RUN(a_set_device_clock_is_left_alone);
     RUN(phone_running_fast_no_longer_ignores_another_devices_newer_position);
     RUN(phone_running_slow_keeps_its_newer_unpushed_page_turn);
     RUN(server_echo_of_our_push_is_still_recognized);
