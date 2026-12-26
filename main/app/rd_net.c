@@ -939,7 +939,7 @@ static void job_dict(rd_job_result_t *r)
         s_dict_wifi_failed = true; /* the Wi-Fi's doing, not the update server's */
         char why[sizeof(r->detail)];
         snprintf(why, sizeof(why), "%s", r->detail);
-        snprintf(r->detail, sizeof(r->detail), "Wi-Fi dropped (%s)", why);
+        snprintf(r->detail, sizeof(r->detail), "Wi-Fi dropped (%.*s)", (int)sizeof(r->detail) - 17, why);
     }
     if (rc == -2) {
         r->err = ABS_ERR_CANCELLED;
