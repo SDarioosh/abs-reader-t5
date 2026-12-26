@@ -9,6 +9,7 @@
   html/     sametypesequence=h: tags, entities, line breaks
   multi/    no sametypesequence, 64-bit offsets: phonetic + text fields, a binary field
   long/     one entry of 12 KB (cut to the buffer)
+  intl/     Polish, Russian, Greek and French headwords (capitals beyond Latin-1)
   unsorted/ an .idx out of order
   gzip/     a .dict.dz that is plain gzip, not dictzip
   empty/    no .ifo at all
@@ -40,6 +41,7 @@ WORDS = [
     ("noun", "saw", [("a tool with a toothed blade", "")], []),
     ("noun", "goose", [("a large water bird", "")], []),
     ("adj", "well-known", [("known by many people", "")], []),
+    ("noun", "ice cream", [("a frozen sweet", "")], []),
     ("adj", "fine", [("very good", "")], []),
     ("noun", "fin", [("a thin part of a fish", "")], []),
     ("adj", "big", [("large in size", "")], []),
@@ -53,6 +55,7 @@ WORDS = [
     ("noun", "box", [("a container", "")], []),
     ("noun", "a", [("the first letter", "")], []),
     ("noun", "oeuvre", [("the works of an artist", "")], []),
+    ("noun", "encyclopaedia", [("a book of facts on many subjects", "")], []),
     ("noun", "caf\u00e9", [("a small restaurant", "")], []),
 ]
 EXC = {
@@ -169,6 +172,11 @@ def main():
     m_entry = b"t" + b"\xcb\x88h\xc9\x9bl\xc9\x99u\0" + b"m" + b"a greeting\0" + b"W" + struct.pack(">I", 5) + b"\x00\x01\x02\x03\x04" + b"m" + b"said on meeting\0"
     raw_dict(os.path.join(out, "multi"), "multi", [("hello", m_entry)], off64=True, sequence="")
     raw_dict(os.path.join(out, "long"), "long", [("long", ("word " * 2400).encode() + "\u00e9t\u00e9".encode())])
+    intl = [("\u0142\u0105ka", "a meadow"), ("\u0441\u043b\u043e\u0432\u043e", "a word"),
+            ("\u0451\u043b\u043a\u0430", "a fir tree"), ("\u03bb\u03cc\u03b3\u03bf\u03c2", "speech, reason"),
+            ("\u0153uvre", "the works of an artist")]
+    raw_dict(os.path.join(out, "intl"), "intl",
+             sorted(((w, d.encode()) for w, d in intl), key=lambda e: make_dict.stardict_key(e[0])))
     raw_dict(os.path.join(out, "unsorted"), "unsorted", [("zebra", b"z"), ("apple", b"a")] * 40)
     raw_dict(os.path.join(out, "gzip"), "gz", [("apple", b"a fruit")], plain=False)
     os.makedirs(os.path.join(out, "empty"))

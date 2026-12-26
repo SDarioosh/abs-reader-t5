@@ -1373,6 +1373,10 @@ void rd_dict_clean_word(const char *in, size_t len, char *out, size_t cap)
         case 0x2032:
             put_word(&o, "'", 1);
             break;
+        case 0x2010:
+        case 0x2011:
+            put_word(&o, "-", 1); /* the hyphens rd_layout_word_at joins a compound across */
+            break;
         case 0x00AD:
         case 0x200B:
         case 0x200C:
@@ -1410,25 +1414,76 @@ void rd_dict_clean_word(const char *in, size_t len, char *out, size_t cap)
     out[b - a] = 0;
 }
 
+/* The small letter of a capital that is two bytes in UTF-8 and stays two: Latin-1, Latin
+ * Extended-A (Ł, Ő, Œ ...), Greek and Cyrillic; cp itself for anything else. last: cp ends
+ * the word (Greek's final sigma). */
+static uint32_t lower_cp(uint32_t cp, bool last)
+{
+    if (cp == 0x3A3) {
+        return last ? 0x3C2 : 0x3C3; /* Σ: ς or σ */
+    }
+    if ((cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) || (cp >= 0x391 && cp <= 0x3AB && cp != 0x3A2) ||
+        (cp >= 0x410 && cp <= 0x42F)) {
+        return cp + 0x20;
+    }
+    if (cp >= 0x400 && cp <= 0x40F) {
+        return cp + 0x50; /* Ѐ..Џ (Ё) */
+    }
+    if (cp >= 0x100 && cp <= 0x17F) {
+        if (cp == 0x130 || cp == 0x138 || cp == 0x149 || cp == 0x17F) {
+            return cp; /* İ (whose small letter is one byte), ĸ, ŉ, ſ */
+        }
+        if (cp == 0x178) {
+            return 0xFF; /* Ÿ */
+        }
+        if ((cp >= 0x139 && cp <= 0x148) || (cp >= 0x179 && cp <= 0x17E)) {
+            return (cp & 1) ? cp + 1 : cp; /* capitals on odd code points */
+        }
+        return (cp & 1) ? cp : cp + 1;
+    }
+    switch (cp) { /* Greek capitals with tonos */
+    case 0x386:
+        return 0x3AC;
+    case 0x388:
+    case 0x389:
+    case 0x38A:
+        return cp + 0x25;
+    case 0x38C:
+        return 0x3CC;
+    case 0x38E:
+    case 0x38F:
+        return cp + 0x3F;
+    default:
+        return cp;
+    }
+}
+
+/* in in small letters, the same length in bytes (rd_dict_candidates cuts a possessive from
+ * the word as written by the lowered one's length). */
 static void lower(const char *in, char *out, size_t cap)
 {
+    const unsigned char *s = (const unsigned char *)in;
+    const size_t len = strlen(in);
     size_t n = 0;
-    for (size_t i = 0; in[i] && n + 1 < cap; i++) {
-        unsigned char c = (unsigned char)in[i];
-        if (c >= 'A' && c <= 'Z') {
-            c += 32;
-        } else if (c == 0xC3 && in[i + 1] && n + 2 < cap) {
-            /* Latin-1 capitals À..Þ (not ×) */
-            unsigned char c2 = (unsigned char)in[i + 1];
-            if (c2 >= 0x80 && c2 <= 0x9E && c2 != 0x97) {
-                c2 += 0x20;
-            }
-            out[n++] = (char)c;
-            out[n++] = (char)c2;
-            i++;
+    for (size_t i = 0; i < len;) {
+        const size_t at = i;
+        const uint32_t cp = utf8_next(s, len, &i);
+        const size_t k = i - at;
+        if (n + k >= cap) {
+            break;
+        }
+        if (cp >= 'A' && cp <= 'Z') {
+            out[n++] = (char)(cp + 32);
             continue;
         }
-        out[n++] = (char)c;
+        const uint32_t lc = k == 2 ? lower_cp(cp, i == len) : cp;
+        if (lc != cp && lc >= 0x80 && lc < 0x800) {
+            out[n++] = (char)(0xC0 | lc >> 6);
+            out[n++] = (char)(0x80 | (lc & 0x3F));
+            continue;
+        }
+        memcpy(out + n, in + at, k);
+        n += k;
     }
     out[n] = 0;
 }
@@ -1459,32 +1514,33 @@ static bool ends(const char *s, size_t n, const char *suf)
     return n > k && !memcmp(s + n - k, suf, k);
 }
 
-int rd_dict_candidates(const char *word, char out[][RD_DICT_WORD_MAX], int max, int *own)
+/* æ and œ spelt out (ae, oe), as English dictionaries have them: "encyclopædia", "œuvre". The
+ * same length in bytes. */
+static void spell_ligatures(const char *in, char *out, size_t cap)
 {
-    int n = 0;
-    char low[RD_DICT_WORD_MAX];
-    lower(word, low, sizeof low);
-    const size_t wl = strlen(word), ll = strlen(low);
-    n = add_cand(out, n, max, word, wl, 1);
-    n = add_cand(out, n, max, low, ll, 1);
-    /* a possessive: John's, James' */
-    char base[RD_DICT_WORD_MAX];
-    snprintf(base, sizeof base, "%s", low);
-    size_t bl = ll;
-    if (bl > 2 && !strcmp(base + bl - 2, "'s")) {
-        bl -= 2;
-        n = add_cand(out, n, max, word, wl - 2, 1);
-    } else if (bl > 2 && base[bl - 1] == '\'' && base[bl - 2] == 's') {
-        bl -= 1;
-        n = add_cand(out, n, max, word, wl - 1, 1);
+    size_t n = 0;
+    for (size_t i = 0; in[i] && n + 1 < cap; i++) {
+        const unsigned char c = (unsigned char)in[i], c2 = (unsigned char)in[i + 1];
+        const char *rep = c == 0xC3 && c2 == 0xA6   ? "ae"
+                          : c == 0xC3 && c2 == 0x86 ? "Ae"
+                          : c == 0xC5 && c2 == 0x93 ? "oe"
+                          : c == 0xC5 && c2 == 0x92 ? "Oe"
+                                                    : NULL;
+        if (rep && n + 2 < cap) {
+            out[n++] = rep[0];
+            out[n++] = rep[1];
+            i++;
+            continue;
+        }
+        out[n++] = (char)c;
     }
-    base[bl] = 0;
-    n = add_cand(out, n, max, base, bl, 1);
-    if (own) {
-        *own = n;
-    }
-    /* inflections undone: WordNet's morphy rules (noun, verb, adjective; a stem + e before the
-     * bare stem: finest -> fine, not fin), then a few more */
+    out[n] = 0;
+}
+
+/* Inflections of base undone: WordNet's morphy rules (noun, verb, adjective; a stem + e before
+ * the bare stem: finest -> fine, not fin), then a few more. */
+static int undo_inflections(const char *base, size_t bl, char out[][RD_DICT_WORD_MAX], int n, int max)
+{
     static const char *const rules[][2] = {
         {"s", ""},     {"ses", "s"},  {"xes", "x"},  {"zes", "z"},  {"ches", "ch"}, {"shes", "sh"},
         {"men", "man"}, {"ies", "y"},  {"es", "e"},   {"es", ""},   {"ed", "e"},    {"ed", ""},
@@ -1512,6 +1568,54 @@ int rd_dict_candidates(const char *word, char out[][RD_DICT_WORD_MAX], int max, 
             isalpha((unsigned char)base[stem - 1])) {
             n = add_cand(out, n, max, base, stem - 1, 2);
         }
+    }
+    return n;
+}
+
+int rd_dict_candidates(const char *word, char out[][RD_DICT_WORD_MAX], int max, int *own)
+{
+    int n = 0;
+    char low[RD_DICT_WORD_MAX];
+    lower(word, low, sizeof low);
+    const size_t wl = strlen(word), ll = strlen(low);
+    n = add_cand(out, n, max, word, wl, 1);
+    n = add_cand(out, n, max, low, ll, 1);
+    /* a possessive: John's, James' */
+    char base[RD_DICT_WORD_MAX];
+    snprintf(base, sizeof base, "%s", low);
+    size_t bl = ll;
+    if (bl > 2 && !strcmp(base + bl - 2, "'s")) {
+        bl -= 2;
+        n = add_cand(out, n, max, word, wl - 2, 1);
+    } else if (bl > 2 && base[bl - 1] == '\'' && base[bl - 2] == 's') {
+        bl -= 1;
+        n = add_cand(out, n, max, word, wl - 1, 1);
+    }
+    base[bl] = 0;
+    n = add_cand(out, n, max, base, bl, 1);
+    /* other spellings of the base (the lookup ignores ASCII case, so the base is enough): æ
+     * and œ spelt out, then a hyphenated compound as the dictionary may have it, open
+     * ("ice-cream" -> ice cream) */
+    char forms[3][RD_DICT_WORD_MAX];
+    int nf = 0;
+    snprintf(forms[nf++], RD_DICT_WORD_MAX, "%s", base);
+    spell_ligatures(base, forms[nf], RD_DICT_WORD_MAX);
+    nf += strcmp(forms[nf], base) != 0;
+    if (strchr(forms[nf - 1], '-')) {
+        memcpy(forms[nf], forms[nf - 1], bl + 1);
+        for (char *p = forms[nf]; (p = strchr(p, '-')) != NULL;) {
+            *p = ' ';
+        }
+        nf++;
+    }
+    for (int i = 1; i < nf; i++) {
+        n = add_cand(out, n, max, forms[i], bl, 1);
+    }
+    if (own) {
+        *own = n;
+    }
+    for (int i = 0; i < nf; i++) {
+        n = undo_inflections(forms[i], bl, out, n, max);
     }
     return n;
 }
