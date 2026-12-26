@@ -670,8 +670,9 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
                 if (c->nbad++ == 0) {
                     snprintf(c->bad_err, sizeof(c->bad_err), "%s", c->err);
                 }
+                const bool too_large = strstr(c->err, "too large") != NULL; /* this chapter's reason */
                 c->err[0] = 0;
-                if (strstr(c->bad_err, "too large")) {
+                if (too_large) {
                     /* one huge file (a whole novel in one chapter): keep its first part, cut
                      * after the last whole tag */
                     doc = rd_zip_read_head(&c->zip, idx, RD_MAX_DOC_BYTES, &len, c->err, c->err_len);

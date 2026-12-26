@@ -255,6 +255,30 @@ static void test_toc_after_div_text(void)
     rd_book_close(b);
 }
 
+/* A damaged chapter, then one over 4 MB: the big one still keeps its first part (it used to
+ * be left empty, judged by the first damaged chapter's reason). */
+static void test_bad_then_huge(void)
+{
+    char dir[512], err[160];
+    CHECK_EQ_INT(t_convert("bad-then-huge.epub", dir, sizeof(dir), err, sizeof(err)), 0);
+    CHECK_CONTAINS(err, "2 chapters left empty or cut short");
+    rd_book_t *b = rd_book_open(dir);
+    CHECK(b != NULL);
+    if (!b) {
+        return;
+    }
+    const rd_block_t *bl;
+    CHECK_EQ_INT(rd_book_load_chapter(b, 0, &bl), 0); /* damaged: empty */
+    const int n = rd_book_load_chapter(b, 1, &bl);
+    CHECK(n > 1000 && n < 80001);
+    if (n > 1) {
+        CHECK_EQ_STR(bl[0].text, "Chapter 2 text.");
+        CHECK_CONTAINS(bl[n - 1].text, "far too big.");
+    }
+    CHECK_EQ_INT(rd_book_load_chapter(b, 2, &bl), 1);
+    rd_book_close(b);
+}
+
 static void expect_error(const char *name, const char *want)
 {
     char dir[512], err[128] = "";
@@ -568,5 +592,6 @@ int main(int argc, char **argv)
     test_errors_and_cache();
     test_toc_many();
     test_toc_after_div_text();
+    test_bad_then_huge();
     T_DONE();
 }
