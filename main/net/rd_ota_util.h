@@ -27,6 +27,20 @@ bool rd_ota_sha_equal(const uint8_t a[32], const uint8_t b[32]);
 /* 64 lower-case hex digits and a NUL. */
 void rd_ota_sha_hex(const uint8_t h[32], char out[65]);
 
+/* A small file published next to the image, collected as it arrives (rd_ota.c fetch_small):
+ * buf of cap bytes (one kept for a NUL), len of it used. */
+typedef struct {
+    char *buf;
+    size_t len, cap;
+    bool too_big; /* more came than fits */
+} rd_ota_small_t;
+/* n bytes of the final answer's body (not a redirect's). */
+void rd_ota_small_add(rd_ota_small_t *b, const char *data, size_t n);
+/* The answer is complete with HTTP status `status`; suffix says which file it is. Returns its
+ * length (buf NUL-terminated), 0 when the server has none (404: an older release), -1 when it
+ * can't be used. */
+int rd_ota_small_end(rd_ota_small_t *b, int status, const char *suffix);
+
 /* A CHANGELOG section (Markdown bullets) as one short plain paragraph for the dialog: the first
  * sentence of each item, markup and links removed, items joined until max_chars would be
  * passed; when items had to be left out it ends with " And more." if that fits, and a first

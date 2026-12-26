@@ -144,6 +144,34 @@ static void prerelease_versions(void)
     CHECK(rd_ota_version_cmp("0.5.0-test", "0.5.0-test") == 0);
 }
 
+/* The small files next to the image, as fetch_small collects them. */
+static void small_files(void)
+{
+    char buf[32];
+    rd_ota_small_t b = {.buf = buf, .cap = sizeof(buf)};
+    rd_ota_small_add(&b, "0123456789", 10);
+    rd_ota_small_add(&b, "abcdef", 6);
+    CHECK_EQ_INT(rd_ota_small_end(&b, 200, RD_OTA_SHA_SUFFIX), 16);
+    CHECK(strcmp(buf, "0123456789abcdef") == 0);
+    rd_ota_small_t none = {.buf = buf, .cap = sizeof(buf)};
+    CHECK_EQ_INT(rd_ota_small_end(&none, 404, RD_OTA_NOTES_SUFFIX), 0);
+    CHECK_EQ_INT(rd_ota_small_end(&none, 500, RD_OTA_NOTES_SUFFIX), -1);
+    CHECK_EQ_INT(rd_ota_small_end(&none, 200, RD_OTA_SHA_SUFFIX), 0);
+    /* a checksum or dictionary list that doesn't fit is damaged: never used cut */
+    rd_ota_small_t big = {.buf = buf, .cap = sizeof(buf)};
+    for (int i = 0; i < 4; i++) {
+        rd_ota_small_add(&big, "0123456789", 10);
+    }
+    CHECK(big.too_big);
+    CHECK_EQ_INT(rd_ota_small_end(&big, 200, RD_OTA_SHA_SUFFIX), -1);
+    big.too_big = false;
+    big.len = 0;
+    for (int i = 0; i < 4; i++) {
+        rd_ota_small_add(&big, "0123456789", 10);
+    }
+    CHECK_EQ_INT(rd_ota_small_end(&big, 200, RD_OTA_DICT_SUFFIX), -1);
+}
+
 /* ---- the log ---- */
 
 static void levels(void)
@@ -265,6 +293,7 @@ int main(void)
     RUN(notes);
     RUN(versions);
     RUN(prerelease_versions);
+    RUN(small_files);
     RUN(dict_lists);
     RUN(levels);
     RUN(scrub);

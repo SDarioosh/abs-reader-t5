@@ -75,6 +75,37 @@ void rd_ota_sha_hex(const uint8_t h[32], char out[65])
     out[64] = '\0';
 }
 
+/* ---- the small files next to the image ---- */
+
+void rd_ota_small_add(rd_ota_small_t *b, const char *data, size_t n)
+{
+    if (!b || !b->buf || !data) {
+        return;
+    }
+    if (b->len + n >= b->cap) {
+        b->too_big = true;
+    } else {
+        memcpy(b->buf + b->len, data, n);
+        b->len += n;
+    }
+}
+
+int rd_ota_small_end(rd_ota_small_t *b, int status, const char *suffix)
+{
+    (void)suffix;
+    if (!b || !b->buf || b->cap == 0) {
+        return -1;
+    }
+    if (status == 404) {
+        return 0;
+    }
+    if (status < 200 || status >= 300 || b->too_big) {
+        return -1;
+    }
+    b->buf[b->len] = '\0';
+    return (int)b->len;
+}
+
 /* ---- the dictionary next to the image ---- */
 
 static bool dict_name_ok(const char *n, size_t len)
