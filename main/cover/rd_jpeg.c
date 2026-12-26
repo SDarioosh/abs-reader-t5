@@ -346,7 +346,7 @@ static int decode_block(dec_t *d, comp_t *c, float *coef, bool *ac)
     const uint16_t *q = d->qt[c->tq];
     if (coef) {
         memset(coef, 0, 64 * sizeof(float));
-        coef[0] = (float)(c->pred * q[0]);
+        coef[0] = (float)c->pred * (float)q[0]; /* the predictor is unbounded: no int product */
     }
     *ac = false;
     for (int k = 1; k < 64;) {
@@ -530,6 +530,11 @@ static int decode_scan(dec_t *d, sink_t *k)
                 put_block(d, k, mx, my, coef, ac);
             }
             mcus++;
+            if (d->phantom * 8 - d->nbits > 0) {
+                /* the data ended (or a marker came) inside this MCU: a whole file never reads
+                 * past it, and the rest of the frame would be decoded from zero bits */
+                return RD_JPEG_E_FORMAT;
+            }
         }
     }
     if (d->phantom * 8 - d->nbits > 0) {
@@ -623,6 +628,31 @@ static int parse_sos(dec_t *d, const uint8_t *s, unsigned n)
     return RD_JPEG_OK;
 }
 
+/* The decoded luminance as the w x h output: handed over when it is that size already (every
+ * usual layout), else each output pixel takes the luma sample over it. src keeps its buffer
+ * only when it wasn't handed over. */
+static int stretch(rd_grey_t *src, int w, int h, rd_grey_t *out)
+{
+    if (src->w == w && src->h == h) {
+        *out = *src;
+        src->px = NULL;
+        return RD_JPEG_OK;
+    }
+    out->px = rd_cover_malloc((size_t)w * (size_t)h);
+    if (!out->px) {
+        return RD_JPEG_E_NOMEM;
+    }
+    out->w = w;
+    out->h = h;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = src->px + (size_t)((int64_t)y * src->h / h) * src->w;
+        for (int x = 0; x < w; x++) {
+            out->px[(size_t)y * w + x] = row[(int64_t)x * src->w / w];
+        }
+    }
+    return RD_JPEG_OK;
+}
+
 int rd_jpeg_decode_builtin(const uint8_t *jpg, size_t len, int box_w, int box_h, rd_grey_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -691,25 +721,37 @@ int rd_jpeg_decode_builtin(const uint8_t *jpg, size_t len, int box_w, int box_h,
             if (e) {
                 break;
             }
-            /* The first component's own size (T.81 A.1.1), the reduction and the output. */
+            /* The first component's own size (T.81 A.1.1), the reduction and the output. The
+             * reduction and the output follow the picture: a luminance sampled more coarsely
+             * than another component (any factors 1..4 are allowed) is decoded at its own,
+             * smaller size and then stretched over the picture. */
             const comp_t *y = &d->comp[0];
+            rd_grey_t luma = {0};
             sink_t k = {
-                .g = out,
+                .g = &luma,
                 .comp_w = (d->info.width * y->h + d->hmax - 1) / d->hmax,
                 .comp_h = (d->info.height * y->v + d->vmax - 1) / d->vmax,
             };
-            k.scale = rd_jpeg_pick_scale(k.comp_w, k.comp_h, box_w, box_h);
-            out->w = rd_jpeg_scaled(k.comp_w, k.scale);
-            out->h = rd_jpeg_scaled(k.comp_h, k.scale);
-            out->px = rd_cover_malloc((size_t)out->w * (size_t)out->h);
-            if (!out->px) {
+            const int scale = rd_jpeg_pick_scale(d->info.width, d->info.height, box_w, box_h);
+            const int ow = rd_jpeg_scaled(d->info.width, scale), oh = rd_jpeg_scaled(d->info.height, scale);
+            k.scale = k.comp_w == d->info.width && k.comp_h == d->info.height
+                          ? scale
+                          : rd_jpeg_pick_scale(k.comp_w, k.comp_h, ow, oh); /* still covering ow x oh */
+            luma.w = rd_jpeg_scaled(k.comp_w, k.scale);
+            luma.h = rd_jpeg_scaled(k.comp_h, k.scale);
+            luma.px = rd_cover_malloc((size_t)luma.w * (size_t)luma.h);
+            if (!luma.px) {
                 e = RD_JPEG_E_NOMEM;
                 break;
             }
-            memset(out->px, 0xFF, (size_t)out->w * (size_t)out->h);
+            memset(luma.px, 0xFF, (size_t)luma.w * (size_t)luma.h);
             d->p = jpg + pos;
             d->end = jpg + len;
             e = decode_scan(d, &k);
+            if (!e) {
+                e = stretch(&luma, ow, oh, out);
+            }
+            rd_grey_free(&luma);
             break; /* the first scan holds the luminance: done */
         }
         if (e) {
