@@ -1,28 +1,27 @@
 /* Settings > Wi-Fi: the networks the reader knows, and adding one without a computer.
  *
- *   list      the networks added here (tap one to forget it), those config.json names, and
- *             "Add a network"
+ *   list      the networks added here and those config.json names (tap one to forget it),
+ *             and "Add a network"
  *   scanning  the network task listens for networks (a few seconds)
  *   pick      what it heard, strongest first; Rescan; Other... for a hidden network
  *   testing   joins the chosen network once with the password just typed, so a typo is found
  *             now and not on the next sync; the result decides what is kept
  *
- * A network that joined is saved in NVS (rd_settings_save_wifi), newest first, and handed to
- * the radio at once. One that didn't can still be saved (it may just be out of reach).
- * Passwords live in NVS and in the radio's list only; nothing is written to the card or the
- * log. config.json's networks stay what they were (the file is the owner's, not rewritten). */
+ * A network that joined is saved in NVS by the network task as soon as it joins (the test job,
+ * rd_app_save_wifi), newest first, and handed to the radio at once. One that didn't can still
+ * be saved (it may just be out of reach). Passwords live in NVS and in the radio's list only;
+ * nothing is written to the card or the log. config.json is the owner's and never rewritten:
+ * forgetting one of its networks leaves it out on this reader only (rd_wifilist_hide), and
+ * adding it again here brings it back. */
 #include <stdio.h>
 #include <string.h>
 
-#include "esp_log.h"
 #include "gfx.h"
 #include "rd_app.h"
 #include "rd_wifi.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
 #include "ui_widgets.h"
-
-static const char *TAG = "ui-wifi";
 
 enum { A_ADD = 1, A_NET, A_CFGNET, A_PICK, A_RESCAN, A_OTHER };
 typedef enum { M_LIST, M_SCANNING, M_PICK, M_TESTING } wifi_mode_t;
@@ -33,6 +32,8 @@ static struct {
     wifi_mode_t mode;
     rd_wifi_net_t saved[RD_WIFI_SAVED_MAX];
     int nsaved;
+    rd_wifi_net_t cfg[RD_CFG_MAX_WIFI]; /* config.json's, less those forgotten here */
+    int ncfg;
     rd_wifi_ap_t aps[RD_WIFI_SCAN_MAX];
     int nap;
     char scan_err[160];
@@ -48,17 +49,7 @@ extern const ui_screen_t ui_wifi_screen;
 static void reload(void)
 {
     WS.nsaved = rd_settings_load_wifi(WS.saved, RD_WIFI_SAVED_MAX);
-}
-
-static bool in_config(const char *ssid)
-{
-    const rd_app_state_t *a = rd_app();
-    for (int i = 0; i < a->cfg.nwifi; i++) {
-        if (strcmp(a->cfg.wifi[i].ssid, ssid) == 0) {
-            return true;
-        }
-    }
-    return false;
+    WS.ncfg = rd_app_config_wifi(WS.cfg);
 }
 
 static bool is_saved(const char *ssid)
@@ -75,7 +66,6 @@ static bool is_saved(const char *ssid)
 
 static void draw_list(void)
 {
-    const rd_app_state_t *a = rd_app();
     char sub[96];
     rd_wifi_describe(sub, sizeof(sub));
     ui_header("Wi-Fi", sub);
@@ -85,9 +75,9 @@ static void draw_list(void)
         y = ui_list_row(y, WS.saved[i].ssid, NULL, A_NET, i);
         rows++;
     }
-    for (int i = 0; i < a->cfg.nwifi; i++) {
-        if (!is_saved(a->cfg.wifi[i].ssid)) {
-            y = ui_list_row(y, a->cfg.wifi[i].ssid, "config.json", A_CFGNET, i);
+    for (int i = 0; i < WS.ncfg; i++) {
+        if (!is_saved(WS.cfg[i].ssid)) {
+            y = ui_list_row(y, WS.cfg[i].ssid, "config.json", A_CFGNET, i);
             rows++;
         }
     }
@@ -228,29 +218,25 @@ static void name_done(const char *text, void *ctx)
     ask_password("");
 }
 
-/* Keep WS.pend (joined, or kept on the owner's word) at the front of the saved list. */
-static void save_pending(void)
+/* WS.pend is saved (rc from rd_app_save_wifi): say so and go back to the list. */
+static void saved_done(int rc)
 {
-    rd_wifi_net_t list[RD_WIFI_SAVED_MAX];
-    int n = rd_settings_load_wifi(list, RD_WIFI_SAVED_MAX);
-    bool known = false;
-    for (int i = 0; i < n && !known; i++) {
-        known = strcmp(list[i].ssid, WS.pend.ssid) == 0;
-    }
-    const bool full = n == RD_WIFI_SAVED_MAX && !known;
-    n = rd_wifilist_add(list, n, RD_WIFI_SAVED_MAX, &WS.pend);
-    rd_settings_save_wifi(list, n);
-    rd_app_apply_wifi();
-    ESP_LOGI(TAG, "saved \"%s\" (%d on the reader)", WS.pend.ssid, n);
-    if (full) {
+    if (rc == RD_WIFI_SAVE_FAILED) {
+        ui_toast("Couldn't save \"%.40s\": the reader's memory refused it", WS.pend.ssid);
+    } else if (rc == RD_WIFI_SAVED_REPLACED) {
         ui_toast("Saved \"%.40s\" (the oldest one was replaced)", WS.pend.ssid);
     } else {
         ui_toast("Saved \"%.40s\"", WS.pend.ssid);
     }
-    memset(list, 0, sizeof(list));
     memset(&WS.pend, 0, sizeof(WS.pend));
     reload();
     WS.mode = M_LIST;
+}
+
+/* "Save anyway": kept on the owner's word, though it didn't join. */
+static void save_pending(void)
+{
+    saved_done(rd_app_save_wifi(&WS.pend));
 }
 
 static void failed_chosen(int choice, void *ctx)
@@ -277,17 +263,31 @@ static void forget_chosen(int choice, void *ctx)
     if (choice != 0) {
         return;
     }
-    rd_wifi_net_t list[RD_WIFI_SAVED_MAX];
-    int n = rd_settings_load_wifi(list, RD_WIFI_SAVED_MAX);
-    n = rd_wifilist_remove(list, n, WS.forget);
-    rd_settings_save_wifi(list, n);
-    memset(list, 0, sizeof(list));
-    rd_app_apply_wifi();
-    ui_toast("Forgot \"%.40s\"", WS.forget);
+    if (rd_app_forget_wifi(WS.forget)) {
+        ui_toast("Forgot \"%.40s\"", WS.forget);
+    } else {
+        ui_toast("Couldn't forget \"%.40s\": the reader's memory refused it", WS.forget);
+    }
     reload();
 }
 
 /* ---- events ---- */
+
+static void ask_forget(const char *ssid, bool from_file)
+{
+    char text[220];
+    snprintf(WS.forget, sizeof(WS.forget), "%s", ssid);
+    if (from_file) {
+        snprintf(text, sizeof(text),
+                 "This reader stops joining \"%.40s\". config.json on the card isn't changed; "
+                 "add the network here again to use it.",
+                 WS.forget);
+    } else {
+        snprintf(text, sizeof(text), "\"%.40s\" is removed from this reader. Add it again any time.",
+                 WS.forget);
+    }
+    ui_dialog("Forget this network?", text, "Forget", "Cancel", forget_chosen, NULL);
+}
 
 static void wifi_hit(int id, int arg, bool lng)
 {
@@ -297,23 +297,13 @@ static void wifi_hit(int id, int arg, bool lng)
     case A_RESCAN: start_scan(); break;
     case A_NET:
         if (arg >= 0 && arg < WS.nsaved) {
-            char text[200];
-            snprintf(WS.forget, sizeof(WS.forget), "%s", WS.saved[arg].ssid);
-            if (in_config(WS.forget)) {
-                /* forgetting here leaves the file's entry, which the reader still uses */
-                snprintf(text, sizeof(text),
-                         "\"%.40s\" is removed from this reader, but config.json on the card names "
-                         "it too, so the reader still joins it. Edit the file to stop that.",
-                         WS.forget);
-            } else {
-                snprintf(text, sizeof(text),
-                         "\"%.40s\" is removed from this reader. Add it again any time.", WS.forget);
-            }
-            ui_dialog("Forget this network?", text, "Forget", "Cancel", forget_chosen, NULL);
+            ask_forget(WS.saved[arg].ssid, false);
         }
         break;
     case A_CFGNET:
-        ui_toast("This one is in config.json on the card: edit the file to change it");
+        if (arg >= 0 && arg < WS.ncfg) {
+            ask_forget(WS.cfg[arg].ssid, true);
+        }
         break;
     case A_PICK:
         if (arg >= 0 && arg < WS.nap) {
@@ -360,7 +350,7 @@ static void wifi_job(const rd_job_result_t *r)
             return;
         }
         if (r->err == ABS_OK) {
-            save_pending();
+            saved_done(r->count); /* the network task saved it as it joined */
             ui_invalidate();
             return;
         }

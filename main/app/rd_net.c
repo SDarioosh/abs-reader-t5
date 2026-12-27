@@ -285,6 +285,11 @@ static void job_wifi_test(const rd_job_t *j, rd_job_result_t *r)
     snprintf(net.password, sizeof(net.password), "%s", j->wifi_pw);
     if (rd_wifi_try(&net, 15000)) {
         r->err = ABS_OK;
+        /* Saved here, before the result goes to the UI task: the next queued job (often the
+         * dictionary download that stepped aside for this test) runs right after this one and
+         * would otherwise leave the network the owner is adding, as one that isn't saved.
+         * result.count: RD_WIFI_SAVED, _REPLACED or _SAVE_FAILED. */
+        r->count = rd_app_save_wifi(&net);
     } else {
         r->err = ABS_ERR_NETWORK;
         snprintf(r->detail, sizeof(r->detail), "%s", rd_wifi_last_error());

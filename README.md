@@ -7,7 +7,7 @@ the reading position in sync with the server both ways, so the ABS web reader, t
 and this device pick up where the others left off. Reading works offline; positions are
 pushed when Wi-Fi is there.
 
-**Status: runs on the T5** (release v0.4.1): books download, convert, open and sync on the
+**Status: runs on the T5** (release v0.4.2): books download, convert, open and sync on the
 real reader. Not done yet: battery life per charge hasn't been measured
 ([docs/BATTERY-BENCH.md](docs/BATTERY-BENCH.md)). What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -370,9 +370,10 @@ computer, for example after moving house or on a trip:
 
 The reader keeps up to 4 such networks. Each time it needs Wi-Fi it listens first and joins
 the strongest of its networks (these and the ones in `config.json`) that it hears; when two
-are equally strong, the newest added here goes first. Tap a network in the list to **forget** it. Networks from `config.json` show
-with a "config.json" tag and are changed in the file, which the reader never rewrites for
-this. The passwords of networks added on the reader are kept in its flash (like the sign-in),
+are equally strong, the newest added here goes first. Tap a network in the list to **forget** it.
+Networks from `config.json` show with a "config.json" tag. Forgetting one (or a network of the
+same name added here) leaves it out on this reader only: the file is never rewritten, and the
+network comes back when you add it here again or change its entry in the file. The passwords of networks added on the reader are kept in its flash (like the sign-in),
 not on the card.
 
 Away from every saved network, the reader stops looking for a while (5 minutes, then longer,

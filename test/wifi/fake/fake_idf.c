@@ -26,6 +26,7 @@ esp_event_base_t const IP_EVENT = "IP_EVENT";
 /* ---- clock and event queue ---- */
 
 static int64_t s_now_ms;
+static int s_nother, s_task, s_would_block; /* another task: see fake_other_task_at */
 
 typedef struct {
     int64_t at;
@@ -98,6 +99,7 @@ void fake_reset(void)
     memset(&s_cfg, 0, sizeof(s_cfg));
     s_connect_calls = s_connect_refused = s_setcfg_refused = s_scans = s_sntp_inits = 0;
     s_nlog = 0;
+    s_nother = s_task = s_would_block = 0;
     s_scan_n = 0;
     s_sntp_cb = NULL;
     s_ps_mode = WIFI_PS_NONE;
@@ -154,10 +156,76 @@ static void deliver(ev_t e)
     }
 }
 
+static int64_t next_due(int64_t until)
+{
+    int64_t t = -1;
+    for (int i = 0; i < s_nq; i++) {
+        if (s_q[i].at <= until && (t < 0 || s_q[i].at < t)) {
+            t = s_q[i].at;
+        }
+    }
+    return t;
+}
+
+/* ---- another task ---- */
+
+/* Work another task (the UI task) does at a set time, while rd_wifi.c waits. */
+typedef struct {
+    int64_t at;
+    void (*fn)(void);
+} other_t;
+static other_t s_other[8];
+static int s_nother;
+static int s_task;        /* 0: the test's own (network) task; 1: fake_other_task_at's */
+static int s_would_block; /* other-task waits for a lock this task holds */
+
+void fake_other_task_at(int at_ms_from_now, void (*fn)(void))
+{
+    s_other[s_nother].at = s_now_ms + at_ms_from_now;
+    s_other[s_nother].fn = fn;
+    s_nother++;
+}
+int fake_would_block(void) { return s_would_block; }
+
+static bool run_other(int64_t until)
+{
+    int best = -1;
+    for (int i = 0; i < s_nother; i++) {
+        if (s_other[i].at <= until && (best < 0 || s_other[i].at < s_other[best].at)) {
+            best = i;
+        }
+    }
+    if (best < 0) {
+        return false;
+    }
+    const other_t o = s_other[best];
+    memmove(&s_other[best], &s_other[best + 1], (size_t)(s_nother - best - 1) * sizeof(other_t));
+    s_nother--;
+    if (o.at > s_now_ms) {
+        s_now_ms = o.at;
+    }
+    s_task = 1;
+    o.fn();
+    s_task = 0;
+    return true;
+}
+
 /* Deliver every event due by `until`, in time order, moving the clock with them. */
 static void run_until(int64_t until)
 {
     for (;;) {
+        if (s_task == 0) {
+            int64_t ev = next_due(until);
+            int64_t ot = -1;
+            for (int i = 0; i < s_nother; i++) {
+                if (s_other[i].at <= until && (ot < 0 || s_other[i].at < ot)) {
+                    ot = s_other[i].at;
+                }
+            }
+            if (ot >= 0 && (ev < 0 || ot <= ev) && run_other(until)) {
+                continue;
+            }
+        }
         int best = -1;
         for (int i = 0; i < s_nq; i++) {
             if (s_q[i].at <= until && (best < 0 || s_q[i].at < s_q[best].at)) {
@@ -286,11 +354,22 @@ void vTaskDelay(TickType_t t) { run_until(s_now_ms + (int64_t)t); }
 
 struct fake_mutex {
     int depth;
+    int owner; /* task holding it, while depth > 0 */
 };
 SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void) { return calloc(1, sizeof(struct fake_mutex)); }
+/* The other task finding the lock held: with no wait it fails, as FreeRTOS does; a wait can't
+ * be modelled single-threaded, so it is counted (fake_would_block) and let through. */
 BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t m, TickType_t t)
 {
-    (void)t;
+    if (m->depth > 0 && m->owner != s_task) {
+        if (t == 0) {
+            return pdFALSE;
+        }
+        s_would_block++;
+    }
+    if (m->depth == 0) {
+        m->owner = s_task;
+    }
     m->depth++;
     return pdTRUE;
 }

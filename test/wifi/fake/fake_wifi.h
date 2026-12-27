@@ -47,6 +47,11 @@ void fake_ap_fail_reason(const char *ssid, int reason);
 /* The link to the AP drops (beacon timeout), as when walking out of range mid-download. */
 void fake_drop_link(void);
 
+/* Run fn as another task (the UI task) at that time, while rd_wifi.c waits. Inside fn a lock
+ * the test's own task holds can't be taken with no wait; a wait for it is counted. */
+void fake_other_task_at(int at_ms_from_now, void (*fn)(void));
+int fake_would_block(void); /* waits the other task would have spent blocked on a held lock */
+
 int64_t fake_now_ms(void);
 void fake_advance_ms(int ms); /* delivers due events */
 

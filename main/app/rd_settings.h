@@ -86,7 +86,11 @@ void rd_settings_forget_key(void);
 /* The Wi-Fi networks added on the reader (Settings > Wi-Fi), newest first; passwords included.
  * Returns how many were loaded (at most max). Like the tokens, they stay in NVS only. */
 int rd_settings_load_wifi(rd_wifi_net_t *out, int max);
-void rd_settings_save_wifi(const rd_wifi_net_t *nets, int n);
+/* False when it didn't reach flash (logged). */
+bool rd_settings_save_wifi(const rd_wifi_net_t *nets, int n);
+/* config.json's networks forgotten on the reader (rd_wifilist_hide), as name and password. */
+int rd_settings_load_wifi_hidden(rd_wifi_net_t *out, int max);
+bool rd_settings_save_wifi_hidden(const rd_wifi_net_t *nets, int n);
 
 bool rd_settings_load_clock(rd_clock_t *c);
 void rd_settings_save_clock(const rd_clock_t *c);

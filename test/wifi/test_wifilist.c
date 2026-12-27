@@ -1,5 +1,6 @@
 /* The list of networks around the radio: config.json's "wifi" (rd_config_parse), the reader's
- * own list (rd_wifilist_add / rd_wifilist_remove, as ui_wifi.c uses them on the NVS copy) and
+ * own list (rd_wifilist_add / rd_wifilist_remove, as rd_app_save_wifi / rd_app_forget_wifi use
+ * them on the NVS copy), config.json's networks forgotten on the reader (rd_wifilist_hide) and
  * what the radio is handed (rd_wifilist_merge, as rd_app_wifi_networks does).
  *
  * Build on the host (no ESP-IDF):
@@ -92,24 +93,125 @@ static void reader_password_wins_over_file(void)
     CHECK_EQ_STR(all[0].password, "new");
 }
 
-/* Settings > Wi-Fi > tap "Home" > Forget, when config.json names it too: the radio is still
- * handed it right after (forget_chosen -> rd_wifilist_remove -> rd_app_apply_wifi -> merge),
- * with the file's password. The file is the owner's and stays in charge; the forget dialog
- * now says so (ui_wifi.c), where it used to say only "is removed from this reader". */
-static void forgotten_network_in_config_json_still_tried(void)
+/* What rd_app_forget_wifi does: drop the reader's entry, and leave config.json's entries of
+ * that name out (rd_wifilist_hide); rd_app_wifi_networks then merges what is left. */
+static int forget(rd_wifi_net_t *saved, int ns, rd_wifi_net_t *hidden, int *nh, const rd_config_t *c,
+                  const char *ssid)
+{
+    ns = rd_wifilist_remove(saved, ns, ssid);
+    *nh = rd_wifilist_hide(hidden, *nh, RD_CFG_MAX_WIFI, c->wifi, c->nwifi, ssid);
+    return ns;
+}
+
+static int radio_list_hidden(rd_wifi_net_t *out, const rd_wifi_net_t *saved, int ns, const rd_config_t *c,
+                             const rd_wifi_net_t *hidden, int nh)
+{
+    rd_wifi_net_t cfg[RD_CFG_MAX_WIFI];
+    const int nc = rd_wifilist_drop_hidden(cfg, c->wifi, c->nwifi, hidden, nh);
+    return rd_wifilist_merge(out, RD_WIFI_MAX, saved, ns, cfg, nc);
+}
+
+/* Settings > Wi-Fi > tap "Home" > Forget, when config.json names it too: the radio was handed
+ * it again right after, from the file, and the list showed it back as "config.json". The
+ * file's own networks couldn't be forgotten at all ("edit the file to change it"). Now both
+ * are left out on this reader; the file isn't touched. */
+static void was_bug_forgotten_network_in_config_json_still_tried(void)
 {
     rd_config_t c;
     char err[160];
-    CHECK_EQ_INT(parse("{\"wifi\": [{\"ssid\": \"Home\", \"password\": \"f\"}], \"server\": \"s\"}", &c, err,
-                       sizeof(err)),
+    CHECK_EQ_INT(parse("{\"wifi\": [{\"ssid\": \"Home\", \"password\": \"f\"},"
+                       " {\"ssid\": \"Office\", \"password\": \"o\"}], \"server\": \"s\"}",
+                       &c, err, sizeof(err)),
                  0);
     rd_wifi_net_t saved[RD_WIFI_SAVED_MAX] = {net("Home", "r"), net("Cafe", "c")};
-    int ns = rd_wifilist_remove(saved, 2, "Home");
+    rd_wifi_net_t hidden[RD_CFG_MAX_WIFI];
+    memset(hidden, 0, sizeof(hidden));
+    int nh = 0;
+    int ns = forget(saved, 2, hidden, &nh, &c, "Home");
     CHECK_EQ_INT(ns, 1);
+    CHECK_EQ_INT(nh, 1);
     rd_wifi_net_t all[RD_WIFI_MAX];
-    const int n = radio_list(all, saved, ns, &c);
-    CHECK(radio_has_ssid(all, n, "Home")); /* from config.json, as the dialog says */
-    CHECK(radio_tries(all, n, "Home", "f"));
+    int n = radio_list_hidden(all, saved, ns, &c, hidden, nh);
+    CHECK(!radio_has_ssid(all, n, "Home")); /* was tried with the file's password */
+    CHECK(radio_has_ssid(all, n, "Office"));
+    /* a network only the file names */
+    ns = forget(saved, ns, hidden, &nh, &c, "Office");
+    CHECK_EQ_INT(nh, 2);
+    n = radio_list_hidden(all, saved, ns, &c, hidden, nh);
+    CHECK_EQ_INT(n, 1);
+    CHECK_EQ_STR(all[0].ssid, "Cafe");
+    CHECK_EQ_STR(c.wifi[0].ssid, "Home"); /* the file's list is as it was */
+}
+
+/* Added again on the reader: the file's entry of that name counts again. An entry the owner
+ * changes in the file (the router's new password) is a new network: it comes back. Entries
+ * the file no longer names are dropped from the hidden list at the next forget. */
+static void hidden_config_network_comes_back(void)
+{
+    rd_config_t c;
+    char err[160];
+    CHECK_EQ_INT(parse("{\"wifi\": [{\"ssid\": \"Home\", \"password\": \"f\"},"
+                       " {\"ssid\": \"Office\", \"password\": \"o\"}], \"server\": \"s\"}",
+                       &c, err, sizeof(err)),
+                 0);
+    rd_wifi_net_t saved[RD_WIFI_SAVED_MAX];
+    memset(saved, 0, sizeof(saved));
+    rd_wifi_net_t hidden[RD_CFG_MAX_WIFI];
+    memset(hidden, 0, sizeof(hidden));
+    int nh = 0;
+    int ns = forget(saved, 0, hidden, &nh, &c, "Home");
+    ns = forget(saved, ns, hidden, &nh, &c, "Office");
+    CHECK_EQ_INT(nh, 2);
+    /* Settings > Wi-Fi > Add "Office" (rd_app_save_wifi) */
+    const rd_wifi_net_t o = net("Office", "o");
+    ns = rd_wifilist_add(saved, ns, RD_WIFI_SAVED_MAX, &o);
+    nh = rd_wifilist_unhide(hidden, nh, "Office");
+    CHECK_EQ_INT(nh, 1);
+    rd_wifi_net_t all[RD_WIFI_MAX];
+    int n = radio_list_hidden(all, saved, ns, &c, hidden, nh);
+    CHECK_EQ_INT(n, 1);
+    CHECK_EQ_STR(all[0].ssid, "Office");
+    /* the owner puts Home's new password in the file */
+    rd_config_t c2;
+    CHECK_EQ_INT(parse("{\"wifi\": [{\"ssid\": \"Home\", \"password\": \"new\"},"
+                       " {\"ssid\": \"Office\", \"password\": \"o\"}], \"server\": \"s\"}",
+                       &c2, err, sizeof(err)),
+                 0);
+    n = radio_list_hidden(all, saved, ns, &c2, hidden, nh);
+    CHECK(radio_tries(all, n, "Home", "new"));
+    /* forgetting another prunes the stale Home/f entry */
+    ns = forget(saved, ns, hidden, &nh, &c2, "Office");
+    CHECK_EQ_INT(nh, 1);
+    CHECK_EQ_STR(hidden[0].password, "o");
+}
+
+/* The file names one network twice (two passwords): forget leaves both out, a full file fits
+ * the hidden list, and unhide takes out every entry of the name. */
+static void hide_edges(void)
+{
+    rd_config_t c;
+    char err[160];
+    CHECK_EQ_INT(parse("{\"wifi\": [{\"ssid\":\"A\",\"password\":\"1\"},{\"ssid\":\"A\",\"password\":\"2\"},"
+                       "{\"ssid\":\"B\"},{\"ssid\":\"C\"}], \"server\": \"s\"}",
+                       &c, err, sizeof(err)),
+                 0);
+    rd_wifi_net_t hidden[RD_CFG_MAX_WIFI];
+    memset(hidden, 0, sizeof(hidden));
+    int nh = rd_wifilist_hide(hidden, 0, RD_CFG_MAX_WIFI, c.wifi, c.nwifi, "A");
+    CHECK_EQ_INT(nh, 2);
+    nh = rd_wifilist_hide(hidden, nh, RD_CFG_MAX_WIFI, c.wifi, c.nwifi, "B");
+    nh = rd_wifilist_hide(hidden, nh, RD_CFG_MAX_WIFI, c.wifi, c.nwifi, "C");
+    nh = rd_wifilist_hide(hidden, nh, RD_CFG_MAX_WIFI, c.wifi, c.nwifi, "C"); /* twice */
+    CHECK_EQ_INT(nh, 4);
+    rd_wifi_net_t left[RD_CFG_MAX_WIFI];
+    CHECK_EQ_INT(rd_wifilist_drop_hidden(left, c.wifi, c.nwifi, hidden, nh), 0);
+    nh = rd_wifilist_unhide(hidden, nh, "A");
+    CHECK_EQ_INT(nh, 2);
+    CHECK_EQ_INT(rd_wifilist_drop_hidden(left, c.wifi, c.nwifi, hidden, nh), 2);
+    CHECK_EQ_STR(left[1].password, "2");
+    /* a name the file doesn't have hides nothing */
+    nh = rd_wifilist_hide(hidden, nh, RD_CFG_MAX_WIFI, c.wifi, c.nwifi, "Z");
+    CHECK_EQ_INT(nh, 2);
 }
 
 /* null is "absent" for every other optional key (get_str, "headers"), but "wifi": null makes
@@ -262,13 +364,113 @@ static void was_bug_new_network_list_clears_backoff(void)
     CHECK(ok); /* was "no saved Wi-Fi network answered; trying again in 5 min" */
     if (ok) rd_wifi_release();
 }
+
+/* Settings > Wi-Fi > Add "Cafe": rd_wifi_try joins it (not saved yet, so off the list), then
+ * the save hands the radio [Cafe, Home]. The next job must stay on the network just saved:
+ * rd_wifi_set_networks only ever set the "joined to a network that isn't saved" mark and
+ * never cleared it, so the next acquire left Cafe ("not a saved network") for Home, and
+ * away from home found nothing at all. */
+static void was_bug_saved_trial_network_is_left(void)
+{
+    static const char *const H[] = {"Home"};
+    fake_ap("Home", PW("Home"), -40, 1);
+    fake_ap("Cafe", PW("Cafe"), -60, 6);
+    wifi_setup(1, H);
+    const rd_wifi_net_t c = pwnet("Cafe");
+    CHECK(rd_wifi_try(&c, 15000));
+    CHECK_EQ_STR(fake_joined_ssid(), "Cafe");
+    const int calls = fake_connect_calls();
+    const rd_wifi_net_t l[2] = {pwnet("Cafe"), pwnet("Home")};
+    rd_wifi_set_networks(l, 2);
+    fake_advance_ms(1000);
+    CHECK(rd_wifi_acquire(20000));
+    CHECK_EQ_STR(fake_joined_ssid(), "Cafe");   /* was "Home" */
+    CHECK_EQ_INT(fake_connect_calls(), calls); /* no leave and rejoin */
+    rd_wifi_release();
+}
+
+/* Forget "Office" while a job holds the link (a long dictionary download): the link stays
+ * for that job, right. But when it drops under the job, the driver rejoined the forgotten
+ * network, since it rejoins by name, not from the list. */
+static void was_bug_forgotten_network_rejoined_while_held(void)
+{
+    static const char *const OH[] = {"Office", "Home"};
+    fake_ap("Office", PW("Office"), -50, 6);
+    fake_ap("Home", PW("Home"), -60, 1);
+    wifi_setup(2, OH);
+    CHECK(rd_wifi_acquire(20000));
+    CHECK_EQ_STR(fake_joined_ssid(), "Office");
+    const rd_wifi_net_t h = pwnet("Home");
+    rd_wifi_set_networks(&h, 1); /* forget Office */
+    const int calls = fake_connect_calls();
+    fake_drop_link();
+    fake_advance_ms(8000);
+    CHECK_EQ_INT(fake_connect_calls(), calls); /* was: rejoined "Office" */
+    CHECK(strcmp(fake_joined_ssid(), "Office") != 0);
+    rd_wifi_release();
+    CHECK(rd_wifi_acquire(20000));
+    CHECK_EQ_STR(fake_joined_ssid(), "Home");
+    rd_wifi_release();
+}
+
+/* The UI task saves or forgets while the network task is in the middle of a join (a sync,
+ * a scan, a trial: up to 20 s). rd_wifi_set_networks waited for the radio's lock that whole
+ * time, so the Settings screen froze on "Saved" / "Forgot", and the list reached the radio
+ * only after the join. Now the list waits for the lock instead of the screen, and is in use
+ * as soon as the join ends. */
+static void ui_forgets_office(void)
+{
+    const rd_wifi_net_t h = pwnet("Home");
+    rd_wifi_set_networks(&h, 1);
+}
+
+static void was_bug_list_change_blocks_ui_during_join(void)
+{
+    static const char *const OH[] = {"Office", "Home"};
+    fake_ap("Office", PW("Office"), -50, 6);
+    fake_ap("Home", PW("Home"), -60, 1);
+    wifi_setup(2, OH);
+    fake_other_task_at(500, ui_forgets_office); /* mid-join */
+    CHECK(rd_wifi_acquire(20000));
+    CHECK_EQ_INT(fake_would_block(), 0); /* was 1: the UI task waited for the join */
+    rd_wifi_release();
+    fake_advance_ms(1000);
+    CHECK(rd_wifi_acquire(20000)); /* the forget is in use: off Office */
+    CHECK_EQ_STR(fake_joined_ssid(), "Home");
+    rd_wifi_release();
+}
+
+/* Save during a trial's join: the list waits for the trial; the trial network, on the new
+ * list, is kept. */
+static void ui_saves_cafe(void)
+{
+    const rd_wifi_net_t l[2] = {pwnet("Cafe"), pwnet("Home")};
+    rd_wifi_set_networks(l, 2);
+}
+
+static void was_bug_save_during_trial_blocks_ui(void)
+{
+    static const char *const H[] = {"Home"};
+    fake_ap("Cafe", PW("Cafe"), -50, 6); /* Home out of range */
+    wifi_setup(1, H);
+    fake_other_task_at(300, ui_saves_cafe);
+    const rd_wifi_net_t c = pwnet("Cafe");
+    CHECK(rd_wifi_try(&c, 15000));
+    CHECK_EQ_INT(fake_would_block(), 0);
+    fake_advance_ms(1000);
+    CHECK(rd_wifi_acquire(20000));
+    CHECK_EQ_STR(fake_joined_ssid(), "Cafe");
+    rd_wifi_release();
+}
 #endif
 
 int main(void)
 {
     RUN(was_bug_newer_config_password_reaches_radio);
     RUN(reader_password_wins_over_file);
-    RUN(forgotten_network_in_config_json_still_tried);
+    RUN(was_bug_forgotten_network_in_config_json_still_tried);
+    RUN(hidden_config_network_comes_back);
+    RUN(hide_edges);
     RUN(was_bug_wifi_null_is_absent);
     RUN(ssid_and_password_edges);
     RUN(weak_password_shapes_are_accepted);
@@ -277,6 +479,12 @@ int main(void)
     int fails = check_failures ? 1 : 0;
     fails += wifi_run("was_bug_forgotten_network_left", was_bug_forgotten_network_left);
     fails += wifi_run("was_bug_new_network_list_clears_backoff", was_bug_new_network_list_clears_backoff);
+    fails += wifi_run("was_bug_saved_trial_network_is_left", was_bug_saved_trial_network_is_left);
+    fails += wifi_run("was_bug_forgotten_network_rejoined_while_held",
+                      was_bug_forgotten_network_rejoined_while_held);
+    fails += wifi_run("was_bug_list_change_blocks_ui_during_join",
+                      was_bug_list_change_blocks_ui_during_join);
+    fails += wifi_run("was_bug_save_during_trial_blocks_ui", was_bug_save_during_trial_blocks_ui);
     return fails;
 #else
     CHECK_DONE();

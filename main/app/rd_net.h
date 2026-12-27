@@ -35,7 +35,9 @@ typedef enum {
     RD_JOB_UPDATE,      /* install that image (id = the version checked; refused when it doesn't
                            match the release's checksum file); ok = restart to run it */
     RD_JOB_WIFI_SCAN,   /* look for networks: result.aps (count of them); no account needed */
-    RD_JOB_WIFI_TEST,   /* join job.ssid / job.wifi_pw once; err != ok: detail says why */
+    RD_JOB_WIFI_TEST,   /* join job.ssid / job.wifi_pw once and, when it joins, save it
+                           (rd_app_save_wifi; result.count = its answer); err != ok: detail
+                           says why */
     RD_JOB_SETUP_START, /* start the phone setup page (rd_setup_http.h) and hold Wi-Fi up until
                            SETUP_STOP; detail = the page's address, or why it didn't start */
     RD_JOB_SETUP_STOP,  /* stop the page and let Wi-Fi go */
