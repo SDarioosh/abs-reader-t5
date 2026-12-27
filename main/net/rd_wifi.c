@@ -45,7 +45,7 @@ static int s_holders;
 static int64_t s_idle_since_ms;
 static char s_ssid[33]; /* the network being joined or joined */
 static volatile bool s_trying; /* a connect attempt runs (try_network) */
-static bool s_offlist;         /* joined by rd_wifi_try to a network not in s_nets */
+static volatile bool s_offlist; /* joined to a network not in s_nets (a trial, or just forgotten) */
 /* The link dropped while work held it (out of range for a moment, the router restarted):
  * the event handler rejoins the same network by itself, this many times at most before the
  * next acquire takes over (the driver never rejoins on its own). */
@@ -57,6 +57,11 @@ static char s_err[160] = "";
 static volatile bool s_synced;
 static int s_last_reason;
 static rd_wifi_backoff_t s_backoff; /* automatic work after failed tries (lock held) */
+/* A list from rd_wifi_set_networks waiting for the lock (s_plock guards it). */
+static SemaphoreHandle_t s_plock;
+static rd_wifi_net_t s_pend[RD_WIFI_MAX];
+static int s_npend;
+static volatile bool s_haspend;
 /* Server work holds the CPU at full speed and out of light sleep: downloads and TLS
  * handshakes are CPU-bound, and automatic light sleep between packets slows them down. */
 static esp_pm_lock_handle_t s_pm_cpu, s_pm_nosleep;
@@ -87,8 +92,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_rejoining = false;
         /* Lost while work holds it, not because the reader left: rejoin now, so a download's
          * retry finds the link back. ASSOC_LEAVE is the reader's own disconnect or stop. */
-        if (was_up && !s_trying && s_holders > 0 && s_last_reason != WIFI_REASON_ASSOC_LEAVE &&
-            s_rejoins < REJOIN_MAX) {
+        if (was_up && !s_trying && !s_offlist && s_holders > 0 &&
+            s_last_reason != WIFI_REASON_ASSOC_LEAVE && s_rejoins < REJOIN_MAX) {
             s_rejoins++;
             if (esp_wifi_connect() == ESP_OK) {
                 s_rejoining = true;
@@ -133,6 +138,7 @@ void rd_wifi_init(void)
         return;
     }
     s_lock = xSemaphoreCreateRecursiveMutex();
+    s_plock = xSemaphoreCreateRecursiveMutex();
     s_ev = xEventGroupCreate();
     esp_err_t err = esp_netif_init();
     if (err != ESP_OK) {
@@ -174,25 +180,81 @@ static bool in_list_locked(const char *ssid)
 
 static void stop_locked(void);
 
-void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n)
+/* The list in use (lock held). */
+static void apply_list_locked(const rd_wifi_net_t *nets, int n)
 {
-    if (!s_lock) {
-        return;
-    }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
     s_nnets = n < 0 ? 0 : n > RD_WIFI_MAX ? RD_WIFI_MAX : n;
     memcpy(s_nets, nets, sizeof(rd_wifi_net_t) * (size_t)s_nnets);
     /* A new list may have a network in range: automatic work tries again at once. */
     rd_wifi_backoff_ok(&s_backoff);
     /* Joined to a network that is no longer on the list (just forgotten): leave it, unless
-     * work is using it right now; then the next acquire moves to a saved one. */
-    if (s_state != RD_WIFI_OFF && !in_list_locked(s_ssid)) {
-        s_offlist = true;
-        if (s_holders == 0) {
-            stop_locked();
-        }
+     * work is using it right now; then the next acquire moves to a saved one. Recomputed, not
+     * only set: the trial network the owner just saved is on the list now and is kept. */
+    s_offlist = s_state != RD_WIFI_OFF && !in_list_locked(s_ssid);
+    if (s_offlist && s_holders == 0) {
+        stop_locked();
+    }
+}
+
+/* A list handed over while the lock was busy (lock held): it takes effect now. */
+static void apply_pending_locked(void)
+{
+    if (!s_haspend) {
+        return;
+    }
+    rd_wifi_net_t l[RD_WIFI_MAX];
+    xSemaphoreTakeRecursive(s_plock, portMAX_DELAY);
+    const int n = s_npend;
+    memcpy(l, s_pend, sizeof(l));
+    memset(s_pend, 0, sizeof(s_pend));
+    s_haspend = false;
+    xSemaphoreGiveRecursive(s_plock);
+    apply_list_locked(l, n);
+    memset(l, 0, sizeof(l));
+}
+
+/* The radio's lock. Taking it, and letting it go, from the outermost level puts a waiting
+ * list in use; never in the middle of a join or a scan. */
+static int s_depth; /* lock held */
+
+static void lock(void)
+{
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (s_depth++ == 0) {
+        apply_pending_locked();
+    }
+}
+
+static void unlock(void)
+{
+    if (--s_depth == 0) {
+        apply_pending_locked();
     }
     xSemaphoreGiveRecursive(s_lock);
+}
+
+void rd_wifi_set_networks(const rd_wifi_net_t *nets, int n)
+{
+    if (!s_lock) {
+        return;
+    }
+    /* Called from Settings > Wi-Fi on the UI task. The network task can hold the lock for a
+     * whole join (up to 20 s): rather than wait (the screen would freeze after Save or
+     * Forget), the list waits here and whoever holds the lock puts it in use before letting
+     * go; if it let go just before the list came, the next lock (an acquire, the idle
+     * check) puts it in use, before any work. */
+    xSemaphoreTakeRecursive(s_plock, portMAX_DELAY);
+    s_npend = n < 0 ? 0 : n > RD_WIFI_MAX ? RD_WIFI_MAX : n;
+    memset(s_pend, 0, sizeof(s_pend));
+    memcpy(s_pend, nets, sizeof(rd_wifi_net_t) * (size_t)s_npend);
+    s_haspend = true;
+    xSemaphoreGiveRecursive(s_plock);
+    if (xSemaphoreTakeRecursive(s_lock, 0) == pdTRUE) {
+        s_depth++;
+        unlock();
+    } else {
+        ESP_LOGI(TAG, "new list of %d network(s): in use once the radio is free", s_npend);
+    }
 }
 
 static const char *reason_text(int r)
@@ -525,12 +587,12 @@ static bool acquire(int timeout_ms, bool automatic)
         }
         return false;
     }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    lock();
     if (automatic && !up_locked() && rd_wifi_backoff_skip(&s_backoff, now_ms())) {
         const int64_t left = (s_backoff.until_ms - now_ms() + 59999) / 60000;
         snprintf(s_err, sizeof(s_err), "no saved Wi-Fi network answered; trying again in %d min",
                  (int)left);
-        xSemaphoreGiveRecursive(s_lock);
+        unlock();
         return false;
     }
     /* Joined to a network that isn't saved (a Settings > Wi-Fi trial the owner didn't keep,
@@ -592,7 +654,7 @@ static bool acquire(int timeout_ms, bool automatic)
             stop_locked();
         }
     }
-    xSemaphoreGiveRecursive(s_lock);
+    unlock();
     return ok;
 }
 
@@ -614,7 +676,7 @@ int rd_wifi_scan(rd_wifi_ap_t *out, int max)
         }
         return -1;
     }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    lock();
     hold_locked();
     int n = -1;
     if (start_radio_locked()) {
@@ -654,7 +716,7 @@ int rd_wifi_scan(rd_wifi_ap_t *out, int max)
         }
     }
     unhold_locked();
-    xSemaphoreGiveRecursive(s_lock);
+    unlock();
     return n;
 }
 
@@ -666,7 +728,7 @@ bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
         }
         return false;
     }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    lock();
     hold_locked();
     bool ok = false;
     if (start_radio_locked()) {
@@ -693,15 +755,15 @@ bool rd_wifi_try(const rd_wifi_net_t *net, int timeout_ms)
     if (!ok && s_holders == 0) {
         stop_locked(); /* nothing joined: don't leave the radio searching */
     }
-    xSemaphoreGiveRecursive(s_lock);
+    unlock();
     return ok;
 }
 
 void rd_wifi_release(void)
 {
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    lock();
     unhold_locked();
-    xSemaphoreGiveRecursive(s_lock);
+    unlock();
 }
 
 void rd_wifi_stop(void)
@@ -709,9 +771,9 @@ void rd_wifi_stop(void)
     if (!s_inited) {
         return;
     }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    lock();
     stop_locked();
-    xSemaphoreGiveRecursive(s_lock);
+    unlock();
 }
 
 void rd_wifi_poll_idle(void)
@@ -719,9 +781,9 @@ void rd_wifi_poll_idle(void)
     if (!s_inited) {
         return;
     }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    lock();
     const bool idle = s_started && s_holders == 0 && now_ms() - s_idle_since_ms >= RD_WIFI_IDLE_MS;
-    xSemaphoreGiveRecursive(s_lock);
+    unlock();
     if (idle) {
         rd_wifi_stop();
     }

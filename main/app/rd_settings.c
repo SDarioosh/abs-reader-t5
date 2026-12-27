@@ -68,16 +68,23 @@ static bool get_blob_upto(const char *key, void *out, size_t min, size_t len)
     return ok;
 }
 
-static void set_blob(const char *key, const void *data, size_t len)
+/* False (and logged) when the blob didn't reach flash: NVS full or worn out. */
+static bool set_blob(const char *key, const void *data, size_t len)
 {
     nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, key, data, len);
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
     }
-    if (nvs_set_blob(h, key, data, len) == ESP_OK) {
-        nvs_commit(h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "saving \"%s\" (%u bytes): %s", key, (unsigned)len, esp_err_to_name(err));
+        return false;
     }
-    nvs_close(h);
+    return true;
 }
 
 static bool get_str(nvs_handle_t h, const char *key, char *out, size_t len)
@@ -270,12 +277,13 @@ typedef struct {
     int32_t n;
     rd_wifi_net_t nets[RD_WIFI_SAVED_MAX];
 } wifi_blob_t;
+_Static_assert(RD_CFG_MAX_WIFI <= RD_WIFI_SAVED_MAX, "wifi_hide uses the same blob");
 
-int rd_settings_load_wifi(rd_wifi_net_t *out, int max)
+static int load_nets(const char *key, rd_wifi_net_t *out, int max)
 {
     wifi_blob_t b;
     int n = 0;
-    if (get_blob("wifi_saved", &b, sizeof(b)) && b.n > 0) {
+    if (get_blob(key, &b, sizeof(b)) && b.n > 0) {
         for (int i = 0; i < b.n && i < RD_WIFI_SAVED_MAX && n < max; i++) {
             if (b.nets[i].ssid[0]) {
                 out[n] = b.nets[i];
@@ -290,7 +298,7 @@ int rd_settings_load_wifi(rd_wifi_net_t *out, int max)
     return n;
 }
 
-void rd_settings_save_wifi(const rd_wifi_net_t *nets, int n)
+static bool save_nets(const char *key, const rd_wifi_net_t *nets, int n)
 {
     wifi_blob_t b;
     memset(&b, 0, sizeof(b));
@@ -298,8 +306,29 @@ void rd_settings_save_wifi(const rd_wifi_net_t *nets, int n)
     if (b.n) {
         memcpy(b.nets, nets, (size_t)b.n * sizeof(b.nets[0]));
     }
-    set_blob("wifi_saved", &b, sizeof(b));
+    const bool ok = set_blob(key, &b, sizeof(b));
     memset(&b, 0, sizeof(b));
+    return ok;
+}
+
+int rd_settings_load_wifi(rd_wifi_net_t *out, int max)
+{
+    return load_nets("wifi_saved", out, max);
+}
+
+bool rd_settings_save_wifi(const rd_wifi_net_t *nets, int n)
+{
+    return save_nets("wifi_saved", nets, n);
+}
+
+int rd_settings_load_wifi_hidden(rd_wifi_net_t *out, int max)
+{
+    return load_nets("wifi_hide", out, max);
+}
+
+bool rd_settings_save_wifi_hidden(const rd_wifi_net_t *nets, int n)
+{
+    return save_nets("wifi_hide", nets, n);
 }
 
 typedef struct {

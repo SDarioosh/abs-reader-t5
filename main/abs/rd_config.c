@@ -83,6 +83,65 @@ int rd_wifilist_remove(rd_wifi_net_t *list, int n, const char *ssid)
     return n;
 }
 
+static bool same_net(const rd_wifi_net_t *a, const rd_wifi_net_t *b)
+{
+    return strcmp(a->ssid, b->ssid) == 0 && strcmp(a->password, b->password) == 0;
+}
+
+static bool net_in(const rd_wifi_net_t *net, const rd_wifi_net_t *list, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (same_net(net, &list[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int rd_wifilist_drop_hidden(rd_wifi_net_t *out, const rd_wifi_net_t *cfg, int ncfg,
+                            const rd_wifi_net_t *hidden, int nhidden)
+{
+    int n = 0;
+    for (int i = 0; i < ncfg; i++) {
+        if (!net_in(&cfg[i], hidden, nhidden)) {
+            rd_wifi_net_t keep = cfg[i]; /* out may be cfg */
+            out[n++] = keep;
+            memset(&keep, 0, sizeof(keep));
+        }
+    }
+    return n;
+}
+
+int rd_wifilist_hide(rd_wifi_net_t *hidden, int nhidden, int max, const rd_wifi_net_t *cfg, int ncfg,
+                     const char *ssid)
+{
+    rd_wifi_net_t old[RD_WIFI_MAX];
+    const int nold = nhidden < 0 ? 0 : nhidden > RD_WIFI_MAX ? RD_WIFI_MAX : nhidden;
+    memcpy(old, hidden, (size_t)nold * sizeof(old[0]));
+    int n = 0;
+    /* in the file's order: what the file no longer names goes, so the list never outgrows it */
+    for (int i = 0; i < ncfg && n < max; i++) {
+        if ((net_in(&cfg[i], old, nold) || strcmp(cfg[i].ssid, ssid) == 0) && !net_in(&cfg[i], hidden, n)) {
+            hidden[n++] = cfg[i];
+        }
+    }
+    for (int i = n; i < nhidden; i++) {
+        memset(&hidden[i], 0, sizeof(hidden[i]));
+    }
+    memset(old, 0, sizeof(old));
+    return n;
+}
+
+int rd_wifilist_unhide(rd_wifi_net_t *hidden, int nhidden, const char *ssid)
+{
+    int n = nhidden, before;
+    do {
+        before = n;
+        n = rd_wifilist_remove(hidden, n, ssid);
+    } while (n != before);
+    return n;
+}
+
 int rd_wifilist_merge(rd_wifi_net_t *out, int max, const rd_wifi_net_t *first, int nfirst,
                       const rd_wifi_net_t *then, int nthen)
 {

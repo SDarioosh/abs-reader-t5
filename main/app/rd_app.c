@@ -32,6 +32,7 @@ static SemaphoreHandle_t s_clock_lock;
 static rd_clock_t s_clock;
 
 static SemaphoreHandle_t s_book_lock, s_files_lock;
+static SemaphoreHandle_t s_wifi_lock; /* the NVS Wi-Fi lists: UI task and network task */
 static struct {
     bool open;
     char item_id[ABS_ID_LEN];
@@ -65,6 +66,7 @@ void rd_app_init(void)
     s_clock_lock = xSemaphoreCreateMutex();
     s_book_lock = xSemaphoreCreateMutex();
     s_files_lock = xSemaphoreCreateMutex();
+    s_wifi_lock = xSemaphoreCreateMutex();
     rd_settings_load_clock(&s_clock);
     rd_settings_load_prefs(&s_app.prefs);
     rd_settings_load_layout(&s_app.layout);
@@ -100,12 +102,23 @@ rd_app_state_t *rd_app(void)
 
 /* ---- config ---- */
 
+int rd_app_config_wifi(rd_wifi_net_t *out)
+{
+    rd_wifi_net_t hidden[RD_CFG_MAX_WIFI];
+    const int nh = rd_settings_load_wifi_hidden(hidden, RD_CFG_MAX_WIFI);
+    const int n = rd_wifilist_drop_hidden(out, s_app.cfg.wifi, s_app.cfg.nwifi, hidden, nh);
+    memset(hidden, 0, sizeof(hidden));
+    return n;
+}
+
 int rd_app_wifi_networks(rd_wifi_net_t *out, int max)
 {
-    rd_wifi_net_t saved[RD_WIFI_SAVED_MAX];
+    rd_wifi_net_t saved[RD_WIFI_SAVED_MAX], cfg[RD_CFG_MAX_WIFI];
     const int ns = rd_settings_load_wifi(saved, RD_WIFI_SAVED_MAX);
-    const int n = rd_wifilist_merge(out, max, saved, ns, s_app.cfg.wifi, s_app.cfg.nwifi);
+    const int nc = rd_app_config_wifi(cfg);
+    const int n = rd_wifilist_merge(out, max, saved, ns, cfg, nc);
     memset(saved, 0, sizeof(saved));
+    memset(cfg, 0, sizeof(cfg));
     return n;
 }
 
@@ -115,6 +128,73 @@ void rd_app_apply_wifi(void)
     const int n = rd_app_wifi_networks(all, RD_WIFI_MAX);
     rd_wifi_set_networks(all, n);
     memset(all, 0, sizeof(all));
+}
+
+static void wifi_lock(void)
+{
+    if (s_wifi_lock) {
+        xSemaphoreTake(s_wifi_lock, portMAX_DELAY);
+    }
+}
+
+static void wifi_unlock(void)
+{
+    if (s_wifi_lock) {
+        xSemaphoreGive(s_wifi_lock);
+    }
+}
+
+int rd_app_save_wifi(const rd_wifi_net_t *net)
+{
+    wifi_lock();
+    rd_wifi_net_t list[RD_WIFI_SAVED_MAX], hidden[RD_CFG_MAX_WIFI];
+    int n = rd_settings_load_wifi(list, RD_WIFI_SAVED_MAX);
+    bool known = false;
+    for (int i = 0; i < n && !known; i++) {
+        known = strcmp(list[i].ssid, net->ssid) == 0;
+    }
+    const bool full = n == RD_WIFI_SAVED_MAX && !known;
+    n = rd_wifilist_add(list, n, RD_WIFI_SAVED_MAX, net);
+    bool ok = rd_settings_save_wifi(list, n);
+    /* config.json's entries of that name, if forgotten here, count again */
+    int nh = rd_settings_load_wifi_hidden(hidden, RD_CFG_MAX_WIFI);
+    const int left = rd_wifilist_unhide(hidden, nh, net->ssid);
+    if (left != nh) {
+        ok = rd_settings_save_wifi_hidden(hidden, left) && ok;
+    }
+    rd_app_apply_wifi();
+    wifi_unlock();
+    ESP_LOGI(TAG, "saved \"%s\" (%d on the reader)%s", net->ssid, n, ok ? "" : ": NOT written to flash");
+    memset(list, 0, sizeof(list));
+    memset(hidden, 0, sizeof(hidden));
+    return !ok ? RD_WIFI_SAVE_FAILED : full ? RD_WIFI_SAVED_REPLACED : RD_WIFI_SAVED;
+}
+
+bool rd_app_forget_wifi(const char *ssid)
+{
+    wifi_lock();
+    rd_wifi_net_t list[RD_WIFI_SAVED_MAX], hidden[RD_CFG_MAX_WIFI];
+    const int n0 = rd_settings_load_wifi(list, RD_WIFI_SAVED_MAX);
+    const int n = rd_wifilist_remove(list, n0, ssid);
+    bool ok = n == n0 || rd_settings_save_wifi(list, n);
+    /* and config.json's entries of that name: the file stays as it is. Only when it names it:
+     * with no card in, the file's other forgotten entries must not be dropped. */
+    int nh = rd_settings_load_wifi_hidden(hidden, RD_CFG_MAX_WIFI);
+    bool named = false;
+    for (int i = 0; i < s_app.cfg.nwifi && !named; i++) {
+        named = strcmp(s_app.cfg.wifi[i].ssid, ssid) == 0;
+    }
+    if (named) {
+        nh = rd_wifilist_hide(hidden, nh, RD_CFG_MAX_WIFI, s_app.cfg.wifi, s_app.cfg.nwifi, ssid);
+        ok = rd_settings_save_wifi_hidden(hidden, nh) && ok;
+    }
+    rd_app_apply_wifi();
+    wifi_unlock();
+    ESP_LOGI(TAG, "forgot \"%s\" (%d on the reader, %d of config.json's left out)%s", ssid, n, nh,
+             ok ? "" : ": NOT written to flash");
+    memset(list, 0, sizeof(list));
+    memset(hidden, 0, sizeof(hidden));
+    return ok;
 }
 
 rd_cfg_state_t rd_app_load_config(void)

@@ -6,6 +6,18 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+- Settings > Wi-Fi saves and forgets networks for good. A network you had just added and
+  tested was dropped again by the very next sync or download, which moved back to an older
+  saved network (or, away from them, found none), so the new one seemed not to have saved; it
+  is now saved as soon as the reader joins it, before anything else runs. A network you
+  forgot while a download was using it was joined again when the link dropped. The Wi-Fi
+  screen no longer freezes for up to 20 seconds after Save or Forget while the reader is busy
+  on the network, and says so if the reader's memory refused the change.
+- Networks from config.json can be forgotten on the reader (tap one in Settings > Wi-Fi). The
+  file isn't changed: the network comes back when you add it on the reader again or change
+  its entry in the file. Forgetting a network the reader saved also leaves out config.json's
+  network of the same name, which used to come back right away.
+
 ## 0.4.1 (2026-12-26)
 
 - Wi-Fi joins the saved network that is in range. The reader used to try its saved networks

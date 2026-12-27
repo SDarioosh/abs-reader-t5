@@ -79,6 +79,15 @@ bool rd_app_has_key(void);
 int rd_app_wifi_networks(rd_wifi_net_t *out, int max);
 /* Hand that list to the radio (after config.json was read, or a network added or forgotten). */
 void rd_app_apply_wifi(void);
+/* config.json's networks less those forgotten on the reader (at most RD_CFG_MAX_WIFI). */
+int rd_app_config_wifi(rd_wifi_net_t *out);
+/* Settings > Wi-Fi, from either task: keep net at the front of the reader's list (and count
+ * config.json's entries of that name again), or forget every network of that name, the
+ * reader's and config.json's (the file isn't changed; rd_wifilist_hide). Both write NVS and
+ * hand the radio the new list. */
+enum { RD_WIFI_SAVE_FAILED = -1, RD_WIFI_SAVED = 0, RD_WIFI_SAVED_REPLACED = 1 /* oldest dropped */ };
+int rd_app_save_wifi(const rd_wifi_net_t *net);
+bool rd_app_forget_wifi(const char *ssid); /* false: not written to flash */
 /* After the server accepted the key (network task): remember the account. */
 void rd_app_set_signed_in(const char *user_id, const char *username);
 /* The server turned the key down: forget the account (the key stays in NVS). */

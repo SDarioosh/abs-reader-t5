@@ -40,6 +40,17 @@ typedef struct {
 int rd_wifilist_add(rd_wifi_net_t *list, int n, int max, const rd_wifi_net_t *net);
 /* Removes the entry with this ssid; returns the new count (n when there was none). */
 int rd_wifilist_remove(rd_wifi_net_t *list, int n, const char *ssid);
+/* config.json's networks forgotten on the reader (Settings > Wi-Fi > Forget), kept in NVS as
+ * name and password: the file stays as the owner wrote it, and an entry they change in it (a
+ * new password) is a new network that comes back.
+ * drop: the networks of cfg not in hidden, in order; returns how many (out may be cfg).
+ * hide: hidden rebuilt as its entries still in cfg plus cfg's entries named ssid; returns the
+ * count (at most max). unhide: hidden without any entry named ssid (added again). */
+int rd_wifilist_drop_hidden(rd_wifi_net_t *out, const rd_wifi_net_t *cfg, int ncfg,
+                            const rd_wifi_net_t *hidden, int nhidden);
+int rd_wifilist_hide(rd_wifi_net_t *hidden, int nhidden, int max, const rd_wifi_net_t *cfg, int ncfg,
+                     const char *ssid);
+int rd_wifilist_unhide(rd_wifi_net_t *hidden, int nhidden, const char *ssid);
 /* first, then those of `then` whose ssid isn't in first, at most max; returns the count. */
 int rd_wifilist_merge(rd_wifi_net_t *out, int max, const rd_wifi_net_t *first, int nfirst,
                       const rd_wifi_net_t *then, int nthen);
