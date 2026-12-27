@@ -1087,7 +1087,14 @@ static void lib_hit(int id, int arg, bool lng)
     case A_NEXT: go_page(1); break;
     case A_STATUS: ui_status_open(); break;
     case A_REFRESH:
+        if (L.syncing) {
+            ui_toast("Already refreshing"); /* a second tap queued a whole second sync */
+            break;
+        }
         refresh_server();
+        if (L.syncing && (R.n > 0 || panel_shown())) {
+            ui_toast("Refreshing\xe2\x80\xa6"); /* the empty list says it itself */
+        }
         break;
     case A_VIEW:
         L.grid = grid() ? 0 : 1;
@@ -1239,7 +1246,7 @@ const ui_screen_t ui_library_screen = {
     .on_job = lib_job,
 };
 
-void ui_library_show(bool offline)
+static void show(bool offline, bool refresh)
 {
     const bool was_offline = L.offline;
     L.offline = offline || !rd_app()->signed_in;
@@ -1251,12 +1258,22 @@ void ui_library_show(bool offline)
     L.shown = true;
     L.dl_stale = true;
     ui_reset(&ui_library_screen);
-    if (!L.offline && !L.synced && !L.syncing) {
+    if (refresh && !L.offline && !L.synced && !L.syncing) {
         refresh_server(); /* the books started elsewhere: once, then Refresh */
     }
     if (rd_log_take_restart_note()) {
         ui_toast("The reader restarted after a problem"); /* once; About says which */
     }
+}
+
+void ui_library_show(bool offline)
+{
+    show(offline, true);
+}
+
+void ui_library_show_behind(void)
+{
+    show(false, false);
 }
 
 /* ---- search ---- */

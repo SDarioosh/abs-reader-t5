@@ -54,7 +54,7 @@ static int save_rdc(const char *path, const rd_cover_img_t *img)
                                           (uint8_t)(img->h & 0xFF), (uint8_t)(img->h >> 8), 1, 4, 0, 0};
     memcpy(buf, hdr, sizeof(hdr));
     memcpy(buf + RD_COVER_HEADER, img->px, body);
-    const int r = rd_write_file_atomic(path, buf, RD_COVER_HEADER + body);
+    const int r = rd_write_file(path, buf, RD_COVER_HEADER + body);
     free(buf);
     return r;
 }
@@ -69,6 +69,10 @@ int rd_image_make(rd_zip_t *z, int index, const char *path, uint16_t *w, uint16_
     char err[64];
     uint8_t *data = (uint8_t *)rd_zip_read(z, index, RD_IMG_MAX_FILE, &len, err, sizeof(err));
     if (!data) {
+        if (z->io_error) {
+            errno = EIO; /* the card, not the picture: don't cache the book without it */
+            return -2;
+        }
         return -1;
     }
     const bool png = is_png(data, len), jpeg = !png && is_jpeg(data, len);

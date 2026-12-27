@@ -298,7 +298,9 @@ int rd_fs_write_all(const char *path, const void *data, size_t len)
     /* FAT's rename doesn't replace an existing file. */
     unlink(path);
     if (rename(tmp, path) != 0) {
-        unlink(tmp);
+        if (rd_fs_exists(path)) {
+            unlink(tmp); /* otherwise it is the only copy, which the next read can use */
+        }
         return -1;
     }
     return 0;

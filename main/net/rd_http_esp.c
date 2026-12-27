@@ -16,6 +16,7 @@ static const char *TAG = "http";
 
 #define DEFAULT_TIMEOUT_MS 15000
 #define DOWNLOAD_TIMEOUT_MS 30000
+#define READ_STEP_MS 3000
 #define MAX_REDIRECTS 5
 /* ABS access tokens are JWTs of ~250-700 bytes and refresh tokens as long; with Cloudflare
  * Access headers a request header block passes 2 KB. */
@@ -25,28 +26,44 @@ static const char *TAG = "http";
 
 static char *s_ca_pem; /* NULL: the certificate bundle */
 
+/* One connection kept between the requests of a job (network task only): a TLS handshake
+ * costs about 1.4 s. Kept only after a whole answer was read; rd_http_esp_close() ends it. */
+static esp_http_client_handle_t s_held;
+static char s_held_origin[300]; /* "https://host:port" it is connected to */
+static bool s_conn_close;       /* the last answer said "Connection: close" */
+static bool s_no_reuse;         /* this server refused a request on a kept connection */
+
 void rd_http_esp_init(const char *ca_pem_path)
 {
-    free(s_ca_pem);
-    s_ca_pem = NULL;
+    /* Read again on the UI task (Retry, phone setup) while a request may be using the old
+     * text, which esp_http_client doesn't copy: unchanged text stays, changed text is left
+     * allocated (rare, a few KB). */
+    char *old = s_ca_pem;
     FILE *f = ca_pem_path ? fopen(ca_pem_path, "rb") : NULL;
     if (!f) {
+        s_ca_pem = NULL;
         ESP_LOGI(TAG, "HTTPS: ESP-IDF certificate bundle");
         return;
     }
+    char *pem = NULL;
     fseek(f, 0, SEEK_END);
     const long n = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (n > 0 && n < 64 * 1024) {
-        s_ca_pem = malloc((size_t)n + 1);
-        if (s_ca_pem && fread(s_ca_pem, 1, (size_t)n, f) == (size_t)n) {
-            s_ca_pem[n] = '\0'; /* mbedtls wants the PEM NUL-terminated */
+        pem = malloc((size_t)n + 1);
+        if (pem && fread(pem, 1, (size_t)n, f) == (size_t)n) {
+            pem[n] = '\0'; /* mbedtls wants the PEM NUL-terminated */
         } else {
-            free(s_ca_pem);
-            s_ca_pem = NULL;
+            free(pem);
+            pem = NULL;
         }
     }
     fclose(f);
+    if (pem && old && strcmp(pem, old) == 0) {
+        free(pem);
+    } else {
+        s_ca_pem = pem;
+    }
     ESP_LOGI(TAG, "HTTPS: %s", s_ca_pem ? "ca.pem from the SD card only" : "ca.pem unreadable, using the bundle");
 }
 
@@ -63,6 +80,10 @@ const char *rd_http_esp_ca_pem(void)
 static esp_err_t on_event(esp_http_client_event_t *e)
 {
     rd_http_resp_t *resp = e->user_data;
+    if (e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
+        strcasecmp(e->header_key, "Connection") == 0 && strcasecmp(e->header_value, "close") == 0) {
+        s_conn_close = true;
+    }
     if (e->event_id == HTTP_EVENT_ON_HEADER && resp && e->header_key && e->header_value &&
         strcasecmp(e->header_key, "Date") == 0) {
         snprintf(resp->date, sizeof(resp->date), "%s", e->header_value);
@@ -121,6 +142,47 @@ static void set_error(rd_http_resp_t *resp, const char *what, esp_err_t err)
     snprintf(resp->error, sizeof(resp->error), "%s: %s", what, esp_err_to_name(err));
 }
 
+void rd_http_esp_close(void)
+{
+    if (s_held) {
+        esp_http_client_cleanup(s_held);
+        s_held = NULL;
+    }
+}
+
+/* "https://host:port" of url; false when it doesn't fit (then the connection isn't kept). */
+static bool origin_of(const char *url, char *out, size_t len)
+{
+    const char *p = strstr(url, "://");
+    const size_t n = p ? (size_t)(p + 3 - url) + strcspn(p + 3, "/?#") : 0;
+    if (n == 0 || n >= len) {
+        out[0] = '\0';
+        return false;
+    }
+    memcpy(out, url, n);
+    out[n] = '\0';
+    return true;
+}
+
+/* Done with c: keep its connection for the next request, or close it. Kept only when the
+ * answer was read to its end (what is left would be taken for the next answer's start). */
+static void finish(esp_http_client_handle_t c, const rd_http_req_t *req, bool keep)
+{
+    if (!keep || s_conn_close || s_no_reuse || !s_held_origin[0] || !esp_http_client_is_complete_data_received(c)) {
+        esp_http_client_cleanup(c);
+        return;
+    }
+    for (int i = 0; i < req->nheaders && i < RD_HTTP_MAX_HEADERS; i++) {
+        if (req->headers[i].name) {
+            esp_http_client_delete_header(c, req->headers[i].name);
+        }
+    }
+    esp_http_client_delete_header(c, "Content-Type");
+    esp_http_client_delete_header(c, "Range");
+    esp_http_client_set_user_data(c, NULL); /* the caller's resp goes away */
+    s_held = c;
+}
+
 /* Open the request and read the response headers, following redirects. On success the
  * client is positioned at the body of the final response and *out holds it. */
 static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int timeout_ms, const char *range,
@@ -142,7 +204,29 @@ static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int time
         .cert_pem = s_ca_pem,
         .crt_bundle_attach = s_ca_pem ? NULL : esp_crt_bundle_attach,
     };
-    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    /* A POST (sign-in, token refresh) must not be sent twice, and a kept connection may turn
+     * out closed only once it is used: always a new one. The rest can be repeated. */
+    const bool post = req->method && strcmp(req->method, "POST") == 0;
+    char origin[sizeof(s_held_origin)];
+    const bool keepable = origin_of(req->url, origin, sizeof(origin)) && !post;
+    if (s_held && (!keepable || strcmp(origin, s_held_origin) != 0)) {
+        rd_http_esp_close();
+    }
+    snprintf(s_held_origin, sizeof(s_held_origin), "%s", keepable ? origin : "");
+    esp_http_client_handle_t c = s_held;
+    s_held = NULL; /* this request's now: finish() keeps it again */
+    bool reused = c != NULL;
+    if (reused && esp_http_client_set_url(c, req->url) != ESP_OK) {
+        esp_http_client_cleanup(c);
+        c = NULL;
+        reused = false;
+    }
+    if (c) {
+        esp_http_client_set_user_data(c, resp);
+        esp_http_client_set_timeout_ms(c, timeout_ms);
+    } else {
+        c = esp_http_client_init(&cfg);
+    }
     if (!c) {
         snprintf(resp->error, sizeof(resp->error), "out of memory");
         return -1;
@@ -164,7 +248,15 @@ static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int time
     char host0[128], host[128], url[512];
     host_of(req->url, host0, sizeof(host0));
     for (int redirects = 0;; redirects++) {
+        s_conn_close = false;
         esp_err_t err = esp_http_client_open(c, (int)body_len);
+        if (err != ESP_OK && reused) {
+            /* the server had closed the kept connection: once more on a new one */
+            reused = false;
+            esp_http_client_close(c);
+            redirects--;
+            continue;
+        }
         if (err != ESP_OK) {
             set_error(resp, "connect", err);
             esp_http_client_cleanup(c);
@@ -174,18 +266,39 @@ static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int time
         while (sent < body_len) {
             const int w = esp_http_client_write(c, body + sent, (int)(body_len - sent));
             if (w <= 0) {
-                snprintf(resp->error, sizeof(resp->error), "send failed");
-                esp_http_client_cleanup(c);
-                return -1;
+                break;
             }
             sent += (size_t)w;
         }
-        if (esp_http_client_fetch_headers(c) < 0) {
-            snprintf(resp->error, sizeof(resp->error), "no response (timeout or connection closed)");
+        const bool sent_all = sent == body_len;
+        const int64_t got = sent_all ? esp_http_client_fetch_headers(c) : -1;
+        if (got < 0) {
+            /* closed under us, not a slow server: waiting out a second timeout helps nobody */
+            if (reused && got != -ESP_ERR_HTTP_EAGAIN) {
+                reused = false;
+                esp_http_client_close(c);
+                redirects--;
+                continue;
+            }
+            snprintf(resp->error, sizeof(resp->error), "%s", sent_all ? "no response (timeout or connection closed)"
+                                                                   : "send failed");
             esp_http_client_cleanup(c);
             return -1;
         }
         const int status = esp_http_client_get_status_code(c);
+        if (reused && status == 400) {
+            /* seen with an nginx front end (docs/BATTERY-BENCH.md, M3): a request it takes on
+             * a new connection. Not processed, so ask again on one, and stop reusing. */
+            ESP_LOGW(TAG, "400 on a kept connection: a new one for each request from now on");
+            s_no_reuse = true;
+            reused = false;
+            esp_http_client_handle_t fresh = NULL;
+            esp_http_client_cleanup(c);
+            const int rc = open_request(req, resp, timeout_ms, range, &fresh);
+            *out = fresh;
+            return rc;
+        }
+        reused = false; /* it answered: the connection is live */
         const bool redirect = status == 301 || status == 302 || status == 303 || status == 307 ||
                               status == 308;
         if (!redirect || redirects >= MAX_REDIRECTS) {
@@ -195,7 +308,12 @@ static int open_request(const rd_http_req_t *req, rd_http_resp_t *resp, int time
             *out = c;
             return 0;
         }
-        esp_http_client_flush_response(c, NULL);
+        s_held_origin[0] = '\0'; /* what follows is another address: not kept */
+        char junk[128];
+        while (esp_http_client_read(c, junk, sizeof(junk)) > 0) {
+            /* read, not esp_http_client_flush_response: that leaves the redirect's body in the
+             * client, in front of the next answer from the same host */
+        }
         if (esp_http_client_set_redirection(c) != ESP_OK) {
             /* a redirect without a Location: hand it to the caller as it is */
             resp->status = status;
@@ -294,7 +412,7 @@ static int http_request(void *ctx, const rd_http_req_t *req, size_t max_body, rd
         }
         len += (size_t)n;
     }
-    esp_http_client_cleanup(c);
+    finish(c, req, buf && rc == 0);
     if (!buf) {
         snprintf(resp->error, sizeof(resp->error), "out of memory");
         resp->status = 0;
@@ -352,7 +470,10 @@ static int http_download(void *ctx, const rd_http_req_t *req, const char *dest_p
         have = 0;
     }
     if (resp->status < 200 || resp->status > 299) {
-        esp_http_client_cleanup(c);
+        char junk[256]; /* a cover's 404 page is short: read it, so the connection stays */
+        for (int i = 0; i < 16 && esp_http_client_read(c, junk, sizeof(junk)) > 0; i++) {
+        }
+        finish(c, req, true);
         return 0; /* the caller reads the status; the .part (if any) stays */
     }
     const bool cont = resp->status == 206;
@@ -377,8 +498,20 @@ static int http_download(void *ctx, const rd_http_req_t *req, const char *dest_p
         rc = -1;
     }
     int64_t done = have;
+    /* A stalled server: wait in short steps, so that a cancel doesn't take the whole timeout. */
+    const int limit = req->timeout_ms > 0 ? req->timeout_ms : DOWNLOAD_TIMEOUT_MS;
+    int idle = 0;
+    esp_http_client_set_timeout_ms(c, READ_STEP_MS);
     while (rc == 0) {
         const int n = esp_http_client_read(c, buf, CHUNK);
+        if (n == -ESP_ERR_HTTP_EAGAIN && (idle += READ_STEP_MS) < limit) {
+            if (progress && !progress(done, resp->content_length, arg)) {
+                snprintf(resp->error, sizeof(resp->error), "cancelled");
+                rc = -2;
+            }
+            continue;
+        }
+        idle = 0;
         if (n < 0) {
             snprintf(resp->error, sizeof(resp->error), "download interrupted (%d)", n);
             rc = -1;
@@ -406,7 +539,7 @@ static int http_download(void *ctx, const rd_http_req_t *req, const char *dest_p
             break;
         }
     }
-    esp_http_client_cleanup(c);
+    finish(c, req, rc == 0);
     free(buf);
     if (f && fclose(f) != 0 && rc == 0) {
         snprintf(resp->error, sizeof(resp->error), "SD card write error");

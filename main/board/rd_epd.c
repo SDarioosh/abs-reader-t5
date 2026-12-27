@@ -1,6 +1,7 @@
 #include "rd_epd.h"
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "epd_highlevel.h"
@@ -21,18 +22,38 @@ static SemaphoreHandle_t s_lock;
 static esp_pm_lock_handle_t s_pm;
 static rd_epd_stats_t s_stats;
 static bool s_ready;
+static bool s_panel_bad; /* the last refresh failed: the panel isn't what back_fb says */
 static int s_rot_deg = RD_ROT_DEFAULT;
 static int s_clean_every = RD_EPD_PARTIAL_LIMIT;
+
+#if !CONFIG_RD_TARGET_QEMU
+/* epdiy waits without a limit for the panel's power-good and its frame-done: a fault there
+ * left the reader frozen at full clock, deaf to BOOT, until the battery was empty. Restart
+ * instead; a fault that stays ends in the start-up guard's sleep (app_main.c). */
+#define REFRESH_LIMIT_US (20 * 1000000)
+
+static void on_refresh_stuck(void *arg)
+{
+    (void)arg;
+    ESP_LOGE(TAG, "the panel didn't finish a refresh: restarting");
+    abort();
+}
+
+static esp_timer_handle_t s_stuck;
+#endif
 
 esp_err_t rd_epd_init(i2c_master_bus_handle_t bus)
 {
 #if CONFIG_RD_TARGET_QEMU
     (void)bus;
-    epd_init_with_config(&rd_qemu_epd_board, &ED047TC1, EPD_LUT_64K, NULL);
+    epd_init_with_config(&rd_qemu_epd_board, &ED047TC1, EPD_LUT_1K, NULL);
 #else
     const EpdI2cConfig i2c = {.bus_handle = bus};
     const EpdInitConfig cfg = {.i2c = &i2c};
-    epd_init_with_config(&epd_board_v7, &ED047TC1, EPD_LUT_64K, &cfg);
+    /* The highlevel updates always take the S3's vector lookup, which uses 1 KB of the table
+     * whatever its size: EPD_LUT_64K left 63 KB of internal RAM unused, and a sync got down
+     * to 2 KB free. */
+    epd_init_with_config(&epd_board_v7, &ED047TC1, EPD_LUT_1K, &cfg);
 #endif
     epd_set_vcom(RD_EPD_VCOM_MV);
     nvs_handle_t h;
@@ -52,6 +73,12 @@ esp_err_t rd_epd_init(i2c_master_bus_handle_t bus)
     if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
         return err;
     }
+#if !CONFIG_RD_TARGET_QEMU
+    const esp_timer_create_args_t stuck = {.callback = on_refresh_stuck, .name = "epd_stuck"};
+    if (esp_timer_create(&stuck, &s_stuck) != ESP_OK) {
+        s_stuck = NULL;
+    }
+#endif
     s_ready = true;
     /* No clear here (it was epd_fullclear: three black/white cycles, ~1.9 s, before the UI's
      * own GC16 redraw). The panel keeps its image, the Asleep screen after a wake, until
@@ -147,6 +174,11 @@ static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool co
         return kind;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_panel_bad) {
+        /* epdiy marks the lines of a failed refresh as shown, so only a clean one repairs them */
+        kind = RD_EPD_CLEAN;
+        area = NULL;
+    }
     if (kind != RD_EPD_CLEAN && !area &&
         memcmp(s_hl.front_fb, s_hl.back_fb, RD_EPD_W / 2 * RD_EPD_H) == 0) {
         /* nothing changed (a sync that brought the same content): no refresh, and it
@@ -174,6 +206,9 @@ static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool co
     }
     const enum EpdDrawError e = EPD_DRAW_SUCCESS;
 #else
+    if (s_stuck) {
+        esp_timer_start_once(s_stuck, REFRESH_LIMIT_US);
+    }
     epd_poweron();
     const int temp = panel_temperature();
     enum EpdDrawError e;
@@ -193,6 +228,9 @@ static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool co
         e = epd_hl_update_screen(&s_hl, fast ? MODE_DU : MODE_GL16, temp);
     }
     epd_poweroff();
+    if (s_stuck) {
+        esp_timer_stop(s_stuck);
+    }
 #endif
     const int ms = (int)((esp_timer_get_time() - t0) / 1000);
     if (s_pm) {
@@ -205,6 +243,7 @@ static rd_epd_kind_t run_update(rd_epd_kind_t kind, const EpdRect *area, bool co
     } else if (count) {
         s_stats.since_clean++;
     }
+    s_panel_bad = e != EPD_DRAW_SUCCESS;
     xSemaphoreGive(s_lock);
     if (e != EPD_DRAW_SUCCESS) {
         ESP_LOGW(TAG, "update error 0x%x", (unsigned)e);

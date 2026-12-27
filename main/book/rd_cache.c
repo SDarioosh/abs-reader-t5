@@ -167,6 +167,30 @@ size_t rd_io_read(FILE *f, void *buf, size_t len)
     return done;
 }
 
+/* Writes buf to a file opened for writing at `path` and closes it; the file is removed when
+ * that fails (errno kept). */
+int rd_write_file(const char *path, const void *buf, size_t len)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return -1;
+    }
+    errno = 0; /* a stale one would hide the reason (a full card) of a failed flush */
+    bool ok = rd_io_write(f, buf, len) == len;
+    ok = ok && fflush(f) == 0;
+    int e = errno;
+    if (fclose(f) != 0 && ok) {
+        ok = false;
+        e = errno;
+    }
+    if (!ok) {
+        remove(path);
+        errno = e ? e : EIO;
+        return -1;
+    }
+    return 0;
+}
+
 int rd_write_file_atomic(const char *path, const void *buf, size_t len)
 {
     char tmp[300];
@@ -174,31 +198,13 @@ int rd_write_file_atomic(const char *path, const void *buf, size_t len)
         errno = ENAMETOOLONG;
         return -1;
     }
-    FILE *f = fopen(tmp, "wb");
-    if (!f) {
-        return -1;
-    }
-    bool ok = rd_io_write(f, buf, len) == len;
-    int e = errno;
-    ok = (fflush(f) == 0) && ok;
-    if (!ok && !e) {
-        e = errno;
-    }
-    if (fclose(f) != 0) {
-        ok = false;
-        if (!e) {
-            e = errno;
-        }
-    }
-    if (!ok) {
-        remove(tmp);
-        errno = e ? e : EIO;
+    if (rd_write_file(tmp, buf, len) != 0) {
         return -1;
     }
     /* FAT (ESP-IDF's VFS) can't rename over an existing file */
     remove(path);
     if (rename(tmp, path) != 0) {
-        e = errno;
+        const int e = errno;
         remove(tmp);
         errno = e;
         return -1;
@@ -273,7 +279,7 @@ int rd_cache_write_chapter(const char *path, const rd_chapter_build_t *c)
         errno = ENOMEM;
         return -1;
     }
-    int r = rd_write_file_atomic(path, b.data, b.len);
+    int r = rd_write_file(path, b.data, b.len);
     rd_buf_free(&b);
     return r;
 }

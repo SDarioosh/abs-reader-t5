@@ -41,6 +41,7 @@ static const char *TAG = "reader";
 #define FOOTER_TAP 48
 #define TOP_STRIP 90
 #define PUSH_EVERY_MS (5 * 60 * 1000)
+#define PULL_WIFI_MS 15000       /* scan, join and address took 6.5 s at home: 5 s never made it */
 #define PULL_ASK_WINDOW_MS 30000 /* a late answer (slow Wi-Fi) doesn't interrupt reading */
 #define LOW_BATTERY_PCT 20        /* the footer shows the battery below this, whatever it shows */
 #define PACE_SAVE_EVERY 10        /* learnt pages between two saves of the pace to NVS */
@@ -66,6 +67,7 @@ static struct {
     int64_t opened_ms, pushed_ms;
     int turns;          /* since open */
     bool pull_pending;
+    int ahead;          /* 1 + the chapter whose next one was prepared; 0: none yet */
     bool damage_told;   /* a chapter with text failed to load: said once, cache marked */
     int64_t shown_ms;   /* when this page came on screen by a turn forward; 0: not a reading */
     rd_pace_t pace;
@@ -162,6 +164,31 @@ static bool load_chapter(int spine)
 }
 
 static bool page_has_picture(void);
+
+/* Near the end of a chapter: read and paginate the next one while the page is being read, so
+ * the turn into it doesn't wait for the card (its text stays loaded in the book's second
+ * slot, its page table goes to the cache). */
+static void prepare_next_chapter(void)
+{
+    if (R.ahead == R.spine + 1 || R.relayout || R.page + 3 < R.pages.npages) {
+        return;
+    }
+    R.ahead = R.spine + 1;
+    int s = R.spine + 1;
+    while (s < R.nspine && (!rd_book_spine_linear(R.book, s) || rd_book_spine_size(R.book, s) == 0)) {
+        s++;
+    }
+    if (s >= R.nspine) {
+        return;
+    }
+    ui_work();
+    page_has_picture(); /* this page's chapter goes to the first slot, if it isn't there yet */
+    const int64_t t0 = mono_ms();
+    rd_chapter_pages_t next = {0};
+    rd_layout_chapter(R.book, R.cache, s, &rd_app()->layout, &GEOM, &next); /* a failure shows at the turn */
+    rd_layout_pages_free(&next);
+    ESP_LOGI(TAG, "chapter %d prepared in %lld ms", s, (long long)(mono_ms() - t0));
+}
 
 /* Go to a position: its chapter (or the next one with pages) and the page holding it. */
 static bool go_to_page(rd_pos_t pos)
@@ -320,15 +347,16 @@ static void finish_open(void)
     }
     R.ready = true;
     R.opened_ms = mono_ms();
-    R.pushed_ms = R.opened_ms;
+    R.pushed_ms = p.dirty ? R.opened_ms - PUSH_EVERY_MS : R.opened_ms; /* unsent pages: soon */
     R.turns = 0;
+    R.ahead = 0;
     R.shown_ms = 0;
     rd_pace_unpack(rd_settings_get_int("pace", 0), &R.pace);
     R.pace_new = 0;
     chapter_marks();
-    /* Pull: another device may be further on. Wi-Fi gets 5 s; offline reading starts at once. */
+    /* Pull: another device may be further on. in the background; offline reading starts at once. */
     if (rd_app()->signed_in) {
-        rd_job_t j = {.kind = RD_JOB_PULL, .wifi_ms = 5000};
+        rd_job_t j = {.kind = RD_JOB_PULL, .wifi_ms = PULL_WIFI_MS};
         snprintf(j.id, sizeof(j.id), "%s", R.id);
         R.pull_pending = rd_net_submit(&j);
     }
@@ -771,6 +799,9 @@ static void rd_tick(void)
     if (R.ready && rd_app_book_dirty() && mono_ms() - R.pushed_ms > PUSH_EVERY_MS && !rd_net_busy_but_dict()) {
         push_now();
     }
+    if (R.ready && ui_top() == &ui_reader_screen) {
+        prepare_next_chapter();
+    }
 }
 
 /* ---- sync results ---- */
@@ -832,6 +863,9 @@ static void rd_job(const rd_job_result_t *r)
     }
     switch (r->kind) {
     case RD_JOB_CONVERT:
+        if (r->err != ABS_OK && R.converting && rd_net_has_job(R.id, RD_JOB_CONVERT)) {
+            break; /* an earlier try, cancelled on leaving: the new one is still to come */
+        }
         R.converting = false;
         if (R.ready) {
             break; /* already opened (ui_reader_open found the cache done meanwhile) */
@@ -977,6 +1011,7 @@ int ui_reader_toc_here(void)
 static void relayout_here(void)
 {
     R.relayout = false;
+    R.ahead = 0; /* other pages now */
     if (!R.ready) {
         return;
     }

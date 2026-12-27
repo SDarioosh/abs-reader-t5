@@ -368,7 +368,9 @@ void rd_app_cover_path(const char *item_id, rd_cover_kind_t kind, char *out, siz
 void rd_app_book_open(const char *item_id, rd_progress_t *loaded)
 {
     xSemaphoreTake(s_book_lock, portMAX_DELAY);
+    const uint32_t gen = s_book.gen + 1; /* a pull from before a reopen mustn't match (merge_back) */
     memset(&s_book, 0, sizeof(s_book));
+    s_book.gen = gen;
     s_book.open = true;
     snprintf(s_book.item_id, sizeof(s_book.item_id), "%s", item_id);
     rd_app_book_path(item_id, "progress.json", s_book.path, sizeof(s_book.path));
@@ -450,6 +452,9 @@ void rd_app_book_merge_back(const rd_progress_t *copy, uint32_t gen)
             /* Pages were turned while the copy was on the network: the local position is
              * newer and stays dirty; keep what the server confirmed. */
             s_book.p.remote_updated_at = copy->remote_updated_at;
+            if (copy->has_base) {
+                rd_progress_set_base(&s_book.p, copy->base_location, copy->base_progress, copy->base_finished);
+            }
             if (!copy->discard_pending) {
                 s_book.p.discard_pending = false;
             }
@@ -481,10 +486,20 @@ void rd_app_book_save(bool force)
         xSemaphoreGive(s_book_lock);
         return;
     }
-    if (rd_progress_save(path, &p) != 0) {
-        ESP_LOGW(TAG, "progress.json not saved");
-    }
+    const bool saved = rd_progress_save(path, &p) == 0;
     xSemaphoreGive(s_files_lock);
+    static bool warned;
+    if (!saved) { /* card error or full: again on the next call */
+        if (!warned) {
+            ESP_LOGW(TAG, "progress.json not saved");
+        }
+        xSemaphoreTake(s_book_lock, portMAX_DELAY);
+        if (s_book.open && strcmp(s_book.item_id, p.item_id) == 0) {
+            s_book.needs_save = true;
+        }
+        xSemaphoreGive(s_book_lock);
+    }
+    warned = !saved;
 }
 
 bool rd_app_book_dirty(void)

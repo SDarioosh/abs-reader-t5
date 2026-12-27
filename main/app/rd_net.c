@@ -172,6 +172,8 @@ static rd_sync_t sync_ctx(void)
         .clock = rd_app_clock_ptr(),
         .now_ms = rd_app_now_ms,
         .books_dir = RD_SD_BOOKS_DIR,
+        .lock = rd_app_files_lock,
+        .unlock = rd_app_files_unlock,
     };
     return s;
 }
@@ -382,6 +384,10 @@ static void convert(rd_job_kind_t kind, const char *item_id, rd_job_result_t *r)
         snprintf(r->detail, sizeof(r->detail), "book.epub is missing on the card: download it again");
         return;
     }
+    if (kind == RD_JOB_CONVERT && rd_book_cache_ok(cache)) {
+        r->err = ABS_OK; /* an earlier job did it: again would clear the cache under the open book */
+        return;
+    }
     post_progress(kind, 2, 0, 1, true);
     char err[120] = "";
     const int64_t t0 = mono_ms();
@@ -403,6 +409,7 @@ static bool link_back(void)
     if (rd_wifi_state() == RD_WIFI_UP) {
         return true;
     }
+    rd_http_esp_close(); /* it was on the link that went */
     if (!rd_wifi_acquire(DEFAULT_WIFI_MS)) {
         ESP_LOGW(TAG, "Wi-Fi didn't come back: %s", rd_wifi_last_error());
         return false;
@@ -489,12 +496,10 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
     rd_progress_t *p = calloc(1, sizeof(*p));
     if (p) {
         rd_sync_t s = sync_ctx();
-        const rd_push_log_t none = {0};
-        rd_app_files_lock();
+        static const rd_push_log_t none; /* 4 KB: not on this stack, under a TLS handshake */
         if (rd_sync_load(&s, j->id, p) == 0) {
             rd_sync_pull(&s, p, &none, NULL);
         }
-        rd_app_files_unlock();
         free(p);
     }
     /* The covers (book screen, Asleep screen, thumbnail) while Wi-Fi is up: a failure only
@@ -505,6 +510,7 @@ static void job_download(const rd_job_t *j, rd_job_result_t *r, bool *held)
      * under the normal clock and light-sleep rules, like a convert job. run() sees *held
      * false and doesn't release it again. */
     if (*held) {
+        rd_http_esp_close();
         rd_wifi_release();
         *held = false;
     }
@@ -653,20 +659,13 @@ static abs_err_t push_book(const char *item_id)
     const bool open = rd_app_book_snapshot(item_id, &copy, &gen);
     rd_sync_t s = sync_ctx();
     reset_log_for(item_id);
-    rd_app_files_lock();
-    if (!open) {
-        char path[200];
-        rd_app_book_path(item_id, "progress.json", path, sizeof(path));
-        if (rd_progress_load(path, &copy) != 0 || !copy.exists) {
-            rd_app_files_unlock();
-            return ABS_OK;
-        }
+    if (!open && (rd_sync_load(&s, item_id, &copy) != 0 || !copy.exists)) {
+        return ABS_OK;
     }
     abs_err_t e = ABS_OK;
     if (copy.dirty || copy.discard_pending) {
         e = rd_sync_push(&s, &copy, &s_log); /* saves progress.json */
     }
-    rd_app_files_unlock();
     if (open && e == ABS_OK) {
         rd_app_book_merge_back(&copy, gen);
     }
@@ -697,9 +696,7 @@ static void job_pull(const rd_job_t *j, rd_job_result_t *r)
     reset_log_for(j->id);
     rd_sync_t s = sync_ctx();
     bool changed = false;
-    rd_app_files_lock();
     const abs_err_t e = rd_sync_pull(&s, &copy, &s_log, &changed);
-    rd_app_files_unlock();
     if (e != ABS_OK && e != ABS_ERR_NOT_FOUND) {
         fail(r, e, NULL);
         set_last_sync("pull failed");
@@ -798,9 +795,7 @@ static void find_started(const rd_sync_t *s, rd_job_result_t *r)
 static void job_sync_all(rd_job_result_t *r)
 {
     rd_sync_t s = sync_ctx();
-    rd_app_files_lock();
     const abs_err_t e = rd_sync_all(&s);
-    rd_app_files_unlock();
     if (e != ABS_OK) {
         fail(r, e, NULL);
         set_last_sync("sync failed");
@@ -830,6 +825,9 @@ static void job_mark_remote(const rd_job_t *j, rd_job_result_t *r)
         e = abs_update_progress(&s_client, j->id, &u);
     } else {
         e = e == ABS_ERR_NOT_FOUND ? ABS_OK : abs_delete_progress(&s_client, cur.id);
+        if (e == ABS_ERR_NOT_FOUND) {
+            e = ABS_OK; /* already gone (also: sent twice, the connection closed under the first) */
+        }
     }
     if (e != ABS_OK) {
         fail(r, e, NULL);
@@ -1249,6 +1247,7 @@ done:
     if (cover_after[0]) {
         ensure_sleep_cover(cover_after);
     }
+    rd_http_esp_close(); /* the job's connection to the server, kept between its requests */
     if (update_look) {
         weekly_update_check();
         dict_after_sync();

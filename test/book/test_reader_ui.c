@@ -283,6 +283,7 @@ void ui_reader_menu_open(void)
     s_menus++;
 }
 void ui_library_card_changed(void) {}
+void ui_work(void) {}
 void ui_library_show(bool offline)
 {
     (void)offline;
@@ -449,6 +450,11 @@ static void walk_book(const char *name)
         }
         seen[n++] = p;
         s_now_us += 20 * 1000000LL;
+        if (n % 2) {
+            rd_tick(); /* prepares the next chapter near the end of one: same pages either way */
+            const rd_pos_t still = cur_pos();
+            CHECK(rd_pos_same(&still, &p));
+        }
         turn(1);
     }
     CHECK(n > 1);

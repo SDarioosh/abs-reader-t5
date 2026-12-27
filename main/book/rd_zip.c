@@ -204,10 +204,18 @@ char *rd_zip_read_head(rd_zip_t *z, int index, size_t max, size_t *len, char *er
     return read_entry(z, index, max, true, len, err, err_len);
 }
 
+static char *read_failed(rd_zip_t *z, char *err, size_t err_len)
+{
+    z->io_error = true;
+    rd_set_err(err, err_len, "can't read the SD card");
+    return NULL;
+}
+
 /* head: an entry bigger than max gives its first max bytes (not checksummed) instead of an error */
 static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *len, char *err, size_t err_len)
 {
     *len = 0;
+    z->io_error = false;
     if (index < 0 || index >= z->count) {
         rd_set_err(err, err_len, "missing file in EPUB");
         return NULL;
@@ -227,8 +235,12 @@ static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *l
     }
     const size_t want = en->size > max ? max : en->size; /* < en->size only for a head read */
     uint8_t lfh[30];
+    clearerr(z->f);
     if (fseek(z->f, (long)en->local_offset, SEEK_SET) != 0 || fread(lfh, 1, 30, z->f) != 30 ||
         rd_le32(lfh) != SIG_LFH) {
+        if (ferror(z->f)) {
+            return read_failed(z, err, err_len);
+        }
         rd_set_err(err, err_len, "corrupt EPUB");
         return NULL;
     }
@@ -245,6 +257,9 @@ static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *l
     if (en->method == 0) {
         if (en->comp_size != en->size || rd_io_read(z->f, out, want) != want) {
             free(out);
+            if (ferror(z->f)) {
+                return read_failed(z, err, err_len);
+            }
             rd_set_err(err, err_len, "corrupt EPUB");
             return NULL;
         }
@@ -295,6 +310,9 @@ static char *read_entry(rd_zip_t *z, int index, size_t max, bool head, size_t *l
         const bool head_full = want < en->size && st == TINFL_STATUS_HAS_MORE_OUTPUT && out_pos == want;
         if (!head_full && (st != TINFL_STATUS_DONE || out_pos != en->size)) {
             free(out);
+            if (ferror(z->f)) {
+                return read_failed(z, err, err_len);
+            }
             rd_set_err(err, err_len, "corrupt EPUB (bad compressed data)");
             return NULL;
         }

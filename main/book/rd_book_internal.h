@@ -43,6 +43,7 @@ typedef struct {
     rd_zip_entry_t *entries;
     int count;
     char *names;
+    bool io_error;         /* the last rd_zip_read failed reading the card, not on the data */
 } rd_zip_t;
 
 /* Reads the central directory. Returns 0, or -1 with a reason ("not an EPUB", ...). */
@@ -139,6 +140,10 @@ void rd_chapter_build_free(rd_chapter_build_t *c);
 int rd_cache_write_chapter(const char *path, const rd_chapter_build_t *c);
 /* Writes buf to path via path.tmp + rename (FAT's rename does not replace, so remove first). */
 int rd_write_file_atomic(const char *path, const void *buf, size_t len);
+/* Writes buf straight to path (removed again on failure): a third of the directory reads of
+ * the atomic way. For files whose half-written state is never trusted: a conversion's (no
+ * book.idx yet) and page tables (length and contents checked). */
+int rd_write_file(const char *path, const void *buf, size_t len);
 /* fwrite/fread through a small internal-RAM buffer (see rd_cache.c): the way to touch the SD card with
  * a large or PSRAM buffer. Return the bytes done. */
 size_t rd_io_write(FILE *f, const void *buf, size_t len);

@@ -14,6 +14,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "rd_app.h"
 #include "rd_board.h"
 #include "rd_console.h"
@@ -64,19 +65,20 @@ static void clock_from_rtc(void)
 /* Start-up must not end in a reboot loop: with CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT a chip
  * that fails the same way every boot would restart forever, the screen frozen on its last
  * image and the battery draining. A marker in RTC memory (kept across a crash, not across
- * power-off) is set while app_main starts the hardware; a crash with the marker set counts,
+ * power-off) is set until the reader has run BOOT_SETTLED_S; a crash with the marker set counts,
  * and after BOOT_CRASHES_MAX of them in a row the reader sleeps until BOOT is pressed. The
  * e-paper driver (epdiy) aborts by itself when its chips don't answer, so this is the only
  * guard for it. */
 #define BOOT_MARK 0x424f4f54u /* "BOOT" */
 #define BOOT_CRASHES_MAX 3
+#define BOOT_SETTLED_S 60 /* past the first panel refresh, page and sync, which can crash too */
 static RTC_NOINIT_ATTR uint32_t s_boot_mark, s_boot_crashes;
 
 static bool boot_keeps_crashing(void)
 {
     const esp_reset_reason_t r = esp_reset_reason();
     const bool crashed = r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT ||
-                         r == ESP_RST_WDT;
+                         r == ESP_RST_WDT || r == ESP_RST_BROWNOUT; /* a weak cell and the radio */
     s_boot_crashes = crashed && s_boot_mark == BOOT_MARK ? s_boot_crashes + 1 : 0;
     s_boot_mark = BOOT_MARK;
     if (s_boot_crashes > 0) {
@@ -85,11 +87,16 @@ static bool boot_keeps_crashing(void)
     return s_boot_crashes >= BOOT_CRASHES_MAX;
 }
 
+static void boot_settled(void *arg)
+{
+    (void)arg;
+    s_boot_mark = 0;
+}
+
 /* The reader can't start: say so on the panel when it works, then deep sleep. A BOOT press
  * wakes it into a fresh start (the retry). Doesn't return. */
 static void cannot_start(bool epd_ok, const char *detail)
 {
-    s_boot_mark = 0; /* a clean stop, not a crash */
     ESP_LOGE(TAG, "can't start: %s", detail);
     if (epd_ok) {
         gfx_begin(rd_epd_fb());
@@ -101,6 +108,7 @@ static void cannot_start(bool epd_ok, const char *detail)
     rd_settings_init(); /* for the console's `bootfault off` */
     rd_console_start(); /* the emulator's `reboot` stands in for the BOOT press */
 #endif
+    s_boot_mark = 0; /* a clean stop, not a crash */
     t5_board_deep_sleep(0);
 }
 
@@ -154,5 +162,10 @@ void app_main(void)
 #endif
     /* An update is kept (rd_ota_confirm) only once the UI has drawn its first screen and the
      * card is mounted, or after a minute of running (ui_main.c): getting this far isn't enough. */
-    s_boot_mark = 0; /* started: a crash from here on isn't a start-up crash */
+    const esp_timer_create_args_t t = {.callback = boot_settled, .name = "boot_ok"};
+    esp_timer_handle_t settled;
+    if (esp_timer_create(&t, &settled) != ESP_OK ||
+        esp_timer_start_once(settled, BOOT_SETTLED_S * 1000000ULL) != ESP_OK) {
+        s_boot_mark = 0;
+    }
 }

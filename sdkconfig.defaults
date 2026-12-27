@@ -19,6 +19,8 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
+# No PSRAM test at every start and wake from sleep: 0.1 s before the page shows.
+CONFIG_SPIRAM_MEMTEST=n
 # 64-byte data cache lines: epdiy needs them to run the panel's pixel clock at 20 MHz
 # (with 32 it drops to 10 MHz and every refresh takes about twice as long).
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
@@ -29,6 +31,9 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # Code and rodata from PSRAM: a flash write (NVS) doesn't disable the cache while epdiy's LCD
 # interrupt reads the framebuffer (crash seen on the PDA firmware).
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+
+# -O2, not IDF's default -Og: pages draw in 27 ms instead of 40, books convert 8 % faster.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_PM_ENABLE=y
@@ -52,6 +57,12 @@ CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
 CONFIG_LWIP_MAX_SOCKETS=10
+# Downloads: the default window (4 segments) allows about 140 KB/s at 40 ms round trip. 16
+# segments stay well under the driver's 32 dynamic RX buffers (in PSRAM).
+CONFIG_LWIP_TCP_WND_DEFAULT=23040
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=24
+# The Wi-Fi event handler logs through the card log's hook: 2304 left a few hundred bytes.
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=3072
 
 # HTTPS: the ESP-IDF CA bundle, plus an optional /sdcard/abs-reader/ca.pem
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y

@@ -674,7 +674,7 @@ static int convert_spine(conv_t *c, int s, const char *cache_dir)
             if (!doc) {
                 /* DRM or no memory stops the whole book. A damaged or oversized chapter is left
                  * empty so the rest of the book can still be read. */
-                if (strstr(c->err, "DRM") || strstr(c->err, "out of memory")) {
+                if (c->zip.io_error || strstr(c->err, "DRM") || strstr(c->err, "out of memory")) {
                     return -1;
                 }
                 if (c->nbad++ == 0) {
@@ -898,6 +898,10 @@ int rd_book_convert(const char *epub_path, const char *cache_dir, rd_book_progre
         snprintf(c->title, sizeof(c->title), "%s", base ? base + 1 : epub_path);
     }
     parse_toc(c);
+    if (c->zip.io_error) {
+        goto out;
+    }
+    err[0] = 0; /* a broken contents file is no unreadable chapter: err on success means one */
 
     mkdir(cache_dir, 0777);
     struct stat st;

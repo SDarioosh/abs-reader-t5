@@ -35,7 +35,9 @@ int rd_sync_load(const rd_sync_t *s, const char *item_id, rd_progress_t *p)
     char path[320];
     memset(p, 0, sizeof(*p));
     if (strlen(item_id) >= sizeof(p->item_id) || rd_sync_progress_path(s, item_id, path, sizeof(path)) != 0) return -1;
+    if (s->lock) s->lock();
     int rc = rd_progress_load(path, p);
+    if (s->unlock) s->unlock();
     /* The directory name is the authority on which book this is. */
     strcpy(p->item_id, item_id);
     return rc;
@@ -45,7 +47,18 @@ int rd_sync_save(const rd_sync_t *s, const rd_progress_t *p)
 {
     char path[320];
     if (!p->item_id[0] || rd_sync_progress_path(s, p->item_id, path, sizeof(path)) != 0) return -1;
-    return rd_progress_save(path, p);
+    if (s->lock) s->lock();
+    /* The lock isn't held during a request: pages turned and saved meanwhile are newer than
+     * p and stay (dirty); only what the server confirmed is added to them. */
+    rd_progress_t cur;
+    if (rd_progress_load(path, &cur) == 0 && cur.exists && cur.local_updated_at > p->local_updated_at) {
+        if (p->remote_updated_at > cur.remote_updated_at) cur.remote_updated_at = p->remote_updated_at;
+        if (p->has_base) rd_progress_set_base(&cur, p->base_location, p->base_progress, p->base_finished);
+        p = &cur;
+    }
+    int rc = rd_progress_save(path, p);
+    if (s->unlock) s->unlock();
+    return rc;
 }
 
 void rd_sync_local_change(rd_sync_t *s, rd_progress_t *p, const char *locator, const char *cfi,
@@ -190,6 +203,7 @@ abs_err_t rd_sync_push(rd_sync_t *s, rd_progress_t *p, rd_push_log_t *log)
      * position too). On 404 the item is gone from the server: nothing to sync to. */
     bool unchanged = p->local_updated_at == pushed_local && strcmp(p->ebook_location, rec.ebook_location) == 0 &&
                      p->progress == rec.progress && p->is_finished == rec.is_finished && p->hidden == pushed_hidden;
+    if (e == ABS_OK) rd_progress_set_base(p, rec.ebook_location, rec.progress, rec.is_finished);
     if (unchanged && p->dirty) {
         p->dirty = false;
         if (e == ABS_OK) p->remote_updated_at = rd_merge_pushed_remote_updated_at(sent, p->remote_updated_at);

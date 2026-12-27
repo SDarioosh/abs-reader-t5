@@ -18,7 +18,7 @@
 static const char *TAG = "touch";
 
 #define POLL_MS 25 /* while a finger is down */
-#define TASK_STACK 3072
+#define TASK_STACK 4096 /* 3072 left 660 bytes after one logged tap */
 #define REG_PRODUCT_ID 0x8140
 #define REG_STATUS 0x814E
 #define REG_POINT1 0x814F
@@ -59,6 +59,12 @@ static esp_err_t wr8(uint16_t reg, uint8_t v)
     return i2c_master_transmit(s_dev, b, 3, 50);
 }
 
+/* At least ms: a tick is 10 ms (pdMS_TO_TICKS(6) is 0) and the first may be nearly over. */
+static void delay_min(int ms)
+{
+    vTaskDelay((ms + portTICK_PERIOD_MS - 1) / portTICK_PERIOD_MS + 1);
+}
+
 /* GT911 datasheet reset timing: INT low while RST rises selects address 0x5D. */
 static void hw_reset(void)
 {
@@ -73,11 +79,11 @@ static void hw_reset(void)
     gpio_config(&out);
     gpio_set_level(T5_TOUCH_INT, 0);
     gpio_set_level(T5_TOUCH_RST, 0);
-    vTaskDelay(pdMS_TO_TICKS(11));
+    delay_min(11);
     gpio_set_level(T5_TOUCH_RST, 1);
-    vTaskDelay(pdMS_TO_TICKS(6));
+    delay_min(6);
     gpio_set_direction(T5_TOUCH_INT, GPIO_MODE_INPUT);
-    vTaskDelay(pdMS_TO_TICKS(60));
+    delay_min(60);
 }
 
 static void map_point(int rx, int ry, int *x, int *y)
@@ -282,14 +288,18 @@ esp_err_t rd_touch_init(i2c_master_bus_handle_t bus, rd_touch_cb_t cb, void *ctx
 {
     s_cb = cb;
     s_ctx = ctx;
-    hw_reset();
-    uint8_t addr = T5_ADDR_TOUCH;
-    if (i2c_master_probe(bus, addr, 50) != ESP_OK) {
-        addr = T5_ADDR_TOUCH_ALT;
-        if (i2c_master_probe(bus, addr, 50) != ESP_OK) {
-            ESP_LOGE(TAG, "GT911 not found at 0x5D or 0x14");
-            return ESP_ERR_NOT_FOUND;
+    uint8_t addr = 0;
+    for (int tries = 0; !addr && tries < 3; tries++) { /* no touch until the next start otherwise */
+        hw_reset();
+        if (i2c_master_probe(bus, T5_ADDR_TOUCH, 50) == ESP_OK) {
+            addr = T5_ADDR_TOUCH;
+        } else if (i2c_master_probe(bus, T5_ADDR_TOUCH_ALT, 50) == ESP_OK) {
+            addr = T5_ADDR_TOUCH_ALT;
         }
+    }
+    if (!addr) {
+        ESP_LOGE(TAG, "GT911 not found at 0x5D or 0x14");
+        return ESP_ERR_NOT_FOUND;
     }
     const i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -349,7 +359,7 @@ void rd_touch_sleep(void)
         gpio_set_level(T5_TOUCH_INT, 0);
         gpio_set_direction(T5_TOUCH_INT, GPIO_MODE_OUTPUT);
         gpio_set_level(T5_TOUCH_INT, 0);
-        vTaskDelay(pdMS_TO_TICKS(5));
+        delay_min(5);
         const esp_err_t err = wr8(0x8040, 0x05); /* command register: screen off (sleep) */
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "sleep command: %s (RST is held low in sleep anyway)", esp_err_to_name(err));

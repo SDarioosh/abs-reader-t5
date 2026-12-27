@@ -791,7 +791,12 @@ static int find_key(const rd_dict_t *d, const char *key, collect_t *c, char *err
         rd_set_err(err, err_len, "can't read the dictionary");
         return -1;
     }
-    entry_t found_e[MAX_MATCH];
+    entry_t *found_e = rd_mem_alloc(MAX_MATCH * sizeof(*found_e)); /* 2 KB: not on the UI task's stack */
+    if (!found_e) {
+        brd_close(&r);
+        rd_set_err(err, err_len, "out of memory");
+        return -1;
+    }
     collect_t found = {d, found_e, 0, MAX_MATCH};
     int rc = search(&r, &d->idx, idx_tail(d), key, on_idx, &found);
     synhits_t hits = {0};
@@ -804,6 +809,7 @@ static int find_key(const rd_dict_t *d, const char *key, collect_t *c, char *err
         }
     }
     if (rc < 0) {
+        free(found_e);
         brd_close(&r);
         rd_set_err(err, err_len, "the dictionary's index is broken");
         return -1;
@@ -815,6 +821,7 @@ static int find_key(const rd_dict_t *d, const char *key, collect_t *c, char *err
             }
         }
     }
+    free(found_e);
     for (int i = 0; i < hits.count; i++) {
         entry_t e;
         if (idx_record(d, &r, hits.n[i], &e) == 0) {
@@ -1262,19 +1269,22 @@ int rd_dict_lookup_exact(rd_dict_t *d, const char *key, char *text, size_t text_
     return 1;
 }
 
-int rd_dict_lookup(rd_dict_t *d, const char *word, char *text, size_t text_cap, rd_dict_result_t *out,
-                   char *err, size_t err_len)
+/* rd_dict_lookup's tables (about 5.8 KB): from the heap, as the SD card driver below it needs
+ * the rest of the UI task's 12 KB stack. */
+typedef struct {
+    char cand[RD_DICT_MAX_CANDIDATES][RD_DICT_WORD_MAX];
+    entry_t e[MAX_MATCH], sorted[MAX_MATCH];
+} lookup_t;
+
+static int lookup(rd_dict_t *d, const char *word, char *text, size_t text_cap, rd_dict_result_t *out,
+                  char *err, size_t err_len, lookup_t *w)
 {
-    result_init(out, text, text_cap);
-    if (!d || text_cap < 8) {
-        return 0;
-    }
     char clean[RD_DICT_WORD_MAX];
     rd_dict_clean_word(word, strlen(word), clean, sizeof clean);
-    char cand[RD_DICT_MAX_CANDIDATES][RD_DICT_WORD_MAX];
+    char(*cand)[RD_DICT_WORD_MAX] = w->cand;
     int own = 0;
     const int nc = rd_dict_candidates(clean, cand, RD_DICT_MAX_CANDIDATES, &own);
-    entry_t e[MAX_MATCH];
+    entry_t *e = w->e;
     collect_t c = {d, e, 0, MAX_MATCH};
     /* the first entry of each headword found, in order */
     int head_at[RD_DICT_MAX_HEADS], heads = 0;
@@ -1304,7 +1314,7 @@ int rd_dict_lookup(rd_dict_t *d, const char *word, char *text, size_t text_cap, 
         return 0;
     }
     /* the entries in groups, one per headword (its entries in the order found) */
-    entry_t sorted[MAX_MATCH];
+    entry_t *sorted = w->sorted;
     int ns = 0, bounds[RD_DICT_MAX_HEADS + 1];
     for (int h = 0; h < heads; h++) {
         bounds[h] = ns;
@@ -1336,6 +1346,23 @@ int rd_dict_lookup(rd_dict_t *d, const char *word, char *text, size_t text_cap, 
     out->len = o.len;
     out->cut = o.full;
     return 1;
+}
+
+int rd_dict_lookup(rd_dict_t *d, const char *word, char *text, size_t text_cap, rd_dict_result_t *out,
+                   char *err, size_t err_len)
+{
+    result_init(out, text, text_cap);
+    if (!d || text_cap < 8) {
+        return 0;
+    }
+    lookup_t *w = rd_mem_alloc(sizeof(*w));
+    if (!w) {
+        rd_set_err(err, err_len, "out of memory");
+        return -1;
+    }
+    const int rc = lookup(d, word, text, text_cap, out, err, err_len, w);
+    free(w);
+    return rc;
 }
 
 /* ---- words ---------------------------------------------------------------------------------- */

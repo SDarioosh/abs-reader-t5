@@ -63,12 +63,14 @@ None of this has fixed the failure; keep or drop it once the real cause is found
 
 - M4 (Wi-Fi MAX_MODEM + 15 dBm TX cap): done in `rd_wifi.c` (`radio_tune`), works (sync, download,
   convert, buttons checked on the T5). Battery gain not measured.
-- M3 (HTTP keep-alive): tried and dropped. Reusing the `esp_http_client` after a GET (set_url on a
-  kept connection) made the author's nginx front end answer the second request with a plain
-  "400 Bad Request" every time, so the first sync on boot failed. Deleting headers before
-  set_url did not help; a retry on a fresh connection hid it but wasted a request. Would need a
-  packet capture or a raw-socket comparison to find out why. Not worth more time unless the
-  per-request TLS handshake shows up as a real cost.
+- M3 (HTTP keep-alive): in since 2026-12-27 (`rd_http_esp.c`). A first try was dropped: the
+  author's nginx front end answered the second request on a kept connection with a plain "400 Bad
+  Request" every time, never explained. The new version keeps the connection between the
+  requests of one job, only after an answer was read to its end, and got no 400 from the same
+  server. If one comes ("400 on a kept connection" in the log), the request is repeated
+  on a new connection and nothing is kept until the next start. On the T5 the first sync after a
+  start went from four TLS handshakes to one: 12.4-13.8 s to mostly 8.3-10.4 s, joining Wi-Fi
+  included, with single runs of 12.9 and 16 s (Wi-Fi or the server; not traced).
 - H1 (phase-scoped PM locks): tried a CPU_FREQ_MAX lock around the conversion only (PR 2 left it
   with no lock). Convert time 13.4 s vs 14.8 s: noise, so dropped; it is not clock-bound. The
   other idea (release the Wi-Fi no-light-sleep/CPU locks in idle gaps inside a job) can't be judged
@@ -164,7 +166,7 @@ the battery lead):
 
 A code audit of what wakes the chip, and what holds it awake, while a page is on screen and
 nothing happens (branch polish/power). Nothing here is measured yet: the "What to measure on
-the T5" list below is how to check it. Not redone: M3 (keep-alive dropped), H1 (the CPU lock
+the T5" list below is how to check it. Not redone: H1 (the CPU lock
 around conversion was noise), M4 (modem sleep and TX cap, done).
 
 ### What woke the chip while reading, and what does now
