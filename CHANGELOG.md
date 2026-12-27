@@ -6,6 +6,11 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+## 0.4.2 (2026-12-27)
+
+This release also brings every change listed for 0.4.1 in CHANGELOG.md: 0.4.1 was not
+released on its own.
+
 - Settings > Wi-Fi saves and forgets networks for good. A network you had just added and
   tested was dropped again by the very next sync or download, which moved back to an older
   saved network (or, away from them, found none), so the new one seemed not to have saved; it
@@ -18,7 +23,7 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
   its entry in the file. Forgetting a network the reader saved also leaves out config.json's
   network of the same name, which used to come back right away.
 
-## 0.4.1 (2026-12-26)
+## 0.4.1 (2026-12-26, not released: its changes came out in 0.4.2)
 
 - Wi-Fi joins the saved network that is in range. The reader used to try its saved networks
   in order, and when the first one was out of reach or too faint it spent most of the wait on
