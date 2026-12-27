@@ -394,13 +394,19 @@ void gfx_image4(int x, int y, int w, int h, const uint8_t *px)
     }
     const int stride = (w + 1) / 2;
     /* Through epd_draw_pixel, which applies the screen rotation and drops pixels off the
-     * panel: a full-screen cover is ~0.5 M calls, well under the refresh time. */
-    for (int j = 0; j < h; j++) {
-        const uint8_t *row = px + (size_t)j * stride;
-        for (int i = 0; i < w; i++) {
-            const uint8_t b = row[i / 2];
-            const uint8_t v = (i & 1) ? (uint8_t)(b >> 4) : (uint8_t)(b & 0x0F);
-            epd_draw_pixel(x + i, y + j, (uint8_t)(v << 4 | v), s_fb);
+     * panel: a full-screen cover is ~0.5 M calls, well under the refresh time. In tiles: a
+     * portrait row crosses one panel line per pixel, more than the 32 KB data cache holds. */
+    enum { TILE = 64 };
+    for (int tj = 0; tj < h; tj += TILE) {
+        for (int ti = 0; ti < w; ti += TILE) {
+            for (int j = tj; j < h && j < tj + TILE; j++) {
+                const uint8_t *row = px + (size_t)j * stride;
+                for (int i = ti; i < w && i < ti + TILE; i++) {
+                    const uint8_t b = row[i / 2];
+                    const uint8_t v = (i & 1) ? (uint8_t)(b >> 4) : (uint8_t)(b & 0x0F);
+                    epd_draw_pixel(x + i, y + j, (uint8_t)(v << 4 | v), s_fb);
+                }
+            }
         }
     }
 }

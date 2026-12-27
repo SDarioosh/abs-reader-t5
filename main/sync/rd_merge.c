@@ -45,6 +45,12 @@ rd_merge_t rd_merge_decide(const rd_progress_t *local, const abs_progress_t *rem
     if (same_position(remote, local->ebook_location, local->progress, local->is_finished)) {
         return local->dirty ? RD_MERGE_KEEP_LOCAL : RD_MERGE_ACK_ONLY;
     }
+    /* The record was touched (an audiobook played, hidden or unhidden) but holds the ebook
+     * position we already knew: the pages turned here since are the newer reading. */
+    if (local->dirty && local->has_base &&
+        same_position(remote, local->base_location, local->base_progress, local->base_finished)) {
+        return RD_MERGE_STALE_ECHO;
+    }
     /* Our own older push landing on the server after we moved on. The server stamps a record
      * when it gets it, never earlier than we sent it. */
     if (own_pushes) {
@@ -83,6 +89,8 @@ bool rd_merge_apply(rd_progress_t *local, const abs_progress_t *remote, rd_merge
         local->remote_updated_at = remote->last_update;
         local->dirty = false;
         local->hidden = remote->hide_from_continue;
+        rd_progress_set_base(local, remote->ebook_location, remote->has_ebook_progress ? remote->ebook_progress : 0.0,
+                             remote->is_finished);
         return false;
     case RD_MERGE_TAKE_REMOTE: {
         int64_t local_at = local->exists ? local->local_updated_at : 0;
@@ -100,6 +108,8 @@ bool rd_merge_apply(rd_progress_t *local, const abs_progress_t *remote, rd_merge
         local->local_updated_at = local_at > remote->last_update ? local_at : remote->last_update;
         local->remote_updated_at = remote->last_update;
         local->exists = true;
+        rd_progress_set_base(local, remote->ebook_location, remote->has_ebook_progress ? remote->ebook_progress : 0.0,
+                             remote->is_finished);
         return true;
     }
     }

@@ -150,7 +150,8 @@ static void pull_takes_newer_remote_and_keeps_newer_local(void)
     CHECK_EQ_STR(p.locator, ""); /* the reader re-resolves the CFI */
     CHECK_NEAR(p.progress, 0.7, 1e-12);
     CHECK(!p.dirty);
-    CHECK_EQ_STR(load(&e, "x").ebook_location, "epubcfi(/6/14!/4/2)"); /* saved */
+    const rd_progress_t saved = load(&e, "x");
+    CHECK_EQ_STR(saved.ebook_location, "epubcfi(/6/14!/4/2)");
 
     /* A page turned here after that, not pushed yet, beats the older server copy. */
     dev_ms += 5000;
@@ -210,8 +211,10 @@ static void late_echo_of_a_page_we_turned_back_from_is_not_another_device(void)
     CHECK(p.dirty);
     CHECK(p.local_updated_at > r->last_update);
 
-    /* Without the push log the same copy would have been taken for another device. */
+    /* Without the push log (and without knowing the server's last position, which here is
+     * page N itself) the same copy would have been taken for another device. */
     rd_progress_t copy = p;
+    copy.has_base = false;
     copy.local_updated_at = r->last_update - 100;
     copy.remote_updated_at = 0;
     abs_progress_t remote;
@@ -582,7 +585,8 @@ static void sync_all_pushes_pulls_and_resets(void)
     CHECK(!load(&e, "unpushed").dirty);
     CHECK_NEAR(load(&e, "older").progress, 0.8, 0);
     CHECK_NEAR(load(&e, "new").progress, 0.15, 0);
-    CHECK_EQ_STR(load(&e, "new").ebook_location, "epubcfi(/6/8!/4)");
+    const rd_progress_t fresh = load(&e, "new");
+    CHECK_EQ_STR(fresh.ebook_location, "epubcfi(/6/8!/4)");
     CHECK_NEAR(load(&e, "kept").progress, 0.4, 0);
     rd_progress_t g = load(&e, "gone");
     CHECK_NEAR(g.progress, 0, 0);
@@ -663,6 +667,113 @@ static void sync_all_lists_ebooks_started_elsewhere(void)
     rm_book("failed");
 }
 
+/* The progress.json lock is held around file access only: the UI waits for it. */
+static int lock_depth, lock_taken;
+
+static void t_lock(void)
+{
+    CHECK_EQ_INT(lock_depth, 0); /* not recursive */
+    lock_depth++;
+    lock_taken++;
+}
+
+static void t_unlock(void)
+{
+    lock_depth--;
+}
+
+static void pages_read_during_push(void *arg)
+{
+    env_t *e = arg;
+    CHECK_EQ_INT(lock_depth, 0);
+    /* the reader turns pages, saves and closes the book while the request is out */
+    rd_progress_t p = load(e, "x");
+    dev_ms += 4000;
+    rd_sync_local_change(&e->sync, &p, "5:0:0", "epubcfi(/6/12!/4)", 0.5, false);
+    CHECK_EQ_INT(rd_sync_save(&e->sync, &p), 0);
+}
+
+static void pages_saved_while_a_push_is_out_are_kept(void)
+{
+    env_t e;
+    env_init(&e, 0);
+    e.sync.lock = t_lock;
+    e.sync.unlock = t_unlock;
+    lock_depth = lock_taken = 0;
+    add_book("x");
+    rd_progress_t p = load(&e, "x");
+    rd_push_log_t log = {0};
+    rd_sync_local_change(&e.sync, &p, "1:0:0", "epubcfi(/6/4!/4)", 0.1, false);
+    CHECK_EQ_INT(rd_sync_save(&e.sync, &p), 0);
+    e.srv.during_patch = pages_read_during_push;
+    e.srv.during_arg = &e;
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &p, &log), ABS_OK);
+    e.srv.during_patch = NULL;
+    CHECK(lock_taken > 0);
+    CHECK_EQ_INT(lock_depth, 0);
+
+    rd_progress_t f = load(&e, "x"); /* not the 10% the push had */
+    CHECK_NEAR(f.progress, 0.5, 0);
+    CHECK_EQ_STR(f.locator, "5:0:0");
+    CHECK(f.dirty);
+    CHECK_EQ_INT(rd_sync_push(&e.sync, &f, &log), ABS_OK);
+    CHECK_NEAR(fake_abs_find(&e.srv, "x")->prog, 0.5, 0);
+    rm_book("x");
+}
+
+/* The server stamps an item's one record when its audiobook is played too: a newer
+ * lastUpdate on the ebook position we already had is no newer reading. */
+static void the_audiobook_played_elsewhere_does_not_undo_offline_pages(void)
+{
+    env_t e;
+    env_init(&e, 0);
+    add_book("x");
+    fake_abs_put(&e.srv, "x", "epubcfi(/6/4!/4)", 0.1, false, 0);
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK);
+    rd_progress_t p = load(&e, "x");
+    CHECK_NEAR(p.progress, 0.1, 0);
+    dev_ms += 60000;
+    rd_sync_local_change(&e.sync, &p, "5:0:0", "epubcfi(/6/12!/4)", 0.5, false);
+    CHECK_EQ_INT(rd_sync_save(&e.sync, &p), 0);
+    dev_ms += 3600000;
+    fake_abs_find(&e.srv, "x")->last_update = server_clock();
+    dev_ms += 3600000;
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK);
+    CHECK_NEAR(load(&e, "x").progress, 0.5, 0);
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK);
+    CHECK_NEAR(fake_abs_find(&e.srv, "x")->prog, 0.5, 0);
+
+    /* read further on another device after that: taken as before */
+    dev_ms += 60000;
+    fake_abs_put(&e.srv, "x", "epubcfi(/6/20!/4)", 0.8, false, 0);
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK);
+    CHECK_NEAR(load(&e, "x").progress, 0.8, 0);
+    rm_book("x");
+}
+
+static void damaged_me(fake_http_t *f, const rd_http_req_t *req, rd_http_resp_t *resp)
+{
+    if (strncmp(fake_path(req), "/api/me", 7) == 0 && !strstr(fake_path(req), "progress/")) {
+        fake_respond(resp, 200, "{\"id\":\"u\",\"mediaProgress\":[{\"id\":\"p\",\"libraryItemId\":\"x\",\"ebookProgress\":oops}]}");
+        return;
+    }
+    fake_abs_handler(f, req, resp);
+}
+
+static void an_unreadable_record_is_not_a_deleted_one(void)
+{
+    env_t e;
+    env_init(&e, 0);
+    add_book("x");
+    fake_abs_put(&e.srv, "x", "epubcfi(/6/12!/4)", 0.5, false, 0);
+    CHECK_EQ_INT(rd_sync_all(&e.sync), ABS_OK);
+    dev_ms += 3600000;
+    e.http.handler = damaged_me;
+    CHECK(rd_sync_all(&e.sync) != ABS_OK);
+    CHECK_NEAR(load(&e, "x").progress, 0.5, 0); /* was reset to the start of the book */
+    rm_book("x");
+}
+
 int main(void)
 {
     snprintf(dir, sizeof(dir), "/tmp/rd_engine_XXXXXX");
@@ -681,6 +792,9 @@ int main(void)
     RUN(sync_all_pushes_pulls_and_resets);
     RUN(sync_all_keeps_a_record_pushed_just_before_the_list);
     RUN(sync_all_lists_ebooks_started_elsewhere);
+    RUN(pages_saved_while_a_push_is_out_are_kept);
+    RUN(the_audiobook_played_elsewhere_does_not_undo_offline_pages);
+    RUN(an_unreadable_record_is_not_a_deleted_one);
     rmdir(dir);
     CHECK_DONE();
 }

@@ -87,6 +87,11 @@ static void busy(bool on)
     }
 }
 
+void ui_work(void)
+{
+    busy(true); /* the UI loop lets go before it waits again */
+}
+
 static int64_t mono_ms(void)
 {
     return esp_timer_get_time() / 1000;
@@ -547,10 +552,17 @@ void ui_flow_start(bool resume)
         }
         return;
     }
-    ui_library_show(false);
     if (resume && last[0]) {
+        /* The whole-library sync waits until the book is closed: run now, it pushed the page
+         * from the card before the book's own pull, which then offered that page back as
+         * "further on elsewhere" once a page had been turned. */
+        ui_library_show_behind();
         ui_reader_open(last);
+        if (ui_reader_is_open()) {
+            return;
+        }
     }
+    ui_library_show(false);
 }
 
 void ui_flow_signed_in(void)
@@ -847,5 +859,6 @@ void ui_start(void)
     const bool resume = t5_board_wake_reason() == T5_WAKE_BUTTON && rd_settings_get_int("resume", 0);
     if (xTaskCreatePinnedToCore(ui_task, "ui", TASK_STACK, (void *)(intptr_t)resume, 4, NULL, 0) != pdPASS) {
         ESP_LOGE(TAG, "the UI task didn't start: no internal RAM for its stack");
+        abort(); /* start again (counted, app_main.c) rather than sit on a frozen screen */
     }
 }

@@ -27,6 +27,14 @@ static int64_t get_i64(const cJSON *o, const char *k)
     return cJSON_IsNumber(v) ? (int64_t)v->valuedouble : 0;
 }
 
+void rd_progress_set_base(rd_progress_t *p, const char *location, double progress, bool finished)
+{
+    p->has_base = true;
+    p->base_progress = progress;
+    p->base_finished = finished;
+    snprintf(p->base_location, sizeof(p->base_location), "%s", location);
+}
+
 int rd_progress_from_json(const char *json, rd_progress_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -50,6 +58,16 @@ int rd_progress_from_json(const char *json, rd_progress_t *out)
     out->dirty = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "dirty"));
     out->discard_pending = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "discard_pending"));
     out->exists = true;
+    const cJSON *bp = cJSON_GetObjectItemCaseSensitive(o, "base_progress");
+    if (cJSON_IsNumber(bp)) {
+        out->has_base = true;
+        out->base_progress = bp->valuedouble;
+        out->base_finished = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "base_finished"));
+        copy_str(out->base_location, sizeof(out->base_location), cJSON_GetObjectItemCaseSensitive(o, "base_location"));
+    } else if (!out->dirty && out->remote_updated_at > 0) {
+        /* a file from before these fields: a clean record is what the server has */
+        rd_progress_set_base(out, out->ebook_location, out->progress, out->is_finished);
+    }
     cJSON_Delete(o);
     return 0;
 }
@@ -58,22 +76,28 @@ char *rd_progress_to_json(const rd_progress_t *p)
 {
     cJSON *o = cJSON_CreateObject();
     if (!o) return NULL;
-    cJSON_AddStringToObject(o, "item_id", p->item_id);
-    cJSON_AddStringToObject(o, "locator", p->locator);
+    bool ok = true; /* out of memory: no file rather than one without its position */
+    ok = cJSON_AddStringToObject(o, "item_id", p->item_id) && ok;
+    ok = cJSON_AddStringToObject(o, "locator", p->locator) && ok;
     if (p->ebook_location[0]) {
-        cJSON_AddStringToObject(o, "ebook_location", p->ebook_location);
+        ok = cJSON_AddStringToObject(o, "ebook_location", p->ebook_location) && ok;
     } else {
-        cJSON_AddNullToObject(o, "ebook_location");
+        ok = cJSON_AddNullToObject(o, "ebook_location") && ok;
     }
-    cJSON_AddNumberToObject(o, "progress", p->progress);
-    cJSON_AddBoolToObject(o, "is_finished", p->is_finished);
-    cJSON_AddBoolToObject(o, "hidden", p->hidden);
+    ok = cJSON_AddNumberToObject(o, "progress", p->progress) && ok;
+    ok = cJSON_AddBoolToObject(o, "is_finished", p->is_finished) && ok;
+    ok = cJSON_AddBoolToObject(o, "hidden", p->hidden) && ok;
     /* ms timestamps are < 2^53, so a double holds them exactly. */
-    cJSON_AddNumberToObject(o, "local_updated_at", (double)p->local_updated_at);
-    cJSON_AddNumberToObject(o, "remote_updated_at", (double)p->remote_updated_at);
-    cJSON_AddBoolToObject(o, "dirty", p->dirty);
-    cJSON_AddBoolToObject(o, "discard_pending", p->discard_pending);
-    char *s = cJSON_PrintUnformatted(o);
+    ok = cJSON_AddNumberToObject(o, "local_updated_at", (double)p->local_updated_at) && ok;
+    ok = cJSON_AddNumberToObject(o, "remote_updated_at", (double)p->remote_updated_at) && ok;
+    ok = cJSON_AddBoolToObject(o, "dirty", p->dirty) && ok;
+    ok = cJSON_AddBoolToObject(o, "discard_pending", p->discard_pending) && ok;
+    if (p->has_base) {
+        ok = cJSON_AddStringToObject(o, "base_location", p->base_location) && ok;
+        ok = cJSON_AddNumberToObject(o, "base_progress", p->base_progress) && ok;
+        ok = cJSON_AddBoolToObject(o, "base_finished", p->base_finished) && ok;
+    }
+    char *s = ok ? cJSON_PrintUnformatted(o) : NULL;
     cJSON_Delete(o);
     return s;
 }

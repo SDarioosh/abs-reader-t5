@@ -31,3 +31,6 @@ set_source_files_properties(
     ${CMAKE_CURRENT_LIST_DIR}/fonts/ui_fonts.c
     ${CMAKE_CURRENT_LIST_DIR}/fonts/reader_fonts.c
     PROPERTIES COMPILE_OPTIONS "-Wno-bidi-chars")
+
+# At -O2 GCC sees through more snprintf calls and warns where cutting a long text is intended.
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-format-truncation)

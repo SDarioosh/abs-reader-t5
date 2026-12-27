@@ -59,7 +59,15 @@ typedef struct {
     bool dirty;                     /* local change not pushed yet */
     bool discard_pending;           /* "mark unread": delete the server record on next push */
     bool exists;                    /* false: no file yet */
+    /* The position the server's record last held as far as we know (our last push, or the
+     * record we last merged). A newer lastUpdate on this same position is no newer reading. */
+    bool has_base;
+    bool base_finished;
+    double base_progress;
+    char base_location[ABS_CFI_LEN];
 } rd_progress_t;
+
+void rd_progress_set_base(rd_progress_t *p, const char *location, double progress, bool finished);
 
 /* JSON round trip (pure). Returns 0 / -1. */
 int rd_progress_from_json(const char *json, rd_progress_t *out);
@@ -140,6 +148,9 @@ typedef struct {
     rd_clock_t *clock;
     abs_now_fn now_ms;        /* device ms */
     const char *books_dir;    /* "/sdcard/abs-reader/books" */
+    /* Optional: held around each read or write of a progress.json, never around a request. */
+    void (*lock)(void);
+    void (*unlock)(void);
     /* Optional: the book open in the reader. rd_sync_all merges into this RAM copy (and its
      * push log) instead of a second copy loaded from the file, and sets open_changed when the
      * reader has to jump. NULL when no book is open. */

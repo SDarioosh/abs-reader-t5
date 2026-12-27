@@ -881,7 +881,12 @@ int abs_me_progress(abs_client_t *c, abs_progress_fn fn, void *arg)
         const size_t end = json_skip(resp.body, b, i);
         if (!end) break;
         cJSON *o = cJSON_ParseWithLength(resp.body + i, end - i);
-        if (o && parse_progress(o, p)) {
+        if (!o) { /* out of memory, or damaged: a skipped record would read as deleted */
+            n = ABS_ERR_PARSE;
+            set_error(c, "Unreadable progress record in /api/me");
+            break;
+        }
+        if (parse_progress(o, p)) {
             n++;
             if (fn) fn(p, arg);
         }

@@ -39,6 +39,8 @@ typedef struct ui_screen {
 void ui_start(void);
 /* The UI tick's period now (ms), as ui_tick.h picks it. */
 int ui_tick_period_ms(void);
+/* From a tick that has real work to do: full clock until the UI task waits again. */
+void ui_work(void);
 
 /* The on-screen Back button (drawn by ui_header on every screen above the first) uses this
  * hit id; ui_main handles it like BOOT short. */

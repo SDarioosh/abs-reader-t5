@@ -185,9 +185,10 @@ static esp_err_t post_save(httpd_req_t *req)
         goto out;
     }
     size_t got = 0;
+    int waits = 0;
     while (got < req->content_len) {
         const int n = httpd_req_recv(req, body + got, req->content_len - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++waits < 3) { /* a phone that left mustn't hold httpd_stop */
             continue;
         }
         if (n <= 0) {

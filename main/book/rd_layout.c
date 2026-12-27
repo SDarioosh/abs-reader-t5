@@ -985,7 +985,7 @@ static void pg_save(const char *path, uint32_t key, int spine, int nblocks, cons
     }
     if (!b.oom) {
         /* a failed write only costs a re-layout next time */
-        (void)rd_write_file_atomic(path, b.data, b.len);
+        (void)rd_write_file(path, b.data, b.len);
     }
     rd_buf_free(&b);
 }

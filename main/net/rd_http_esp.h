@@ -20,6 +20,9 @@ bool rd_http_esp_custom_ca(void);
 /* ca.pem's text when loaded, else NULL (the bundle): for other HTTPS clients (rd_ota.c). */
 const char *rd_http_esp_ca_pem(void);
 const rd_http_ops_t *rd_http_esp_ops(void);
+/* Requests in a row to one server share a connection. End it: at the end of each job and
+ * before the radio goes. Network task only, like the requests. */
+void rd_http_esp_close(void);
 
 #ifdef __cplusplus
 }

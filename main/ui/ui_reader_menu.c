@@ -449,6 +449,8 @@ static void text_apply_now(bool now)
     }
     s_edit_open = false;
     rd_app_state_t *a = rd_app();
+    s_prefs.light = a->prefs.light; /* the side button may have switched it meanwhile */
+    s_prefs.light_on = a->prefs.light_on;
     const bool relayout = memcmp(&s_lay, &a->layout, sizeof(s_lay)) != 0;
     if (memcmp(&s_prefs, &a->prefs, sizeof(s_prefs)) != 0) {
         a->prefs = s_prefs;

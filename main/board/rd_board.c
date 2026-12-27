@@ -35,7 +35,7 @@ static const char *TAG = "board";
  * keeps working. */
 #define USB_CHECK_MS BUTTON_SAFETY_MS
 #define BUTTON_LONG_MS 1000
-#define BUTTON_TASK_STACK 3072
+#define BUTTON_TASK_STACK 4096 /* 3072 left 600 bytes */
 /* Front light PWM: 1 kHz, 10 bits; the LED driver's EN pin takes it directly. RC_FAST (about
  * 17.5 MHz) is the one LEDC clock on the S3 that keeps running in light sleep (ESP-IDF's LEDC
  * guide), so with LEDC_SLEEP_MODE_KEEP_ALIVE the light stays lit while the chip sleeps between
@@ -1173,13 +1173,17 @@ static void btn_int_init(void)
     s_btn_int_ready = true;
 }
 
-/* Both ports: reading the port whose input changed is what releases the PCA9535's INT. */
+/* Both ports: reading the port whose input changed is what releases the PCA9535's INT. A failed
+ * read leaves the side button as it was: taken as "released", it turned a held button into a
+ * short press and a second one. */
 static void read_buttons(bool down[2])
 {
     uint8_t in[2] = {0xff, 0xff};
     const bool ok = reg_read(s_pca, PCA_IN0, in, 2) == ESP_OK;
     down[T5_BUTTON_BOOT] = gpio_get_level(T5_BOOT_BTN) == 0;
-    down[T5_BUTTON_SIDE] = ok && (in[1] & T5_PCA_P1_BUTTON) == 0;
+    if (ok) {
+        down[T5_BUTTON_SIDE] = (in[1] & T5_PCA_P1_BUTTON) == 0;
+    }
 }
 
 /* Sleep until a line goes low, the safety-net poll is due, or (a button down) the next
@@ -1240,7 +1244,7 @@ static void button_task(void *arg)
     } st[2] = {0};
     /* A button already down when the task starts (BOOT still held from the press that woke
      * the T5) reports nothing: neither a long press nor, on release, a short one. */
-    bool down[2];
+    bool down[2] = {false, false};
     read_buttons(down);
     for (int b = 0; b < 2; b++) {
         st[b].down = down[b];

@@ -28,6 +28,7 @@ void ui_setup_signing_in(void);
 extern const ui_screen_t ui_library_screen;
 /* offline: open on the Downloaded tab (no server work). */
 void ui_library_show(bool offline);
+void ui_library_show_behind(void); /* under a book about to open: no sync until it is closed */
 /* A book was downloaded or deleted: rescan the card on the next draw. */
 void ui_library_card_changed(void);
 /* A book's folder was removed from the card (its page's Remove): forgotten at once, and the
