@@ -6,6 +6,32 @@ New work goes under **Unreleased** and moves to a version heading when `PROJECT_
 
 ## Unreleased
 
+## 0.4.3 (2026-12-27)
+
+- Pages read while a sync was slow are no longer lost. When the server took more than 3 seconds
+  to answer and the book was closed (or the reader slept) meanwhile, the position on the card
+  and on the server stayed at the older page. The reader also no longer freezes on a tap while
+  a sync waits for the server. A position the card refused to save is tried again.
+- Playing the audiobook of a book on another device no longer undoes pages read on the reader
+  while it was offline, and a progress record that can't be read no longer resets the book.
+- Opening a book checks for a newer position from your other devices even when Wi-Fi was off:
+  it gave Wi-Fi 5 seconds, which joining a network often exceeds. Waking into a book no longer
+  offers the page you just left as "further on elsewhere".
+- Faster: a sync uses one secure connection instead of one per request, pages draw and books
+  prepare quicker, the next chapter is made ready while you finish this one, and starting no
+  longer tests the memory.
+- Steadier: 60 KB more internal memory is free (a sync came within 2 KB of running out), a
+  dictionary lookup and a download need less stack, a screen that stops answering restarts the
+  reader instead of freezing it, repeated crashes in the first minute end in sleep instead of
+  a restart loop, and touch is tried three times at start-up.
+- A memory card error while a book is prepared says so and offers Retry; it used to leave a
+  chapter out for good. Books whose contents list is damaged no longer say that part of them
+  couldn't be read.
+- A failed screen update is repaired by the next one. Holding the side button no longer turns
+  two pages after a bus error. Switching the light from a settings page stays after Done.
+  Refresh says that it is refreshing, and a second tap no longer queues a second sync.
+  Cancelling a stalled download takes seconds, not up to a minute.
+
 ## 0.4.2 (2026-12-27)
 
 - Settings > Wi-Fi saves and forgets networks for good. A network you had just added and
