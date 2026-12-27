@@ -11,6 +11,12 @@ endif()
 add_compile_options(-Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer)
 add_link_options(-fsanitize=address,undefined)
 add_compile_definitions(_DEFAULT_SOURCE _POSIX_C_SOURCE=200809L)
+if(APPLE)
+    # _POSIX_C_SOURCE hides mkdtemp and friends in macOS's headers; and Mono's framework, if
+    # installed, has a jpeglib.h far older than its libjpeg: look at Homebrew's first.
+    add_compile_definitions(_DARWIN_C_SOURCE)
+    set(CMAKE_FIND_FRAMEWORK LAST)
+endif()
 
 set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../main)
 set(COMP ${CMAKE_CURRENT_SOURCE_DIR}/../components)
